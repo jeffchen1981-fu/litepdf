@@ -64,6 +64,11 @@ public:
     // prefetch_file_ranges.
     static void set_prefetch_for_test(PrefetchFn fn) noexcept;
 
+    // Called with the part name before each stream-route lookup (spec section
+    // 3.5); nullptr removes it.
+    using StreamLookupHook = void (*)(const char* name) noexcept;
+    static void set_stream_lookup_hook_for_test(StreamLookupHook hook) noexcept;
+
 private:
     XpsPageSizer(fz_context* ctx, fz_document* doc, fz_archive* zip,
                  std::vector<std::string> names, std::string utf8_path) noexcept;

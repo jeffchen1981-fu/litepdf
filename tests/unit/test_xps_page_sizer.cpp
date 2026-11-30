@@ -288,6 +288,28 @@ struct PrefetchSeam {
     PrefetchSeam& operator=(const PrefetchSeam&) = delete;
 };
 
+// The stream-route lookups header_size made, by part name (#247). Reset by
+// LookupSeam.
+std::vector<std::string> g_stream_lookups;
+
+void record_stream_lookup(const char* name) noexcept {
+    try {
+        g_stream_lookups.emplace_back(name);
+    } catch (...) {
+    }
+}
+
+// Records every stream-route lookup; the hook is removed at scope exit.
+struct LookupSeam {
+    LookupSeam() {
+        g_stream_lookups.clear();
+        detail::XpsPageSizer::set_stream_lookup_hook_for_test(record_stream_lookup);
+    }
+    ~LookupSeam() { detail::XpsPageSizer::set_stream_lookup_hook_for_test(nullptr); }
+    LookupSeam(const LookupSeam&) = delete;
+    LookupSeam& operator=(const LookupSeam&) = delete;
+};
+
 // Spec section 3.9: bytes read ahead from each page's local header.
 constexpr std::size_t kReadAheadSpan = 12 * 1024;
 
@@ -585,10 +607,48 @@ TEST_CASE("XpsPageSizer: after prepare_all the routes are the table's", "[core][
     CHECK(own.warnings.find(kUnhandled) == std::string::npos);
 }
 
+TEST_CASE("XpsPageSizer: after prepare_all a page with no entry is not looked up",
+          "[core][xps]") {
+    // #247: the direct index is MuPDF's directory record for record, under
+    // fz_strcasecmp's fold, so a page it has no entry for (p12, stored as
+    // pieces) is one MuPDF's linear lookup would miss as well. That miss cost
+    // a scan of every entry per page; the page now goes straight to its load.
+    constexpr int kPiecePage = 12;
+    const LookupSeam seam;
+    OwnDocument own(kSizing);
+    auto sizer = own.sizer(kSizingPages);
+    REQUIRE(sizer != nullptr);
+
+    // Control: before prepare_all the page takes the stream route, and the
+    // hook sees its lookup.
+    Route route = Route::Stream;
+    CHECK_FALSE(sizer->header_size(kPiecePage - 1, &route).has_value());
+    CHECK(route == Route::None);
+    REQUIRE(g_stream_lookups.size() == 1);
+    CHECK(g_stream_lookups[0].find("p12.fpage") != std::string::npos);
+
+    CHECK(sizer->prepare_all());
+    g_stream_lookups.clear();
+    for (const XpsRow& row : kRows) {
+        CAPTURE(row.page);
+        (void)sizer->header_size(static_cast<std::size_t>(row.page - 1), &route);
+    }
+    // p06, p08, p10 and p09 are declined from their own entry; p12 has none.
+    CHECK(g_stream_lookups.empty());
+    own.throw_on_context();
+
+    // The page itself still loads, from its pieces.
+    bool threw = false;
+    const PageSize want = loaded_size(own, kPiecePage - 1, &threw);
+    REQUIRE_FALSE(threw);
+    CHECK(same_bits(want, table_size(kSizingDims[kPiecePage - 1])));
+}
+
 TEST_CASE("XpsPageSizer: a rewritten zip name keeps every page on the stream route",
           "[core][xps]") {
     // One raw name holds #U0070, which MuPDF rewrites: the directory read from
     // the file no longer binds to MuPDF's, so no page gets an entry index.
+    const LookupSeam seam;
     OwnDocument own(kEscaped);
     auto sizer = own.sizer(kEscapedPages);
     REQUIRE(sizer != nullptr);
@@ -604,6 +664,8 @@ TEST_CASE("XpsPageSizer: a rewritten zip name keeps every page on the stream rou
         REQUIRE_FALSE(threw);
         CHECK(same_bits(*got, want));
     }
+    // With no index, no page is known to be missing: each is looked up.
+    CHECK(g_stream_lookups.size() == static_cast<std::size_t>(kEscapedPages));
 }
 
 TEST_CASE("XpsPageSizer: a failed read-ahead keeps the direct route", "[core][xps]") {
