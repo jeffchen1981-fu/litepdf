@@ -193,7 +193,10 @@ does. A page name is turned into its key in MuPDF's order: drop one leading `/` 
 `max(2, len + 1)` bytes, as `fz_cleanname_strdup` sizes it (string.c:526: an empty name becomes
 `"."`), drop one leading `/` again
 (`lookup_zip_entry`, unzip.c:498-499), fold. Each page's entry index is resolved once in
-`prepare_all`; a page with no entry (MuPDF then reads it as pieces) takes the stream route.
+`prepare_all`; a page with no entry (MuPDF then reads it as pieces) → nullopt, without the
+stream route (#247): the index is MuPDF's directory record for record under the same fold, so
+`lookup_zip_entry` would miss too, and that miss scanned every entry for each such page (a
+1,003-page file of piece-split pages read about 200 ms slower than with no sizer at all).
 
 **Per page** (`header_size`, entry `e`), through the archive's own file stream
 (`zip->file`), which MuPDF itself repositions before every read (`read_zip_entry_header` seeks to
@@ -227,7 +230,8 @@ size if it is (§3.6 item 1). Found in Task 3.
 `fz_open_archive_entry(ctx, zip, name)` with the name after its leading `/` (as `xps_read_part`),
 then §3.3. Exact by construction (MuPDF's lookup, header read and inflate), linear lookup and all.
 It serves a paged XPS (one page per `set_viewport`), printing, `litepdf-cli <file>` and any
-document §3.4 refused. An entry that does not exist (a piece-split part) throws there → nullopt.
+document §3.4 refused. An entry that does not exist (a piece-split part) throws there → nullopt;
+after `prepare_all` bound the index, such a page never reaches this route (§3.4).
 
 ### 3.6 Fallback and accepted deviations
 

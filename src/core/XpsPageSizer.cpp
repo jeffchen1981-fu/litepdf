@@ -41,6 +41,7 @@ constexpr std::size_t kXpsRootCap = 16 * 1024;
 constexpr int kXpsCutTries = 16;
 
 XpsPageSizer::PrefetchFn g_prefetch = prefetch_file_ranges;
+XpsPageSizer::StreamLookupHook g_stream_lookup_hook = nullptr;
 
 // fz_read of up to `n` bytes into `dst`; false when it throws.
 bool read_some(fz_context* ctx, fz_stream* stm, unsigned char* dst, std::size_t n,
@@ -425,6 +426,10 @@ void XpsPageSizer::set_prefetch_for_test(PrefetchFn fn) noexcept {
     g_prefetch = fn ? fn : prefetch_file_ranges;
 }
 
+void XpsPageSizer::set_stream_lookup_hook_for_test(StreamLookupHook hook) noexcept {
+    g_stream_lookup_hook = hook;
+}
+
 bool XpsPageSizer::prepare_all() noexcept {
     if (prepared_) return false;
     prepared_ = true;
@@ -446,7 +451,7 @@ bool XpsPageSizer::prepare_all() noexcept {
             by_key.emplace(fold(mupdf_names[i]), i);
         }
 
-        // A page with no entry (MuPDF reads it as pieces) keeps the stream route.
+        // A page with no entry (MuPDF reads it as pieces) is left to its load.
         std::vector<std::optional<std::size_t>> entry_of_page(names_.size());
         std::vector<std::uint64_t> offsets;
         offsets.reserve(names_.size());
@@ -478,7 +483,12 @@ std::optional<PageSize> XpsPageSizer::header_size(std::size_t index, Route* rout
     if (index >= names_.size()) return std::nullopt;
 
     // Section 3.4, the direct route, for a page prepare_all resolved.
-    if (index < entry_of_page_.size() && entry_of_page_[index]) {
+    if (index < entry_of_page_.size()) {
+        // The index is MuPDF's directory record for record, under the fold
+        // fz_strcasecmp uses: a page it has no entry for (a piece-split part)
+        // is one MuPDF's lookup misses as well, after a scan of every entry.
+        // Its load reads the pieces (#247).
+        if (!entry_of_page_[index]) return std::nullopt;
         std::pair<int, int> wh{0, 0};
         switch (direct_size(ctx_, zip_, entries_[*entry_of_page_[index]], &wh)) {
         case DirectResult::Sized:
@@ -492,6 +502,7 @@ std::optional<PageSize> XpsPageSizer::header_size(std::size_t index, Route* rout
     }
 
     // Section 3.5, the stream route: MuPDF's lookup, header read and inflate.
+    if (g_stream_lookup_hook) g_stream_lookup_hook(names_[index].c_str());
     fz_stream* const stm = open_part(ctx_, zip_, names_[index].c_str());
     if (!stm) return std::nullopt;
     const std::optional<std::pair<int, int>> wh = read_root_size(ctx_, stm);
