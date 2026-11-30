@@ -25,6 +25,14 @@ release has a matching `vX.Y.Z` git tag. Releases before 1.0.0 were tagged
   page is now sized in one step. On a 3,102-page book with a search and renders
   running, sizing its pages took up to about 0.15 s; it now takes under 2 ms
   (#239).
+- LitePDF now uses MuPDF 1.28.7 (was 1.27.2), with its fixes and newer FreeType,
+  HarfBuzz, libjpeg and zlib. ePub and FB2 books keep the page size they had,
+  although MuPDF 1.28 lays them out on a smaller page by default (#247).
+
+### Fixed
+
+- An XPS file whose parts are stored in pieces (interleaved) now opens. Before,
+  it failed with "syntax error in attributes" (#247).
 
 ## [1.9.0] — 2026-11-24 — Rotate the view; large FB2 and ePub books get faster
 

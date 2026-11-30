@@ -130,7 +130,7 @@ public:
     // and epoch-based cancellation on top of the same per-page search (see
     // page_hits below).
     //
-    // Search options. On MuPDF 1.27.2 all three are honored via the
+    // Search options. On MuPDF 1.28.7 all three are honored via the
     // incremental fz_search matcher; see SearchQuery.hpp for the
     // flag->needle/options translation.
     struct SearchFlags {
@@ -159,7 +159,7 @@ public:
     // @param page        0-based page index.
     // @param needle_utf8 UTF-8 query. Empty returns {}.
     // @param flags       Case sensitivity, whole-word, and regex. ALL honored
-    //                    on MuPDF 1.27.2 via the incremental fz_search matcher
+    //                    on MuPDF 1.28.7 via the incremental fz_search matcher
     //                    (see SearchQuery.hpp for the flag->needle/options
     //                    translation). An invalid regex throws inside MuPDF,
     //                    is caught, and yields an empty result — callers

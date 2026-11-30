@@ -9,6 +9,7 @@
 #include "core/detail/PageHitsAccess.hpp"
 #include "core/detail/PageLoad.hpp"
 #include "core/detail/PriorityGate.hpp"
+#include "core/detail/ReflowLayout.hpp"
 #include "core/detail/SharedDocumentAccess.hpp"
 #include "core/detail/TextPageAccess.hpp"
 #include "core/SearchQuery.hpp"
@@ -433,6 +434,7 @@ std::optional<Document::OpenError> Document::open(const std::filesystem::path& p
 
     fz_try(impl_->ctx) {
         impl_->doc = fz_open_document(impl_->ctx, utf8_bytes);
+        detail::apply_reflow_layout(impl_->ctx, impl_->doc);
     }
     fz_catch(impl_->ctx) {
         // File was recognized as a PDF but failed to parse → treat as corrupted.
@@ -652,7 +654,7 @@ bool Document::authenticate(std::string_view password) {
         // as a wrong password and burn the user's retries. Callers check
         // is_open() (DocumentView refuses a closed document).
         if (read_page_count(impl_->ctx, impl_->doc, impl_->page_count)) {
-            // Only ePub has chapters in MuPDF 1.27.2 and an ePub never asks
+            // Only ePub has chapters in MuPDF 1.28.7 and an ePub never asks
             // for a password, so this builds no table today; it keeps the
             // table and the page count from one read if that changes.
             impl_->chapters = read_chapter_pages(impl_->ctx, impl_->doc, impl_->page_count);
@@ -909,8 +911,7 @@ std::vector<Document::PageHit> detail::page_hits_on(
         // leaves a partial page; the match loop's abort check below runs before
         // anything searches it (spec §3.4).
         stext = fz_new_stext_page_from_page_with_cookie(ctx, fzpage, &so, cookie);
-        search = fz_new_search(ctx);
-        fz_search_set_options(ctx, search, options, needle.c_str());  // throws on bad regex
+        search = fz_new_search(ctx, needle.c_str(), options);  // throws on bad regex
         for (;;) {
             if (cookie && abort_requested(*cookie)) break;            // mid-page cancel
             fz_search_result r = fz_search_forwards(ctx, search);
@@ -919,10 +920,10 @@ std::vector<Document::PageHit> detail::page_hits_on(
                 // requests get NULL = end-of-doc.
                 fz_feed_search(ctx, search,
                                fed ? nullptr : fz_keep_stext_page(ctx, stext),
-                               r.u.more_input.seq_needed);
+                               r.u.seq_needed);
                 fed = true;
             } else if (r.reason == FZ_SEARCH_MATCH) {
-                fz_search_result_details* d = r.u.match.result;
+                fz_search_match* d = r.u.match;
                 for (int i = 0; i < d->num_quads && n < kMaxQuads; ++i)
                     quads[n++] = d->quads[i].quad;
                 if (n >= kMaxQuads) break;
@@ -1008,8 +1009,7 @@ bool Document::query_compiles(std::string_view needle_utf8, SearchFlags flags) c
     bool ok = true;
     fz_var(search); fz_var(ok);
     fz_try(ctx) {
-        search = fz_new_search(ctx);
-        fz_search_set_options(ctx, search, options, needle.c_str());  // compiles regex
+        search = fz_new_search(ctx, needle.c_str(), options);  // compiles regex
     }
     fz_always(ctx) { if (search) fz_drop_search(ctx, search); }
     fz_catch(ctx) {

@@ -8,6 +8,7 @@
 // docs/superpowers/specs/2026-10-25-cbz-header-sizing-176-design.md, section 5.
 #include "core/Document.hpp"
 #include "core/detail/CbzPageSizer.hpp"
+#include "core/detail/ReflowLayout.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -65,7 +66,10 @@ struct OwnDocument {
             *static_cast<std::string*>(user) += std::string(message) + "\n";
         }, &warnings);
         fz_register_document_handlers(ctx);
-        fz_try(ctx) { doc = fz_open_document(ctx, path.c_str()); }
+        fz_try(ctx) {
+            doc = fz_open_document(ctx, path.c_str());
+            litepdf::core::detail::apply_reflow_layout(ctx, doc);  // as litepdf opens it
+        }
         fz_catch(ctx) { fz_report_error(ctx); doc = nullptr; }
         REQUIRE(doc != nullptr);
     }

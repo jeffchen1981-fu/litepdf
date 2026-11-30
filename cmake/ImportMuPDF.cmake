@@ -99,7 +99,9 @@ set(_MUPDF_CONFIG_H "${_MUPDF_ROOT}/include/mupdf/fitz/config.h")
 # V10 adds TOFU_CJK to drop the embedded CJK font (~4.84 MB SourceHanSerif block
 # in font-table.h:281). CJK glyphs are now resolved at runtime from Windows system
 # fonts via the DirectWrite loader (Task 2), so the embedded fallback is redundant.
-set(_PRUNE_VER "LITEPDF_PRUNE_V10")  # bump when the injected define set changes
+# V11 (MuPDF 1.28.7) adds FZ_ENABLE_MD: 1.28 brings a Markdown reader (cmark-gfm)
+# that is on by default; litepdf does not open Markdown, so it stays out.
+set(_PRUNE_VER "LITEPDF_PRUNE_V11")  # bump when the injected define set changes
 set(_prune
     "/* ${_PRUNE_VER} — injected by ImportMuPDF.cmake (do not edit) */\n"
     "#define FZ_ENABLE_JS 0\n"
@@ -113,6 +115,7 @@ set(_prune
     "#define FZ_ENABLE_MOBI 0\n"
     "#define FZ_ENABLE_HTML 0\n"
     "#define FZ_ENABLE_TXT 0\n"
+    "#define FZ_ENABLE_MD 0\n"
     "#define FZ_ENABLE_IMG 0\n"
     "#define TOFU_SYMBOL\n"
     "#define TOFU_EMOJI\n"
@@ -152,7 +155,7 @@ file(READ "${_MUPDF_CONFIG_H}" _cfg_live)
 foreach(_m FZ_ENABLE_JS FZ_ENABLE_OCR_OUTPUT FZ_ENABLE_DOCX_OUTPUT
            FZ_ENABLE_BARCODE FZ_ENABLE_BROTLI FZ_ENABLE_HYPHEN
            FZ_ENABLE_HYPHEN_ALL FZ_ENABLE_OFFICE FZ_ENABLE_MOBI
-           FZ_ENABLE_HTML FZ_ENABLE_TXT FZ_ENABLE_IMG)
+           FZ_ENABLE_HTML FZ_ENABLE_TXT FZ_ENABLE_MD FZ_ENABLE_IMG)
     # Accept #ifndef X  OR  #if !defined(X)  (BARCODE uses the latter).
     if(NOT _cfg_live MATCHES "ifndef[ \t]+${_m}[^A-Za-z0-9_]"
        AND NOT _cfg_live MATCHES "defined[ \t]*\\([ \t]*${_m}[ \t]*\\)")
@@ -178,10 +181,10 @@ foreach(_t TOFU_SYMBOL TOFU_NOTO TOFU_CJK_LANG TOFU_CJK)
             "renamed upstream; the injected '#define ${_t}' is now a no-op.")
     endif()
 endforeach()
-message(STATUS "MuPDF prune-effective assertion passed (12 FZ_ENABLE_* + 4 TOFU_*; TOFU_EMOJI exempt).")
+message(STATUS "MuPDF prune-effective assertion passed (13 FZ_ENABLE_* + 4 TOFU_*; TOFU_EMOJI exempt).")
 
 # --- #229: local source patch, one-pass outline resolve ---------------------
-# MuPDF 1.27.2 resolves an HTML-engine document's outline (FB2: one entry per
+# MuPDF (1.27.2, and still 1.28.7) resolves an HTML-engine document's outline (FB2: one entry per
 # section title) with one walk of the whole box tree per entry, after every
 # layout: O(N^2) in the titles. third_party/mupdf-patches/ carries the fix
 # until upstream has one; its header says what it changes and how to drop it.
@@ -194,7 +197,7 @@ message(STATUS "MuPDF prune-effective assertion passed (12 FZ_ENABLE_* + 4 TOFU_
 # never reaches the git calls. The marker version and the symbol suffix move
 # together (src/core/MuPdfPatchNotice.cpp): a library built from another patch
 # version then fails litepdf's link instead of linking silently.
-set(_LITEPDF_PATCH_VER "LITEPDF_PATCH_HTDOC_OUTLINE_V1")
+set(_LITEPDF_PATCH_VER "LITEPDF_PATCH_HTDOC_OUTLINE_V2")
 set(_LITEPDF_PATCH "${CMAKE_CURRENT_SOURCE_DIR}/third_party/mupdf-patches/0001-htdoc-one-pass-outline.patch")
 set(_HTML_DOC_C "${_MUPDF_ROOT}/source/html/html-doc.c")
 set(_HTML_OUTLINE_C "${_MUPDF_ROOT}/source/html/html-outline.c")
@@ -265,22 +268,23 @@ if(NOT _litepdf_patch_level STREQUAL _LITEPDF_PATCH_VER)
     file(WRITE "${_LITEPDF_PATCH_LEVEL_FILE}" "${_LITEPDF_PATCH_VER}")
 endif()
 
-# Every configure: the patch copies find_first_content and the value rules of
-# find_box_target / find_flow_target from html-outline.c, a file it does not
-# touch. If a MuPDF bump changes that file, html-doc.c may still patch cleanly
-# while the copied rules go stale (upstream master already changed
-# find_flow_target). Line endings are normalised so CRLF and LF checkouts agree.
-set(_HTML_OUTLINE_SHA256_1272 "25a76099a70f4daefc9ad2f94d8141d8705c5b764fd04950ca12ed9a12c38dc4")
+# Every configure: the patch copies find_first_content, find_flow_top and the
+# value rules of find_box_target / find_flow_target from html-outline.c, a file
+# it does not touch. If a MuPDF bump changes that file, html-doc.c may still
+# patch cleanly while the copied rules go stale (1.28 did: find_flow_top).
+# Line endings are normalised so CRLF and LF checkouts agree.
+set(_HTML_OUTLINE_SHA256_1287 "44ddea18b903c891c62a72983b84397a4a088d23f5a3a047ad4989184c08c68a")
 file(READ "${_HTML_OUTLINE_C}" _html_outline)
 string(REPLACE "\r\n" "\n" _html_outline "${_html_outline}")
 string(SHA256 _html_outline_sha "${_html_outline}")
-if(NOT _html_outline_sha STREQUAL _HTML_OUTLINE_SHA256_1272)
+if(NOT _html_outline_sha STREQUAL _HTML_OUTLINE_SHA256_1287)
     message(FATAL_ERROR
         "#229 patch: MuPDF source/html/html-outline.c changed (SHA-256 "
-        "${_html_outline_sha}, recorded ${_HTML_OUTLINE_SHA256_1272}). The patch "
-        "in third_party/mupdf-patches/ copies find_first_content and the value "
+        "${_html_outline_sha}, recorded ${_HTML_OUTLINE_SHA256_1287}). The patch "
+        "in third_party/mupdf-patches/ copies find_first_content, find_flow_top "
+        "and the value "
         "rules of find_box_target / find_flow_target from it: re-check those "
-        "copies against the new file, then update _HTML_OUTLINE_SHA256_1272 here.")
+        "copies against the new file, then update _HTML_OUTLINE_SHA256_1287 here.")
 endif()
 
 # Every configure: XpsPageSizer (#227) reads XPS pages' sizes without loading
@@ -291,21 +295,21 @@ endif()
 # decode, and how filter-basic.c / filter-flate.c end a stream. A MuPDF bump
 # that changes one of them can leave the sizer reading different sizes than the
 # page loader. Line endings are normalised so CRLF and LF checkouts agree.
-set(_LITEPDF_XPS_SIZER_SHA256_1272
-    "source/xps/xps-doc.c|d2b649506cef57b249cd1e03e7a96bad8f3d4e83c4463f26426edf061ae078a2"
-    "source/xps/xps-zip.c|21c365878fa105dc8e3aadf42a91741e61f2f08168a25218f43595f6b3cfcc22"
-    "source/xps/xps-imp.h|47e6f986eddc5e4cc4a7ad708444cfccfb73c3152d541872fd58093389f72702"
-    "source/fitz/unzip.c|daaafe68aa71820e304006c8c4bab092dd1feed84a2f589fc9492c020cfacc4a"
-    "source/fitz/archive.c|1ea6283ace46ceddb9ae8300977677ddab7b7c045a4174b7c7deb47f80684fcf"
-    "source/fitz/document.c|f21903d0464dbce5d0954c73ccbeb1bd43fadc62d2d4ba9ec999241cb168a718"
-    "source/fitz/string.c|c72981bc65c7f78e91ee1ec4fc9e641b9cf821fb7a601f1865b867fdb8a67fc5"
-    "source/fitz/xml.c|1c10e88735ddd22a2dd1fda8a34f2a4e20d276db2e0a431a76987977dffd526e"
+set(_LITEPDF_XPS_SIZER_SHA256_1287
+    "source/xps/xps-doc.c|c6f808d11c25add1802be3a4918f76980559269857d57a18345aa2c86f663646"
+    "source/xps/xps-zip.c|bba197ef1055097c6fec02c496ff50a8a20607ebdfe7b48e39d0606126d4d17f"
+    "source/xps/xps-imp.h|c352844cfd6bcbf302be2ef3c80a145be7c5014428247bc374c41c8b6a5c46a6"
+    "source/fitz/unzip.c|6025e0d55b270961a37e3bb7076bf0344f9ec62ea8b41506e97711acb1cbd067"
+    "source/fitz/archive.c|96a0c4b9111ead2f3d55f86a20ef0dda1520ac97fe4df38ffb36922d4b417e2f"
+    "source/fitz/document.c|8ae9f59fb88b7237fde2d13b1cfe1a5dcc74948ec2dc6240fec9ab93cc96d325"
+    "source/fitz/string.c|314ad3dbe28bad63fd105f0358bae3b4b1160f867fc1b347d08741ac94c5bb96"
+    "source/fitz/xml.c|c0b1e6ce105c87ea1aa4729e33bb6d196f2c53e18674aea1f0c2853ad35fd93d"
     "source/fitz/text-decoder.c|f6a3710abc1a74b1ca6665e19a98a7ea3cd4fd4238283b9493087ecdb825c5a1"
-    "source/fitz/filter-basic.c|bbe31a6291b4d2068da352cb1595a954bce2afce8ea81b2651b9d74eda6ba830"
+    "source/fitz/filter-basic.c|1276e4162b6906cd9d997a887f42b3491ee5348111a11304fda06974805cdbcf"
     "source/fitz/filter-flate.c|ab35d2539fbd8e4b05f7fe1d5f96eb6ed303bb0943dabe3a84f441ef19e3a436"
 )
 set(_litepdf_xps_sizer_files "")
-foreach(_entry IN LISTS _LITEPDF_XPS_SIZER_SHA256_1272)
+foreach(_entry IN LISTS _LITEPDF_XPS_SIZER_SHA256_1287)
     string(REPLACE "|" ";" _entry_parts "${_entry}")
     list(GET _entry_parts 0 _xps_rel)
     list(GET _entry_parts 1 _xps_want)

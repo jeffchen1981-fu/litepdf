@@ -1,8 +1,8 @@
 // #229: litepdf carries one local MuPDF change,
 // third_party/mupdf-patches/0001-htdoc-one-pass-outline.patch. After an
-// HTML-engine document (FB2 here) is laid out, MuPDF 1.27.2 resolved every
-// outline entry with its own walk of the whole box tree, so a book with N
-// section titles cost O(N^2). The patch indexes the tree once and falls back
+// HTML-engine document (FB2 here) is laid out, MuPDF (1.27.2, and still
+// 1.28.7) resolves every outline entry with its own walk of the whole box
+// tree, so a book with N section titles costs O(N^2). The patch indexes the tree once and falls back
 // to the original walk for any value the index cannot give exactly.
 //
 // These tests pin three things (spec:
@@ -34,7 +34,7 @@
 namespace {
 
 constexpr const char* kNotice =
-    "Modified by litepdf on 2026-11-12: one-pass outline resolve (#229)";
+    "Modified by litepdf on 2026-11-30: one-pass outline resolve (#229)";
 
 // ---- Book text ----------------------------------------------------------
 

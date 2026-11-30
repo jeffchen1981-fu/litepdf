@@ -358,7 +358,7 @@ TEST_CASE("DocumentSelection CJK text round trips through copy",
 TEST_CASE("DocumentSelection a text page is available only after authenticate",
           "[core][selection]") {
     // What this proves, and what it does not. encrypted.pdf's only page has NO
-    // text (MuPDF 1.27.2 extracts ''), so no selection query runs on decrypted
+    // text (MuPDF 1.28.7 extracts ''), so no selection query runs on decrypted
     // content here -- the fixture cannot exercise that, and the test does not
     // pretend to. It pins the acquisition contract only: no handle before
     // authenticate (is_open() is false), a valid handle after it, and an empty

@@ -5,6 +5,7 @@
 #include "core/detail/OpenFailure.hpp"
 #include "core/detail/PageLoad.hpp"
 #include "core/detail/PriorityGate.hpp"
+#include "core/detail/ReflowLayout.hpp"
 #include "core/detail/SharedDocumentAccess.hpp"
 #include "core/detail/TextPageAccess.hpp"
 
@@ -256,6 +257,7 @@ struct RenderEngine::Impl {
                 fz_var(wdoc);
                 fz_try(ctx) {
                     wdoc = fz_open_document(ctx, path_str.c_str());
+                    detail::apply_reflow_layout(ctx, wdoc);
                 }
                 fz_catch(ctx) {
                     // Leave wdoc null; throw std::runtime_error below.

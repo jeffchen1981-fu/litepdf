@@ -8,6 +8,7 @@
 #include "core/Document.hpp"
 #include "core/EscrowContext.hpp"
 #include "core/detail/PageHitsAccess.hpp"
+#include "core/detail/ReflowLayout.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -28,6 +29,7 @@ fz_document* open_on(fz_context* ctx, const char* path) {
     fz_var(doc);
     fz_try(ctx) {
         doc = fz_open_document(ctx, path);
+        litepdf::core::detail::apply_reflow_layout(ctx, doc);  // as litepdf opens it
     }
     fz_catch(ctx) {
         fz_report_error(ctx);
