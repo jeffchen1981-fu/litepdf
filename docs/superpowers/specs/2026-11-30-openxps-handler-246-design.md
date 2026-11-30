@@ -32,7 +32,9 @@ Cause, read in MuPDF 1.27.2 (`third_party/mupdf`):
 - The XPS reader itself accepts both start-part types
   (`xps_read_and_process_metadata_part`, xps-doc.c:248). Only the recognizer
   misses OpenXPS. No other OpenXPS-specific comparison exists in
-  `source/xps` (grep for `schemas` returns only the `REL_*` defines).
+  `source/xps`: the `*_OXPS` defines are used only at xps-doc.c:248 and :253,
+  and the only other `schemas` strings are the recognizer's two Microsoft-type
+  literals (:561, :583).
 
 Upstream MuPDF master fixed the recognizer in 86e35f2a4 (Bug 708791,
 2025-12-15), which is not on `origin/1.27.x` and in no tag.
@@ -69,13 +71,19 @@ Non-goals:
 ### 3.1 The handler
 
 New files `src/core/detail/OpenXpsHandler.hpp` and
-`src/core/OpenXpsHandler.cpp` (in `litepdf_core`), exposing one function:
+`src/core/OpenXpsHandler.cpp` (in `litepdf_core`), exposing two functions:
 
 ```cpp
 namespace litepdf::core::detail {
-// Registers litepdf's OpenXPS recognizer on `ctx`'s handler list (#246).
-// Call once per root context, after fz_register_document_handlers. Throws
-// (fz_throw) like fz_register_document_handler when the list is full.
+// litepdf's OpenXPS document handler (#246). Exposed so tests can call its
+// recognize_content directly.
+const fz_document_handler* openxps_handler() noexcept;
+
+// Registers openxps_handler() on `ctx`'s handler list. Call once per root
+// context, after fz_register_document_handlers. Like
+// fz_register_document_handler it fz_throws when the list is full; at a call
+// site with no fz_try (Document::Impl's constructor) MuPDF then ends the
+// process, as it would for fz_register_document_handlers there.
 void register_openxps_handler(fz_context* ctx);
 }
 ```
@@ -126,14 +134,19 @@ Resulting scores for an OpenXPS package with a thumbnail:
 | `x.cbz` | 100 (content, no ext) | 0 | 100 + 25 = 125 | CBZ (unchanged) |
 
 Ties go to the handler registered first (`best_score < score`,
-document.c ~339), which is MuPDF's; a tie arises only after a MuPDF bump that
-carries 86e35f2a4, where either handler opens the same `xps_document`.
+document.c ~339), which is MuPDF's. Ties at 1 already happen today for a
+`.xps` / `.oxps` zip neither handler recognises (no rels, no image), and
+MuPDF's handler keeps it, as now. A tie at 200 arises only after a MuPDF bump
+that carries 86e35f2a4, where either handler opens the same `xps_document`.
 
 **C++ hygiene (#179).** Both callbacks run inside MuPDF's `fz_try` and may be
 left by `longjmp`: they hold no C++ object with a destructor and call nothing
 that throws a C++ exception; their bodies use only MuPDF C calls and raw
-pointers. `fz_var` marks
-`arch` and `xml` (assigned in `fz_try`, read in `fz_always`; #178's rule).
+pointers. No `fz_try` / `fz_always` body is left by `return`, `break` or
+`continue` (the convention stated at src/core/XpsPageSizer.cpp:26-31): the
+no-archive case of step 2 sets `arch` to null and the body skips steps 3-4 by
+an `if`, and the score is returned after `fz_catch`. `fz_var` marks `arch`,
+`xml` and the score (assigned in `fz_try`, read after it; #178's rule).
 
 ### 3.2 Registration
 
@@ -191,9 +204,17 @@ control).
   `fz_open_document` exactly as from MuPDF's own recognizers, and `Document`
   reports it through its existing open-error path.
 - `register_openxps_handler` can throw only when the handler list is full,
-  which cannot happen with MuPDF's built-in set; if it does, it surfaces as
-  the root context creation failing in `Document::Impl`, the same as a
-  failing `fz_register_document_handlers`.
+  which cannot happen with MuPDF's built-in set (7 handlers under litepdf's
+  pruned config.h, limit 32). If it ever did, the throw at
+  `Document::Impl`'s constructor finds no `fz_try` and MuPDF ends the process
+  (source/fitz/error.c:208-224), exactly as a failing
+  `fz_register_document_handlers` on the line before it would today.
+- A `_rels/.rels` that is not well-formed XML makes `fz_parse_xml` throw
+  `FZ_ERROR_SYNTAX`, which `fz_open_document` re-throws (it swallows only
+  `FZ_ERROR_FORMAT`, document.c:303). MuPDF's own XPS recognizer parses the
+  same entry first and throws the same way, so the open fails as it does
+  today, and litepdf's recognizer is not reached on the production handler
+  list.
 - Opening is MuPDF's XPS code unchanged, with its existing errors.
 
 ## 5. Testing
@@ -205,17 +226,26 @@ and writes `tests/fixtures/oxps-sizing.oxps`, deterministic like the existing
 two fixtures (fixed `ZIP_DATE_TIME`, fixed entry order):
 
 - `_rels/.rels`: the OpenXPS start-part relationship to
-  `/FixedDocumentSequence.fdseq`, and a thumbnail relationship
+  `FixedDocumentSequence.fdseq`, and a thumbnail relationship
   (`http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail`)
-  to `/Documents/1/Metadata/Page1_Thumbnail.JPG`, as MXDW writes them.
+  to `Documents/1/Metadata/Page1_Thumbnail.JPG`, with relative Targets as
+  MXDW writes them.
 - `FixedDocumentSequence.fdseq`, `Documents/1/FixedDocument.fdoc` and three
   FixedPages, all in the namespace `http://schemas.openxps.org/oxps/v1.0`;
-  each FixedPage root carries `xml:lang="und"` (as MXDW's) and the sizes
-  300 x 200, 612 x 792, 595 x 842.
+  each FixedPage root carries `xml:lang="und"` (as MXDW's). Root Width x
+  Height, in XPS units of 1/96 inch: 400 x 300, 816 x 1056, 640 x 480, which
+  `Document::page_size` reports in points (x 72/96) as 300 x 225, 612 x 792,
+  480 x 360. Each page holds one filled `Path` (so a render draws something)
+  and no `Glyphs`, so the fixture has no text.
 - `Documents/1/Metadata/Page1_Thumbnail.JPG`: a small valid baseline JPEG,
   hard-coded bytes (upper-case extension, as MXDW's), stored.
 - `check_oxps` asserts the rels content, the namespace on every page, and that
   the thumbnail is the package's only image entry.
+- `main()` writes all three fixtures. The two existing ones are byte-identical
+  only under the same zlib (the generator's docstring, lines 41-47): after
+  running it, `git status` must show `xps-sizing.xps` and
+  `xps-escaped-name.xps` unchanged; if this Python's zlib changed them,
+  restore them with `git checkout --` and commit only the new fixture.
 
 ### 5.2 Unit tests
 
@@ -228,35 +258,51 @@ ASCII names prefixed `OpenXPS:` (reference_litepdf_ctest_ascii_test_names):
    the permanent mutation control: it fails if the fixture stops carrying the
    CBZ-wins condition or if the handler stops winning.
 2. **`.oxps` through `Document`.** `Document::open` on the fixture succeeds;
-   `page_count() == 3`; `page_size(i)` equals the table's sizes.
+   `page_count() == 3`; `page_size(i)` equals the point sizes of §5.1
+   (300 x 225, 612 x 792, 480 x 360).
 3. **Renamed `.xps`.** The same bytes copied to a temp `x.xps`: 3 pages, same
    sizes.
 4. **Renamed `.cbz` stays CBZ.** The same bytes copied to a temp `x.cbz`: 1
    page. Shows the handler does not override content recognition (§3.1 table).
 5. **Microsoft-type XPS unchanged.** `tests/fixtures/xps-sizing.xps` still
    opens with its 16 pages and sizes (existing table).
-6. **Sizer applies.** On the fixture, `XpsPageSizer` is created (the guard
-   holds) and after `prepare_all` every page takes the direct route with sizes
-   bit-equal to `fz_load_page` + `fz_bound_page`, reusing the harness of
-   tests/unit/test_xps_page_sizer.cpp.
+6. **Sizer applies.** This case lives in tests/unit/test_xps_page_sizer.cpp.
+   Its harness `OwnDocument` (that file's anonymous namespace, ~line 90) calls
+   `detail::register_openxps_handler(ctx)` right after
+   `fz_register_document_handlers(ctx)`, as production does (harmless for the
+   Microsoft-type fixtures: §3.1 table). On the fixture, `XpsPageSizer` is
+   created (the guard holds) and after `prepare_all` every page takes the
+   direct route with sizes bit-equal to `fz_load_page` + `fz_bound_page`.
 7. **Render worker.** A `RenderEngine` on the fixture renders page index 2
    successfully (a worker that opened a one-page CBZ would fail the index).
-   Search has no separate oracle: the fixture's Glyphs carry no font, so no
-   text is extractable, and the search session's context is cloned from the
-   same root as the render workers (§3.2).
-8. **Allowlist and strip.** `looks_like_supported_document` accepts
-   `x.oxps` / `X.OXPS` holding a zip header and rejects one that does not;
-   `strip_format_ok("a.oxps", 1)` is true (in tests/unit/test_strip_helpers.cpp).
-9. **Damaged rels.** A zip whose `_rels/.rels` is not well-formed XML, named
-   `.oxps`: `Document::open` fails with the existing error and leaves no MuPDF
-   error state behind (the #146 rule), and the recognizer does not crash.
+   Search has no separate oracle: the fixture has no text (§5.1), and the
+   search session's context is cloned from the same root as the render
+   workers (§3.2).
+8. **Allowlist and strip.** `looks_like_supported_document` is in an anonymous
+   namespace, so this goes through `Document::open`, as
+   tests/unit/test_document_formats.cpp:26-43 does for `.xps`: a nonexistent
+   `x.oxps` gives `FileNotFound`, not `UnsupportedFormat`; an existing
+   `X.OXPS` without a zip header gives `UnsupportedFormat`.
+   `strip_format_ok("a.oxps", 1)` and `strip_format_ok("A.OXPS", 1)` are true
+   (tests/unit/test_strip_helpers.cpp).
+9. **Recognizer, called directly.** Through `openxps_handler()->recognize_content`
+   on a stream of each file: the fixture scores 100; `xps-sizing.xps`
+   (Microsoft type) scores 0; a non-zip stream (a PDF fixture) scores 0; a zip
+   whose `_rels/.rels` has mismatched tags (`<Relationships><Relationship
+   Type="x"></Relationships>`) throws `FZ_ERROR_SYNTAX`, caught in the test's
+   own `fz_try` with the error code read inside the catch; a zip with no
+   `_rels/.rels` scores 0. Direct calls are needed because on the production
+   handler list MuPDF's own recognizer throws first for malformed rels (§4).
 
 ### 5.3 Smoke
 
 `scripts/smoke-test.ps1` row 0c opens `xps-sizing.xps` in the strip. A second
 launch with `oxps-sizing.oxps` asserts the same (Continuous Scroll enabled and
-checked) — one more `Start-StripLaunch` call. Local runs follow
-reference_litepdf_smoke_script_rules (back up session.json and MRU).
+checked), and then a reading only a three-page document gives: after
+`& $uxProbe canvas-key 0x23` (VK_END, as row 9 sends at smoke-test.ps1:1123),
+`Wait-StripState` sees the page box read `3`. A one-page CBZ strip (the bug)
+keeps the box at `1`, as row 9 shows for a one-page document. Local runs
+follow reference_litepdf_smoke_script_rules (back up session.json and MRU).
 
 ## 6. Acceptance on the real file
 
@@ -270,6 +316,9 @@ committed):
   issue's 31 ms was measured on a Python-rewritten copy, so this is the first
   measurement on MXDW's own layout. A miss is reported, not shipped silently:
   `.oxps` then leaves `strip_format_ok` and the miss goes to a follow-up issue.
+  The same file renamed `.xps` stays in the strip in that case: `.xps` joined
+  it under #227's own gate, and this fix does not reopen that decision; the
+  follow-up issue records it.
 - The GUI opens it as `.oxps` and renamed `.xps`, in continuous scroll.
 
 ## 7. Rejected alternatives
@@ -287,3 +336,18 @@ committed):
   the XPS handler regardless of content.
 - **Backporting all of 86e35f2a4.** It also rewrites xps-zip.c and xps-imp.h,
   which #227's sizer depends on and hash-locks; split rels are a non-goal.
+
+## 8. Review record
+
+- Design review (Fable, pre-spec, 2026-11-30): F1 shared-tree hash break, F2
+  unrunnable mutation control, F3 notice contract, F4 licence RTF gate, all
+  against the patch approach, which §7 now rejects; Q1 (this design), Q2 (§6
+  acceptance on the real layout), Q3 (render oracle, §5.2 item 7) adopted.
+- Spec gate round 1 (Opus, routine Full, on f632ac9): F1 damaged-rels test
+  never reached the recognizer → §5.2 item 9 calls it directly; F2 sizer
+  harness lacked the handler → item 6; F3 smoke row could not tell the fix
+  from the bug → §5.3 page-box reading; F4 §4 misstated a throw at an
+  unguarded call site → §3.1 header comment and §4. Q1-Q7 resolved in §3.1
+  (no return/break in fz_try), §5.2 item 8 (through Document::open), §5.1
+  (units, Paths not Glyphs, generator rewrite, relative Targets), §6
+  (renamed `.xps` on a gate miss).
