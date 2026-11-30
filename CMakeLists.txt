@@ -63,6 +63,7 @@ add_library(litepdf_core STATIC
     src/core/CbzPageSizer.cpp      # #176
     src/core/ZipReadAhead.cpp      # #176
     src/core/XpsPageSizer.cpp      # #227
+    src/core/OpenXpsHandler.cpp      # #246
     src/core/Version.cpp           # #60 build identity
     src/core/EscrowContext.cpp     # #61
     src/core/MuPDFRoot.cpp         # #61
