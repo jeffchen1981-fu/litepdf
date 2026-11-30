@@ -9,6 +9,7 @@
 #include "app/SearchDispatcher.hpp"
 #include "core/Document.hpp"
 #include "core/DocumentView.hpp"
+#include "core/detail/OpenXpsHandler.hpp"
 #include "core/detail/ReflowLayout.hpp"
 #include "core/detail/XpsPageSizer.hpp"
 #include "core/detail/ZipReadAhead.hpp"
@@ -96,6 +97,7 @@ struct OwnDocument {
             *static_cast<std::string*>(user) += std::string(message) + "\n";
         }, &warnings);
         fz_register_document_handlers(ctx);
+        detail::register_openxps_handler(ctx);   // as Document::Impl does (#246)
         fz_try(ctx) {
             doc = fz_open_document(ctx, path.c_str());
             litepdf::core::detail::apply_reflow_layout(ctx, doc);  // as litepdf opens it
@@ -976,4 +978,28 @@ TEST_CASE("XpsPageSizer: a relative path in a directory with no UTF-8 form", "[c
         REQUIRE_FALSE(threw);
         CHECK(same_bits(doc.page_size(static_cast<std::size_t>(i)), want));
     }
+}
+
+TEST_CASE("XpsPageSizer: an OpenXPS file takes the direct route", "[core][xps]") {
+    // #246 spec 5.2 item 6, plan Review Focus 1: oxps-sizing.oxps is laid out as
+    // Microsoft XPS Document Writer writes it, with a data descriptor on every
+    // entry (zero sizes in each local header). The direct route takes sizes
+    // from the central directory, so every page still binds.
+    OwnDocument own("tests/fixtures/oxps-sizing.oxps");
+    REQUIRE(own.page_count() == 3);
+    auto sizer = own.sizer(3);
+    REQUIRE(sizer != nullptr);
+    REQUIRE(sizer->prepare_all());
+    for (std::size_t i = 0; i < 3; ++i) {
+        CAPTURE(i);
+        Route route = Route::None;
+        const std::optional<PageSize> got = sizer->header_size(i, &route);
+        CHECK(route == Route::Direct);
+        REQUIRE(got.has_value());
+        bool threw = false;
+        const PageSize want = loaded_size(own, static_cast<int>(i), &threw);
+        REQUIRE_FALSE(threw);
+        CHECK(same_bits(*got, want));
+    }
+    own.throw_on_context();
 }

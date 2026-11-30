@@ -3,6 +3,7 @@
 #include "core/MuPDFRoot.hpp"
 #include "core/EscrowContext.hpp"
 #include "core/detail/CbzPageSizer.hpp"
+#include "core/detail/OpenXpsHandler.hpp"
 #include "core/detail/XpsPageSizer.hpp"
 #include "core/detail/ChapterPages.hpp"
 #include "core/detail/ChapterPagesAccess.hpp"
@@ -139,6 +140,9 @@ struct Document::Impl {
     Impl() : root(detail::MuPDFRoot::create()) {
         ctx = root->ctx;
         fz_register_document_handlers(ctx);
+        // #246: OpenXPS opens as XPS. Registered on the root, so the render
+        // and search contexts cloned from it share it.
+        detail::register_openxps_handler(ctx);
         install_system_cjk_font_loader(ctx);  // cjk-system-font-loader: system CJK
     }
 
@@ -189,7 +193,7 @@ bool looks_like_supported_document(const std::filesystem::path& path) {
     });
 
     static constexpr std::wstring_view kAllowedExts[] = {
-        L".pdf", L".epub", L".cbz", L".xps", L".fb2", L".svg"
+        L".pdf", L".epub", L".cbz", L".xps", L".oxps", L".fb2", L".svg"
     };
     bool ext_allowed = false;
     for (auto e : kAllowedExts) {
@@ -204,7 +208,7 @@ bool looks_like_supported_document(const std::filesystem::path& path) {
         f.read(header, 4);
         return std::string_view(header, 4) == "%PDF";
     }
-    if (ext == L".epub" || ext == L".cbz" || ext == L".xps") {
+    if (ext == L".epub" || ext == L".cbz" || ext == L".xps" || ext == L".oxps") {
         std::ifstream f(path, std::ios::binary);
         if (!f) return false;
         char header[4] = {0};
@@ -243,12 +247,12 @@ bool is_cbz_path(const std::filesystem::path& path) {
     return ext == L".cbz";
 }
 
-// True for a path whose extension is .xps, in any case.
+// True for a path whose extension is .xps or .oxps (OpenXPS, #246), in any case.
 bool is_xps_path(const std::filesystem::path& path) {
     std::wstring ext = path.extension().wstring();
     std::transform(ext.begin(), ext.end(), ext.begin(),
                    [](wchar_t c) { return (c >= L'A' && c <= L'Z') ? static_cast<wchar_t>(c - L'A' + L'a') : c; });
-    return ext == L".xps";
+    return ext == L".xps" || ext == L".oxps";
 }
 
 // The UTF-8 bytes of `path` made absolute, or "" when it cannot be.

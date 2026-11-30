@@ -8,6 +8,8 @@
 // MuPDF rules (#178, #179, #146): nothing with a destructor lives in a fz_try,
 // no fz_try body is left by return/break/continue, and every fz_catch marks
 // its error handled.
+#include "core/Document.hpp"
+#include "core/RenderEngine.hpp"
 #include "core/detail/OpenXpsHandler.hpp"
 
 #include "chapter_test_kit.hpp"   // TempDir, utf8_of
@@ -16,12 +18,21 @@
 
 #include <mupdf/fitz.h>
 
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <mutex>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
+using litepdf::core::Document;
+using litepdf::core::PageSize;
+using litepdf::core::RenderEngine;
 using litepdf::core::detail::openxps_handler;
 using litepdf::core::detail::register_openxps_handler;
 using litepdf::test_kit::TempDir;
@@ -152,6 +163,35 @@ void write_zip(fz_context* ctx, const fs::path& path,
     REQUIRE(ok);
 }
 
+// The fixture's page sizes in points: the roots' 1/96-inch values x 72/96.
+const PageSize kOxpsSizes[] = {{300.0f, 225.0f}, {612.0f, 792.0f}, {480.0f, 360.0f}};
+
+bool same_bits(const PageSize& a, const PageSize& b) {
+    return std::memcmp(&a.width_pt, &b.width_pt, sizeof(float)) == 0 &&
+           std::memcmp(&a.height_pt, &b.height_pt, sizeof(float)) == 0;
+}
+
+// Copies `from` into `dir` under `name`.
+fs::path copy_as(const fs::path& from, const fs::path& dir, const fs::path& name) {
+    const fs::path to = dir / name;
+    std::error_code ec;
+    fs::copy_file(from, to, fs::copy_options::overwrite_existing, ec);
+    REQUIRE_FALSE(ec);
+    return to;
+}
+
+// Opens `path` in `doc` and checks the fixture's three pages and their sizes,
+// and that the XPS sizer takes the file (spec 5.2 item 2).
+void check_opens_as_fixture(Document& doc, const fs::path& path) {
+    REQUIRE_FALSE(doc.open(path).has_value());
+    REQUIRE(doc.page_count() == 3);
+    for (std::size_t i = 0; i < 3; ++i) {
+        CAPTURE(i);
+        CHECK(same_bits(doc.page_size(i), kOxpsSizes[i]));
+    }
+    CHECK(doc.read_ahead_page_sizes());
+}
+
 }  // namespace
 
 TEST_CASE("OpenXPS: MuPDF alone opens the fixture as one page, the handler as three",
@@ -231,4 +271,114 @@ TEST_CASE("OpenXPS: malformed rels throws a syntax error from the recognizer",
     CHECK_FALSE(returned);
     CHECK(code == FZ_ERROR_SYNTAX);
     CHECK(count_pages(ctx, utf8_of(kOxps)) == 3);
+}
+
+TEST_CASE("OpenXPS: Document opens the .oxps fixture with its three pages",
+          "[core][xps][oxps]") {
+    // Spec 5.2 item 2. read_ahead_page_sizes reaches the XPS sizer only when
+    // is_xps_path accepts .oxps.
+    Document doc;
+    check_opens_as_fixture(doc, kOxps);
+}
+
+TEST_CASE("OpenXPS: renamed .xps opens the same way", "[core][xps][oxps]") {
+    // Spec 5.2 item 3: the bug's second form (a one-page CBZ before #246).
+    TempDir dir;
+    const fs::path path = copy_as(kOxps, dir.path, "renamed.xps");
+    Document doc;
+    check_opens_as_fixture(doc, path);
+}
+
+TEST_CASE("OpenXPS: renamed .cbz stays a one-page CBZ", "[core][xps][oxps]") {
+    // Spec 5.2 item 4, a regression control: the handler does not override
+    // content recognition (CBZ 100 + 25 beats OpenXPS 100 without the extension).
+    TempDir dir;
+    const fs::path path = copy_as(kOxps, dir.path, "renamed.cbz");
+    Document doc;
+    REQUIRE_FALSE(doc.open(path).has_value());
+    CHECK(doc.page_count() == 1);
+}
+
+TEST_CASE("OpenXPS: a Microsoft-type XPS is unchanged, also named .oxps",
+          "[core][xps][oxps]") {
+    // Spec 5.2 item 5 and plan Review Focus 2: Word's "XPS Document" type
+    // saved with an .oxps name opens through MuPDF's own XPS handler.
+    TempDir dir;
+    const fs::path as_oxps = copy_as(kMsXps, dir.path, "ms.oxps");
+    Document xps;
+    REQUIRE_FALSE(xps.open(kMsXps).has_value());
+    Document oxps;
+    REQUIRE_FALSE(oxps.open(as_oxps).has_value());
+    CHECK(xps.page_count() == 16);
+    CHECK(oxps.page_count() == 16);
+    CHECK(same_bits(xps.page_size(0), oxps.page_size(0)));
+}
+
+TEST_CASE("OpenXPS: upper-case extension and the zip check", "[core][xps][oxps]") {
+    // Spec 5.2 item 8. The allowlist is case-insensitive; the zip-magic check
+    // covers .oxps (without it, bytes that are no zip would pass the allowlist
+    // as if they were XML and fail later in MuPDF with another error).
+    TempDir dir;
+    const fs::path upper = copy_as(kOxps, dir.path, "X.OXPS");
+    Document doc;
+    REQUIRE_FALSE(doc.open(upper).has_value());
+    CHECK(doc.page_count() == 3);
+
+    const fs::path bad = dir.path / "bad.oxps";
+    {
+        std::ofstream f(bad, std::ios::binary);
+        f << "%PDF-1.4\n";
+    }
+    Document refused;
+    const auto err = refused.open(bad);
+    REQUIRE(err.has_value());
+    CHECK(*err == Document::OpenError::UnsupportedFormat);
+}
+
+TEST_CASE("OpenXPS: a CJK folder", "[core][xps][oxps]") {
+    // Plan Review Focus 3: a Traditional Chinese user's documents folder.
+    const fs::path dir = fs::temp_directory_path() / fs::path(L"litepdf-oxps-\u6e2c\u8a66");
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    REQUIRE_FALSE(ec);
+    const fs::path path = copy_as(kOxps, dir, fs::path(L"\u6587\u4ef6.oxps"));
+    {
+        Document doc;
+        REQUIRE_FALSE(doc.open(path).has_value());
+        CHECK(doc.page_count() == 3);
+        CHECK(doc.read_ahead_page_sizes());
+    }
+    fs::remove_all(dir, ec);
+}
+
+TEST_CASE("OpenXPS: a render worker draws the third page", "[core][xps][oxps]") {
+    // Spec 5.2 item 7: the workers open the file again on contexts cloned from
+    // the document's root; one that opened a one-page CBZ would return no
+    // pixmap for page index 2.
+    Document doc;
+    REQUIRE_FALSE(doc.open(kOxps).has_value());
+    RenderEngine engine(doc, 1);
+
+    std::mutex m;
+    std::condition_variable cv;
+    fz_pixmap* got = nullptr;
+    bool done = false;
+    engine.submit({2, 0, 1.0f, [&](fz_pixmap* p, fz_context* /*ctx*/) {
+        std::lock_guard<std::mutex> g(m);
+        got = p;
+        done = true;
+        cv.notify_all();
+    }});
+    {
+        std::unique_lock<std::mutex> lk(m);
+        REQUIRE(cv.wait_for(lk, std::chrono::seconds(5), [&] { return done; }));
+    }
+    REQUIRE(got != nullptr);
+    fz_context* test_ctx = doc.clone_context();
+    REQUIRE(test_ctx != nullptr);
+    const int w = fz_pixmap_width(test_ctx, got);
+    const int h = fz_pixmap_height(test_ctx, got);
+    CHECK(w > h);   // the 480 x 360 page
+    fz_drop_pixmap(test_ctx, got);
+    fz_drop_context(test_ctx);
 }
