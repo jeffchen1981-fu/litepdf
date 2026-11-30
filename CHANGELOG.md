@@ -31,8 +31,9 @@ release has a matching `vX.Y.Z` git tag. Releases before 1.0.0 were tagged
 
 ### Fixed
 
-- An XPS file whose parts are stored in pieces (interleaved) now opens. Before,
-  it failed with "syntax error in attributes" (#247).
+- An XPS file whose package relationships part (`_rels/.rels`) is stored in
+  pieces, as an interleaved package from the XPS Object Model is, now opens.
+  Before, it failed with "syntax error in attributes" (#247).
 
 ## [1.9.0] — 2026-11-24 — Rotate the view; large FB2 and ePub books get faster
 

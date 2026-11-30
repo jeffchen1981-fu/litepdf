@@ -12,8 +12,9 @@
 // fixes were measured on (#229, #230, #232).
 //
 // Every open site applies it (Document, the render workers, the search
-// session): their page numbers must agree, since a page number is the only
-// thing they pass between them. In MuPDF 1.28 fz_layout_document only records
+// session): what they pass between them, page numbers and the ePub chapter
+// table Document builds at open (#232), holds only if they all lay out the
+// document the same way. In MuPDF 1.28 fz_layout_document only records
 // the geometry; the layout itself happens on the first call that needs it, so
 // applying it costs nothing on a document that is never laid out (a PDF has no
 // layout at all).
