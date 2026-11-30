@@ -71,7 +71,9 @@ Non-goals:
 ### 3.1 The handler
 
 New files `src/core/detail/OpenXpsHandler.hpp` and
-`src/core/OpenXpsHandler.cpp` (in `litepdf_core`), exposing two functions:
+`src/core/OpenXpsHandler.cpp`, the `.cpp` added to `litepdf_core` in
+CMakeLists.txt next to `src/core/XpsPageSizer.cpp` (line 65), exposing two
+functions:
 
 ```cpp
 namespace litepdf::core::detail {
@@ -249,8 +251,13 @@ two fixtures (fixed `ZIP_DATE_TIME`, fixed entry order):
 
 ### 5.2 Unit tests
 
-New file `tests/unit/test_openxps_handler.cpp`, tags `[core][xps][oxps]`,
-ASCII names prefixed `OpenXPS:` (reference_litepdf_ctest_ascii_test_names):
+New file `tests/unit/test_openxps_handler.cpp`, registered in
+tests/CMakeLists.txt's `target_sources(litepdf_unit_tests PRIVATE ...)` next
+to `unit/test_xps_page_sizer.cpp` (line 33); tags `[core][xps][oxps]`, ASCII
+names prefixed `OpenXPS:` (reference_litepdf_ctest_ascii_test_names).
+`ctest -N -C Release -R OpenXPS` must list its cases. Items 4 and 5 are
+regression controls: they pass without the handler by design, and guard
+against the handler taking files it must leave alone.
 
 1. **Reproduces the bug without the handler.** A fresh `fz_context` with only
    `fz_register_document_handlers`: the fixture opens with 1 page. Then on a
@@ -259,7 +266,10 @@ ASCII names prefixed `OpenXPS:` (reference_litepdf_ctest_ascii_test_names):
    CBZ-wins condition or if the handler stops winning.
 2. **`.oxps` through `Document`.** `Document::open` on the fixture succeeds;
    `page_count() == 3`; `page_size(i)` equals the point sizes of §5.1
-   (300 x 225, 612 x 792, 480 x 360).
+   (300 x 225, 612 x 792, 480 x 360); `read_ahead_page_sizes()` returns true
+   (it reaches `XpsPageSizer` only when `is_xps_path` accepts `.oxps`,
+   Document.cpp:780-798, so this fails if the §3.3 `is_xps_path` change is
+   missing). The same for item 3's renamed `.xps`.
 3. **Renamed `.xps`.** The same bytes copied to a temp `x.xps`: 3 pages, same
    sizes.
 4. **Renamed `.cbz` stays CBZ.** The same bytes copied to a temp `x.cbz`: 1
@@ -275,14 +285,21 @@ ASCII names prefixed `OpenXPS:` (reference_litepdf_ctest_ascii_test_names):
    direct route with sizes bit-equal to `fz_load_page` + `fz_bound_page`.
 7. **Render worker.** A `RenderEngine` on the fixture renders page index 2
    successfully (a worker that opened a one-page CBZ would fail the index).
-   Search has no separate oracle: the fixture has no text (§5.1), and the
-   search session's context is cloned from the same root as the render
-   workers (§3.2).
+   Search has no separate oracle, a deliberate omission: `SearchSession`
+   (`DocumentShare::Own`) opens the file by name on a context cloned from the
+   same root (SearchSession.cpp:144), the mechanism this item covers for the
+   render workers, and the only observable a search exposes is hits, which
+   need text, which XPS Glyphs give only with an embedded font part the
+   fixture does not carry (§5.1).
 8. **Allowlist and strip.** `looks_like_supported_document` is in an anonymous
-   namespace, so this goes through `Document::open`, as
-   tests/unit/test_document_formats.cpp:26-43 does for `.xps`: a nonexistent
-   `x.oxps` gives `FileNotFound`, not `UnsupportedFormat`; an existing
-   `X.OXPS` without a zip header gives `UnsupportedFormat`.
+   namespace, so this goes through `Document::open`. `Document::open` checks
+   existence before the allowlist (Document.cpp:398-400), so a nonexistent
+   file proves nothing here; item 2 (the fixture opens as `.oxps`) is the
+   allowlist oracle. This item adds: an upper-case copy `X.OXPS` of the
+   fixture opens with 3 pages (the allowlist is case-insensitive), and an
+   existing `x.oxps` whose bytes are not a zip gives `UnsupportedFormat` (the
+   PK check covers `.oxps`; without it the file would pass the allowlist as
+   if it were XML and fail later in MuPDF with another error).
    `strip_format_ok("a.oxps", 1)` and `strip_format_ok("A.OXPS", 1)` are true
    (tests/unit/test_strip_helpers.cpp).
 9. **Recognizer, called directly.** Through `openxps_handler()->recognize_content`
@@ -314,12 +331,17 @@ committed):
   reference_litepdf_bench_machine_noise). This file's entries all use a data
   descriptor (general-purpose flag bit 3, zero sizes in the local header); the
   issue's 31 ms was measured on a Python-rewritten copy, so this is the first
-  measurement on MXDW's own layout. A miss is reported, not shipped silently:
-  `.oxps` then leaves `strip_format_ok` and the miss goes to a follow-up issue.
-  The same file renamed `.xps` stays in the strip in that case: `.xps` joined
-  it under #227's own gate, and this fix does not reopen that decision; the
-  follow-up issue records it.
+  measurement on MXDW's own layout.
 - The GUI opens it as `.oxps` and renamed `.xps`, in continuous scroll.
+
+This measurement runs during implementation, before the PR is opened; there
+is no runtime switch. **On a miss** (> 100 ms cold), the implementation
+leaves `.oxps` out of `strip_format_ok` and drops its `strip_format_ok` test
+and the §5.3 smoke row's strip launch for `.oxps`; the GUI acceptance becomes
+"opens as `.oxps` in paged mode, with all 1,004 pages"; the miss is stated in
+the PR body and filed as a follow-up issue. The same file renamed `.xps` stays
+in the strip in that case: `.xps` joined it under #227's own gate, and this
+fix does not reopen that decision; the follow-up issue records it.
 
 ## 7. Rejected alternatives
 
@@ -351,3 +373,10 @@ committed):
   (no return/break in fz_try), §5.2 item 8 (through Document::open), §5.1
   (units, Paths not Glyphs, generator rewrite, relative Targets), §6
   (renamed `.xps` on a gate miss).
+- Spec gate Codex lens (terra@medium, gpt-6.1-terra@medium, luna@max, all on
+  c294a39): new sources not wired into CMake (terra, luna) → §3.1, §5.2
+  intro; item 8's allowlist assertions did not discriminate (6.1) → item 8;
+  §6 gave no executable outcome for a gate miss (all three) → §6;
+  `is_xps_path` change unenforced (luna) → item 2. Declined: items 4/5 pass
+  without the handler (terra) — regression controls by design, now labelled;
+  no search oracle (luna) — kept as a recorded omission in item 7.
