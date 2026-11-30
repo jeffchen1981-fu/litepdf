@@ -422,6 +422,11 @@ With a test-owned context and document that collects the context's warnings (the
 8. Stream ownership: after `prepare_all` and `header_size` over every page of a temp copy of the
    fixture, closing the `Document` lets `DeleteFileW` remove the copy (a leaked null filter keeps
    MuPDF's file open, §3.4).
+9. Missing entries (#247), through a stream-lookup hook (test seam): before `prepare_all`, p12
+   takes one stream-route lookup (the control); after it, a pass over every row takes none, and
+   p12 still loads from its pieces. `xps-escaped-name.xps` after `prepare_all` (no index) takes
+   one lookup per page. Mutation check: the pre-#247 condition, which sends a page with no entry
+   to the stream route, must fail.
 
 ### 5.3 Read-ahead tests (`tests/unit/test_zip_read_ahead.cpp`)
 
