@@ -56,6 +56,11 @@ gpt-5.6-terra, gpt-6.1-terra, gpt-5.6-luna on one commit (`risk-tiered-review`).
   Size equality is bitwise (`same_bits` / `std::memcmp`), never `float ==`.
 - Non-ASCII paths in tests come from wide `\u` literals (`fs::path(L"...\u6e2c...")`), never
   `u8"..."`; UTF-8 for MuPDF via `utf8_of(path)` (`tests/unit/chapter_test_kit.hpp`).
+- **Any GUI run (smoke script or by hand) is wrapped** (`reference_litepdf_smoke_script_rules`):
+  before the first launch rename `%LOCALAPPDATA%\LitePDF\session.json` and `running.lock` aside
+  and `reg export HKCU\Software\LitePDF\MRU <scratch>\mru.reg`; restore all three in a `finally`.
+- Commits stage explicit paths (`git add <the task's files>`), never `-A` / `-a`, while the
+  junction exists.
 - `installer/litepdf.iss` is UTF-8 **with BOM**: edit in place, keep the BOM
   (`reference_litepdf_installer_encoding_gotchas`).
 - All artifacts in English. Commit messages end with
@@ -73,10 +78,14 @@ task named.
    name): must open as XPS through MuPDF's own handler, all pages. Task 3.
 3. **An OpenXPS file in a CJK folder** (a Traditional Chinese user's Documents): opens with all
    pages. Task 3.
-4. **Backslash part names** (`_rels\.rels`, written by some zip tools): the recognizer tries that
-   name second, as MuPDF does. Task 2.
-5. **A `.oxps` zip with no `_rels/.rels` at all**: scores 0, nothing crashes, the open reports an
-   error as today. Task 2 (recognizer) — covered by its "no rels" case.
+4. **Backslash part names** (`\_rels\.rels`, written by some zip tools): the recognizer tries
+   that exact name second, as MuPDF's own recognizer does (xps-doc.c:555-557; MuPDF's zip lookup
+   strips only a leading `/` and compares case-insensitively, unzip.c:495-503, so a name like
+   `_rels\.rels` without the leading backslash is found by neither, today or after this fix).
+   Task 2.
+5. **A drag-and-dropped `.oxps`**: the drop handler accepts it and opens a tab (no unit test
+   reaches `WM_DROPFILES`; the change is one comparison). Covered by Task 6's GUI acceptance,
+   which drops the real file onto the window.
 
 ## File Structure
 
@@ -94,7 +103,7 @@ task named.
 ## Task 1: Build setup and the OpenXPS fixture
 
 **Files:**
-- Modify: `scripts/generate-xps-sizing-fixture.py` (module docstring :1-60, constants :64-81, `main` :393-401)
+- Modify: `scripts/generate-xps-sizing-fixture.py` (module docstring :1-48, constants :64-81, `main` :393-401)
 - Create: `tests/fixtures/oxps-sizing.oxps`
 
 **Interfaces:**
@@ -102,8 +111,8 @@ task named.
 
 - [ ] **Step 1: Junction MuPDF and build the baseline.** From PowerShell at the worktree root: `Remove-Item third_party\mupdf` (alone, no flags), then `cmd /c mklink /J third_party\mupdf C:\Users\User\projects\litepdf\third_party\mupdf`. `build/` is already configured for this worktree (`CMAKE_HOME_DIRECTORY` = the worktree, Catch2 from `build\_deps`). Build `litepdf_unit_tests`, then run the full suite serially. Expected: all pass; record the count from `ctest -N` (if `mupdf_ext` fails once with MSB8066, re-run `--target mupdf_ext`, then the full build).
 
-- [ ] **Step 2: Add `make_oxps()` and `check_oxps()`** per spec §5.1. Package (entry order): `_rels/.rels`, `FixedDocumentSequence.fdseq`, `Documents/1/FixedDocument.fdoc`, `Documents/1/Pages/1.fpage` .. `3.fpage`, `Documents/1/Metadata/Page1_Thumbnail.JPG` (stored). `_rels/.rels` holds two `Relationship`s with **relative** Targets: `R0` start part → `FixedDocumentSequence.fdseq`, `R1` thumbnail → `Documents/1/Metadata/Page1_Thumbnail.JPG`. fdseq, fdoc and every FixedPage use the OpenXPS namespace; each FixedPage root is `<FixedPage Width=".." Height=".." xmlns="http://schemas.openxps.org/oxps/v1.0" xml:lang="und">` with one `<Path Data="M 10,10 L 90,10 90,90 10,90 Z" Fill="#FF000000"/>` and no `Glyphs`. The thumbnail is a hard-coded bytes literal of a valid baseline JPEG (any 1 x 1 or 8 x 8 image; generate once with any encoder and paste the bytes). **Every entry carries a data descriptor** (Review Focus 1): write the zip through a file object whose `seekable()` returns False, so `zipfile` sets flag bit 3 and writes zero sizes in each local header. Same `ZIP_DATE_TIME` as the other fixtures.
-  `check_oxps` asserts: rels holds exactly the two types above with relative Targets; every `.fpage`, the fdoc and the fdseq carry the OpenXPS namespace; the three root sizes; no `Glyphs` anywhere; the JPG is the only entry whose extension is in MuPDF's image list (`.jpg .jpeg .png .gif .bmp .tif .tiff .jfif .jpe .jxr .wdp .hdp .pam .pbm .pgm .pnm .ppm .psd .webp .jp2 .jpx .j2k`, case-insensitive) and starts `FF D8`, ends `FF D9`; flag bit 3 is set on every entry in the central directory. `main()` also writes `OXPS_NAME`; update the module docstring's file list.
+- [ ] **Step 2: Add `make_oxps()` and `check_oxps()`** per spec §5.1. Package (entry order): `_rels/.rels`, `FixedDocumentSequence.fdseq`, `Documents/1/FixedDocument.fdoc`, `Documents/1/Pages/1.fpage` .. `3.fpage`, `Documents/1/Metadata/Page1_Thumbnail.JPG` (stored). `_rels/.rels` holds two `Relationship`s with **relative** Targets: `R0` start part → `FixedDocumentSequence.fdseq`, `R1` thumbnail → `Documents/1/Metadata/Page1_Thumbnail.JPG`. fdseq, fdoc and every FixedPage use the OpenXPS namespace; each FixedPage root is `<FixedPage Width=".." Height=".." xmlns="http://schemas.openxps.org/oxps/v1.0" xml:lang="und">` with one `<Path Data="M 10,10 L 90,10 90,90 10,90 Z" Fill="#FF000000"/>` and no `Glyphs`. The thumbnail is a hard-coded bytes literal of a valid baseline JPEG (any 1 x 1 or 8 x 8 image; generate once with any encoder and paste the bytes). **Every entry carries a data descriptor** (Review Focus 1): write the zip through a `BytesIO` subclass whose `seek()` and `tell()` raise `OSError` (zipfile ignores `seekable()`; it switches to data descriptors only when `tell()`/`seek()` raise — measured on this machine's Python: flag `0x8`, zero local sizes), keeping the written bytes in the underlying buffer. Same `ZIP_DATE_TIME` as the other fixtures.
+  `check_oxps` asserts: rels holds exactly the two types above with relative Targets; every `.fpage`, the fdoc and the fdseq carry the OpenXPS namespace; the three root sizes; no `Glyphs` anywhere; the JPG is the only entry whose extension is in MuPDF's `cbz_ext_list` (mucbz.c:30-52, verbatim: `.bmp .gif .hdp .j2k .jb2 .jbig2 .jp2 .jpeg .jpg .jpx .jxr .pam .pbm .pgm .pkm .png .pnm .ppm .tif .tiff .wdp`, case-insensitive) and starts `FF D8`, ends `FF D9`; flag bit 3 is set on every entry in the central directory. `main()` also writes `OXPS_NAME`; update the module docstring's file list.
 
 - [ ] **Step 3: Generate.** `python -I scripts/generate-xps-sizing-fixture.py`. Expected: three lines, the new one `...oxps-sizing.oxps: <n> bytes, 3 pages`. Then `git status --short tests/fixtures`: only `?? tests/fixtures/oxps-sizing.oxps`. If `xps-sizing.xps` or `xps-escaped-name.xps` show as modified, `git checkout -- tests/fixtures/xps-sizing.xps tests/fixtures/xps-escaped-name.xps` (spec §5.1).
 
@@ -124,18 +133,18 @@ task named.
   - `const fz_document_handler* openxps_handler() noexcept;`
   - `void register_openxps_handler(fz_context* ctx);`
 
-- [ ] **Step 1: Write the failing tests** in `tests/unit/test_openxps_handler.cpp` (tags `[core][xps][oxps]`; a local helper opens a file as an `fz_stream*` with `fz_open_file` on its own context and calls `openxps_handler()->recognize_content(ctx, openxps_handler(), stm, nullptr, &state, &free_state)`; small zips are written to a temp dir by a helper using MuPDF's `fz_new_zip_writer` / `fz_write_zip_entry` / `fz_close_zip_writer` / `fz_drop_zip_writer` (archive.h:337-369)):
+- [ ] **Step 1: Write the failing tests** in `tests/unit/test_openxps_handler.cpp` and add `unit/test_openxps_handler.cpp        # #246` to `tests/CMakeLists.txt` after line 33 (the core `CMakeLists.txt` line is added in Step 3, with the source). Tags `[core][xps][oxps]`. Every test context is created with `fz_new_context` + `fz_register_document_handlers` + `register_openxps_handler`, except item 1's context A. A local helper opens a file as an `fz_stream*` with `fz_open_file` on its own context and calls `openxps_handler()->recognize_content(ctx, openxps_handler(), stm, nullptr, &state, &free_state)`; small zips are written to a temp dir by a helper using MuPDF's `fz_new_zip_writer` / `fz_write_zip_entry` / `fz_close_zip_writer` / `fz_drop_zip_writer` (archive.h:337-369)):
   - `OpenXPS: MuPDF alone opens the fixture as one page, the handler as three` (spec §5.2 item 1) — context A: `fz_new_context` + `fz_register_document_handlers`, `fz_open_document(fixture)`, `fz_count_pages == 1`. Context B: same plus `register_openxps_handler(ctxB)`: `fz_count_pages == 3`, and `fz_bound_page` of page 2 is 480 x 360.
-  - `OpenXPS: recognize_content scores the OpenXPS rel type only` (item 9) — fixture → 100; `tests/fixtures/xps-sizing.xps` → 0; `tests/fixtures/annot.pdf` (not a zip) → 0; a zip with one entry `a.txt` and no rels → 0 (Review Focus 5); a zip whose only rels entry is named `_rels\.rels` (backslash) holding the OpenXPS start-part relationship → 100 (Review Focus 4). `state` / `free_state` come back null in every case.
-  - `OpenXPS: malformed rels throws a syntax error from the recognizer` (item 9) — zip whose `_rels/.rels` is `<Relationships><Relationship Type="x"></Relationships>`: inside the test's own `fz_try`, `recognize_content` throws; in `fz_catch`, `fz_caught(ctx) == FZ_ERROR_SYNTAX` is read before `fz_convert_error(ctx, nullptr)`; afterwards the context opens the fixture normally (no leaked error state).
+  - `OpenXPS: recognize_content scores the OpenXPS rel type only` (item 9) — fixture → 100; `tests/fixtures/xps-sizing.xps` → 0; `tests/fixtures/annot.pdf` (not a zip) → 0; a zip with one entry `a.txt` and no rels → 0 (Review Focus 5); a zip whose only rels entry is named `\_rels\.rels` (leading backslash, C literal `"\\_rels\\.rels"`) holding the OpenXPS start-part relationship → 100 (Review Focus 4). `state` / `free_state` come back null in every case.
+  - `OpenXPS: malformed rels throws a syntax error from the recognizer` (item 9) — zip whose `_rels/.rels` is `<Relationships><Relationship Type="x"></Relationships>`: inside the test's own `fz_try`, `recognize_content` throws; in `fz_catch`, `fz_caught(ctx) == FZ_ERROR_SYNTAX` is read before `fz_convert_error(ctx, nullptr)`; afterwards the same context (which has both handler sets) opens the fixture with `fz_open_document` and counts 3 pages (no leaked error state).
 
 - [ ] **Step 2: Run** `"[oxps]"`. Expected: build fails (`OpenXpsHandler.hpp` missing).
 
-- [ ] **Step 3: Implement** per spec §3.1: the static handler table (`recognize` null, `open`, extensions `{"oxps", "xps", nullptr}`, mimetypes `{nullptr}`, `recognize_content`, `wants_dir`/`wants_file` 0, `fin` null); `openxps_recognize_content` exactly steps 1-5 of §3.1 with the hygiene paragraph (score in a `fz_var` int returned after `fz_catch`; no-archive skips the parse by `if`); `openxps_open` returns `xps_document_handler.open(ctx, &xps_document_handler, file, accel, dir, nullptr)`; `register_openxps_handler` calls `fz_register_document_handler(ctx, openxps_handler())`. File comment: #246, the upstream fix 86e35f2a4, and the retirement note of §3.5 (drop this file, its call in `Document::Impl`, and test item 1's "MuPDF alone" half when MuPDF carries 86e35f2a4).
+- [ ] **Step 3: Implement** per spec §3.1, and add `src/core/OpenXpsHandler.cpp      # #246` to `CMakeLists.txt` after line 65: the static handler table (`recognize` null, `open`, extensions `{"oxps", "xps", nullptr}`, mimetypes `{nullptr}`, `recognize_content`, `wants_dir`/`wants_file` 0, `fin` null); `openxps_recognize_content` exactly steps 1-5 of §3.1 with the hygiene paragraph (score in a `fz_var` int returned after `fz_catch`; no-archive skips the parse by `if`); `openxps_open` returns `xps_document_handler.open(ctx, &xps_document_handler, file, accel, dir, nullptr)`; `register_openxps_handler` calls `fz_register_document_handler(ctx, openxps_handler())`. File comment: #246, the upstream fix 86e35f2a4, and the retirement note of §3.5 (drop this file, its call in `Document::Impl`, and test item 1's "MuPDF alone" half when MuPDF carries 86e35f2a4).
 
-- [ ] **Step 4: Run** `"[oxps]"`. Expected: the three cases pass.
+- [ ] **Step 4: Run** `"[oxps]"`. Expected: the three cases pass. Then `& "<BuildTools>\ctest.exe" --test-dir build -C Release -N -R OpenXPS` lists the three cases (spec §5.2).
 
-- [ ] **Step 5: Commit** — `feat(core): an OpenXPS document handler that delegates to MuPDF's XPS reader (#246)`.
+- [ ] **Step 5: Commit** — `git add src/core/detail/OpenXpsHandler.hpp src/core/OpenXpsHandler.cpp tests/unit/test_openxps_handler.cpp CMakeLists.txt tests/CMakeLists.txt`; `feat(core): an OpenXPS document handler that delegates to MuPDF's XPS reader (#246)`.
 
 - [ ] **Step 6: Mutation check** (`mutation-test-hygiene`): change the rel-type string in `OpenXpsHandler.cpp` to the Microsoft type, build, run `"[oxps]"` — expected: the "three pages" and "scores" cases fail. Restore with `git checkout -- src/core/OpenXpsHandler.cpp`, rebuild, re-run: pass; `git status` clean.
 
@@ -143,7 +152,7 @@ task named.
 
 **Files:**
 - Modify: `src/core/Document.cpp` (`Impl()` :138-142; `kAllowedExts` :190-192; PK branch :206; `is_xps_path` :245-251 and its comment)
-- Modify: `tests/unit/test_xps_page_sizer.cpp` (`OwnDocument` ctor :50-60; new case)
+- Modify: `tests/unit/test_xps_page_sizer.cpp` (`OwnDocument` ctor :89-100, its registration at :97; new case)
 - Test: `tests/unit/test_openxps_handler.cpp`
 
 **Interfaces:**
@@ -160,13 +169,13 @@ task named.
   - `OpenXPS: a render worker draws the third page` (item 7) — `RenderEngine engine(doc, 1)`; `engine.submit({2, 0, 1.0f, cb})` as in `test_render_engine_output.cpp:34-60`; within 5 s the callback gets a non-null pixmap whose width > height (480 x 360 page).
   In `test_xps_page_sizer.cpp`: `OwnDocument`'s ctor calls `detail::register_openxps_handler(ctx)` right after `fz_register_document_handlers(ctx)` (include `core/detail/OpenXpsHandler.hpp`), and a new case `XpsPageSizer: an OpenXPS file takes the direct route` (item 6 + Review Focus 1) — `OwnDocument own(utf8_of(oxps fixture))`, `own.sizer(3)` non-null, `prepare_all()` true, every page `Route::Direct` and bitwise equal to `loaded_size(own, i, &threw)` with `threw` false.
 
-- [ ] **Step 2: Run** `"[oxps]"` and `"[xps]"`. Expected: the Document cases fail (`.oxps` → `UnsupportedFormat`; renamed `.xps` → 1 page); the `XpsPageSizer` OpenXPS case passes already (its harness registers the handler) — that is expected, it guards the sizer, not `Document`.
+- [ ] **Step 2: Run** `"[oxps]"` and `"[xps]"`. Expected: the `.oxps`, renamed-`.xps`, upper-case, CJK, Microsoft-type-as-`.oxps` and render cases fail (`.oxps` → `UnsupportedFormat`; renamed `.xps` → 1 page). These pass already and that is expected: the `.cbz` regression control, the Microsoft-type `.xps` half of item 5, the `bad.oxps` → `UnsupportedFormat` half of item 8, and the `XpsPageSizer` OpenXPS case (its harness registers the handler; it guards the sizer, not `Document`).
 
 - [ ] **Step 3: Implement** per spec §3.2/§3.3: `register_openxps_handler(ctx)` after `fz_register_document_handlers(ctx)` in `Impl()`; `L".oxps"` in `kAllowedExts`; `.oxps` in the zip-magic branch; `is_xps_path` true for `.xps` and `.oxps` (comment: "...is .xps or .oxps (OpenXPS, #246), in any case").
 
 - [ ] **Step 4: Run** `"[oxps]"`, `"[xps]"`, `"[formats]"`, then the full suite serially. Expected: all pass; count = Task 1's + the new cases.
 
-- [ ] **Step 5: Commit** — `feat(core): open OpenXPS (.oxps) as XPS (#246)`.
+- [ ] **Step 5: Commit** — `git add src/core/Document.cpp tests/unit/test_openxps_handler.cpp tests/unit/test_xps_page_sizer.cpp`; `feat(core): open OpenXPS (.oxps) as XPS (#246)`.
 
 - [ ] **Step 6: Mutation checks:** (a) remove `.oxps` from `is_xps_path` → the `.oxps` Document case fails on `read_ahead_page_sizes()`; (b) remove the `register_openxps_handler` call → the renamed-`.xps`, render and CJK cases fail. Restore each with `git checkout -- src/core/Document.cpp`, rebuild, re-run: pass; `git status` clean.
 
@@ -179,17 +188,19 @@ task named.
 
 **Interfaces:**
 - Consumes: Task 3's `Document` behaviour; `litepdf-cli`.
-- Produces: `strip_format_ok` true for `.oxps` — **only if Step 1 passes**.
+- Produces: **the gate outcome, PASS or MISS**, which Tasks 5 and 6 consume; `strip_format_ok` true for `.oxps` only on PASS.
 
-- [ ] **Step 1: Measure the real file** (spec §6). Build `litepdf-cli`. `C:\Users\User\Documents\test.oxps` (not committed). Cold: evict the file cache the way #227's gate did (`reference_litepdf_bench_machine_noise`; P-cores via `start /affinity 0xFFFF /b`), then `.\build\Release\litepdf-cli.exe C:\Users\User\Documents\test.oxps --bench-page-sizes` three times cold, once warm. Expected: `pages=1004`, every cold reading <= 100 ms. Record the readings for the PR body. **On a miss: stop this task and report to the controller** — the spec's miss branch (§6) applies: Steps 2-4 change to "no `strip_format_ok` / smoke strip change for `.oxps`", a follow-up issue is filed.
+- [ ] **Step 1: Measure the real file** (spec §6). Build `litepdf-cli`. `C:\Users\User\Documents\test.oxps` (not committed). For each cold reading make a genuinely cold copy, `robocopy /J C:\Users\User\Documents <scratch>\cold<k> test.oxps` (k = 1..3, a fresh directory each time), and time that copy, pinned to the P-cores through cmd (PowerShell's `start` is `Start-Process`): `cmd /c start "" /b /wait /affinity FFFF .\build\Release\litepdf-cli.exe <scratch>\cold<k>\test.oxps --bench-page-sizes`. Then one warm run on `cold3` the same way. Expected: `pages=1004`, every cold reading <= 100 ms (`reference_litepdf_bench_machine_noise`). Record all four readings for the PR body; delete the copies. **On a MISS: report to the controller and follow the miss branch below**, then file the follow-up issue the spec names.
+  - PASS → Steps 2-5 as written.
+  - MISS → skip Step 2 and the `strip_format_ok` half of Step 3 (drag and drop is still done: spec §3.3 does not depend on the gate); Step 4's row 0d launches with `Start-StripLaunch -Fixture $oxpsFixture -Step "OpenXPS paged" -Paged` and skips the Continuous Scroll menu check, keeping the End → page box `3` check; Step 5's commit title is `feat(ui): drag and drop accepts OpenXPS (#246)`.
 
 - [ ] **Step 2: Write the failing test.** In `EffectiveLayout: strip_format_ok accepts the measured formats` add `CHECK(strip_format_ok(std::filesystem::path("g.oxps"), 1)); CHECK(strip_format_ok(std::filesystem::path("g.OXPS"), 1));` with the comment `// OpenXPS passes since #246: the same XPS reader and sizer.` Run `"EffectiveLayout: strip_format_ok accepts the measured formats"`. Expected: fails.
 
 - [ ] **Step 3: Implement.** `strip_format_ok`: `|| extension_is(ext, ".oxps")`, and the comment above it gains the #246 line. Drag and drop (`MainWindow.cpp:1503-1509`): accept `ext == L".oxps"`; the comment lists `.oxps`; the message text is unchanged. Run the strip test and the full suite. Expected: pass.
 
-- [ ] **Step 4: Smoke row 0d** after row 0c, same shape: `$oxpsFixture = Join-Path $repoRoot "tests/fixtures/oxps-sizing.oxps"`, `Start-StripLaunch -Fixture $oxpsFixture -Step "OpenXPS in the strip"`, the same `Read-MenuState -Ids @("40066")` check, then `& $uxProbe canvas-key 0x23 | Out-Null` and `$st = Wait-StripState -Until { param($cs, $pb) $pb.text -eq "3" }`; throw `"OpenXPS in the strip: expected page box 3 after End: $(Format-StripState $st)"` unless `$st.pb.text -eq "3"`; `Stop-LitePDF`; `Write-Host "[OK] continuous strip: an OpenXPS document opens in the strip with all three pages"`. Run the smoke script per `reference_litepdf_smoke_script_rules` (back up `session.json` and the MRU first, restore after; build `litepdf` first). Expected: row 0d `[OK]` and the script ends green.
+- [ ] **Step 4: Smoke row 0d** after row 0c, same shape: `$oxpsFixture = Join-Path $repoRoot "tests/fixtures/oxps-sizing.oxps"`, `Start-StripLaunch -Fixture $oxpsFixture -Step "OpenXPS in the strip"`, the same `Read-MenuState -Ids @("40066")` check, then `& $uxProbe canvas-key 0x23 | Out-Null` and `$st = Wait-StripState -Until { param($cs, $pb) $pb.text -eq "3" }`; throw `"OpenXPS in the strip: expected page box 3 after End: $(Format-StripState $st)"` unless `$st.pb.text -eq "3"`; `Stop-LitePDF`; `Write-Host "[OK] continuous strip: an OpenXPS document opens in the strip with all three pages"`. Build `litepdf` first, then run the smoke script wrapped as Global Constraints say. Expected: row 0d `[OK]` and the script ends green.
 
-- [ ] **Step 5: Commit** — `feat(ui): OpenXPS joins continuous scroll and drag and drop (#246)`.
+- [ ] **Step 5: Commit** — `git add src/ui/detail/EffectiveLayout.hpp src/ui/MainWindow.cpp tests/unit/test_strip_helpers.cpp scripts/smoke-test.ps1`; `feat(ui): OpenXPS joins continuous scroll and drag and drop (#246)` (MISS: the title in Step 1's miss branch).
 
 ## Task 5: Installer, documents, retirement note
 
@@ -199,12 +210,12 @@ task named.
 - Modify: `cmake/ImportMuPDF.cmake` (comment above `_LITEPDF_XPS_SIZER_SHA256_1272`, :286-293)
 
 **Interfaces:**
-- Consumes: nothing new.
+- Consumes: Task 4's gate outcome (PASS or MISS).
 - Produces: nothing other tasks use.
 
 - [ ] **Step 1: Installer** per spec §3.4: task description `關聯 .epub / .cbz / .xps / .oxps`; `Root: HKA; Subkey: "Software\Classes\.oxps\OpenWithProgids"; ValueType: string; ValueName: "LitePDF.xps"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assocothers` after the `.xps` line; `Root: HKA; Subkey: "Software\LitePDF\Capabilities\FileAssociations"; ValueType: string; ValueName: ".oxps"; ValueData: "LitePDF.xps"; Tasks: assocothers` after line 101 (copy that line's flags). Check: the first three bytes are still `EF BB BF` (`Format-Hex installer\litepdf.iss | Select-Object -First 1`).
 
-- [ ] **Step 2: README and CHANGELOG.** README :18 association list gains `.oxps`; :41 `XPS since #227` becomes `XPS since #227, OpenXPS (.oxps) since #246`. CHANGELOG `[Unreleased]` gains `### Fixed` (between `### Added` and `### Changed`, Keep a Changelog order) with one entry, spec §3.4's wording: OpenXPS files, which Microsoft XPS Document Writer saves by default as `.oxps`, now open with all their pages, instead of being refused or, renamed to `.xps`, showing only a thumbnail as a one-page comic (#246).
+- [ ] **Step 2: README and CHANGELOG.** README :18 association list gains `.oxps`; on PASS only, :41 `XPS since #227` becomes `XPS since #227, OpenXPS (.oxps) since #246` (on MISS :41 is unchanged). CHANGELOG `[Unreleased]` gains `### Fixed` **after** `### Changed` (Keep a Changelog 1.1.0 order Added, Changed, …, Fixed; as in `[1.9.0]`, CHANGELOG.md:31/39/78) with one entry, spec §3.4's wording: OpenXPS files, which Microsoft XPS Document Writer saves by default as `.oxps`, now open with all their pages, instead of being refused or, renamed to `.xps`, showing only a thumbnail as a one-page comic (#246).
 
 - [ ] **Step 3: Retirement note** (spec §3.5): in `ImportMuPDF.cmake`'s comment above the XPS hash list add: `xps-doc.c also gates #246's OpenXPS handler (src/core/OpenXpsHandler.cpp): a MuPDF that carries upstream 86e35f2a4 recognises OpenXPS itself; drop the handler then.` Reconfigure (`& $cmake -S . -B build`) — expected: no FATAL (a comment does not change the hashed files).
 
@@ -219,6 +230,6 @@ task named.
 
 - [ ] **Step 1: Full suite** serially from PowerShell after a full build (`litepdf_unit_tests`, `litepdf`, `litepdf-cli`). Expected: all pass, count = Task 1's baseline + the new cases (state both numbers).
 
-- [ ] **Step 2: GUI acceptance on the real file** (spec §6): with session.json/MRU backed up, open `C:\Users\User\Documents\test.oxps` in `build\Release\litepdf.exe`: continuous scroll on, End reaches page 1004. Then a copy renamed `.xps`: the same. (On Task 4's miss branch: `.oxps` in paged mode with 1,004 pages.) Restore session.json/MRU.
+- [ ] **Step 2: GUI acceptance on the real file** (spec §6), wrapped as Global Constraints say: open `C:\Users\User\Documents\test.oxps` in `build\Release\litepdf.exe` from the command line: continuous scroll on, End reaches page 1004. Then drag and drop the same file onto the window (Review Focus 5): a second tab, same result. Then a copy renamed `.xps`: the same. (Task 4 MISS: `.oxps` in paged mode with 1,004 pages.)
 
 - [ ] **Step 3: Junction teardown is NOT done here** — it stays until the branch merges (later fixes need it). Record in the PR body that the main checkout's MuPDF libs were rebuilt through the junction and must be rebuilt from the main checkout after merge (`reference_litepdf_build_test_commands`).
