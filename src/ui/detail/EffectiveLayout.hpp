@@ -73,7 +73,8 @@ inline bool extension_is(const std::filesystem::path::string_type& ext, const ch
 // found through a directory bound to MuPDF's
 // (docs/superpowers/specs/2026-11-26-xps-header-sizing-227-design.md).
 // OpenXPS (.oxps) passes since #246: the same XPS reader and sizer; a 1,004-page
-// file from Microsoft XPS Document Writer sized in 28-31 ms cold.
+// file from Microsoft XPS Document Writer sized in 27-31 ms cold (MuPDF 1.27.2
+// and 1.28.7 builds).
 inline bool strip_format_ok(const std::filesystem::path& source, int page_count) {
     if (page_count < 1) return false;
     const std::filesystem::path::string_type ext = source.extension().native();
