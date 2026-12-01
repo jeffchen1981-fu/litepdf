@@ -9,6 +9,12 @@ release has a matching `vX.Y.Z` git tag. Releases before 1.0.0 were tagged
 
 ## [Unreleased]
 
+### Fixed
+
+- OpenXPS files, which Microsoft XPS Document Writer saves by default as
+  `.oxps`, now open with all their pages, instead of being refused or, renamed
+  to `.xps`, showing only a thumbnail as a one-page comic (#246).
+
 ## [1.10.0] — 2026-12-01 — XPS joins continuous scroll; MuPDF 1.28
 
 ### Added
