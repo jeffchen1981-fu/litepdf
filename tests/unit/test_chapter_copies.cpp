@@ -11,6 +11,7 @@
 #include "core/detail/ChapterPagesAccess.hpp"
 #include "core/detail/PageHitsAccess.hpp"
 #include "core/detail/PageLoad.hpp"
+#include "core/detail/ReflowLayout.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -217,7 +218,10 @@ struct CopyDocument {
     CopyDocument(const Document& doc, const char* path) {
         ctx = doc.clone_context();
         REQUIRE(ctx != nullptr);
-        fz_try(ctx) { copy = fz_open_document(ctx, path); }
+        fz_try(ctx) {
+            copy = fz_open_document(ctx, path);
+            litepdf::core::detail::apply_reflow_layout(ctx, copy);  // as a worker opens it
+        }
         fz_catch(ctx) { fz_report_error(ctx); copy = nullptr; }
         REQUIRE(copy != nullptr);
     }

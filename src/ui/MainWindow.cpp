@@ -2006,7 +2006,7 @@ LRESULT MainWindow::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                     text += L"\nA lightweight PDF / ePub / CBZ / XPS viewer for Windows.\n\n"
                             L"License: AGPL-3.0\n"
                             // Source of truth: third_party/mupdf FZ_VERSION; update on bumps.
-                            L"Engine: MuPDF 1.27.2\n";
+                            L"Engine: MuPDF 1.28.7\n";
                     // #229: the notice that litepdf's MuPDF is modified, from
                     // the patch itself (third_party/mupdf-patches/).
                     text += litepdf::core::ascii_to_wide(litepdf::core::mupdf_patch_notice());

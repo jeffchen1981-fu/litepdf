@@ -6,6 +6,7 @@
 #include "core/detail/OpenFailure.hpp"
 #include "core/detail/PageHitsAccess.hpp"
 #include "core/detail/PriorityGate.hpp"
+#include "core/detail/ReflowLayout.hpp"
 #include "core/detail/SharedDocumentAccess.hpp"
 
 #include <mupdf/fitz.h>
@@ -142,6 +143,7 @@ fz_document* open_scan_document(fz_context* ctx, const char* path, const char* p
     fz_var(sdoc);
     fz_try(ctx) {
         sdoc = fz_open_document(ctx, path);
+        detail::apply_reflow_layout(ctx, sdoc);
     }
     fz_catch(ctx) {
         sdoc = nullptr;

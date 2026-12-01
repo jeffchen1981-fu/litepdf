@@ -9,6 +9,7 @@
 #include "app/SearchDispatcher.hpp"
 #include "core/Document.hpp"
 #include "core/DocumentView.hpp"
+#include "core/detail/ReflowLayout.hpp"
 #include "core/detail/XpsPageSizer.hpp"
 #include "core/detail/ZipReadAhead.hpp"
 
@@ -95,7 +96,10 @@ struct OwnDocument {
             *static_cast<std::string*>(user) += std::string(message) + "\n";
         }, &warnings);
         fz_register_document_handlers(ctx);
-        fz_try(ctx) { doc = fz_open_document(ctx, path.c_str()); }
+        fz_try(ctx) {
+            doc = fz_open_document(ctx, path.c_str());
+            litepdf::core::detail::apply_reflow_layout(ctx, doc);  // as litepdf opens it
+        }
         fz_catch(ctx) { fz_report_error(ctx); doc = nullptr; }
         REQUIRE(doc != nullptr);
     }

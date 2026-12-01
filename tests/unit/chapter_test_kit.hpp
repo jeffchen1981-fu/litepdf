@@ -8,6 +8,8 @@
 // handled.
 #pragma once
 
+#include "core/detail/ReflowLayout.hpp"
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <mupdf/fitz.h>
@@ -62,7 +64,11 @@ struct OwnDocument {
         ctx = fz_new_context(nullptr, nullptr, FZ_STORE_DEFAULT);
         REQUIRE(ctx != nullptr);
         fz_register_document_handlers(ctx);
-        fz_try(ctx) { doc = fz_open_document(ctx, path); }
+        // Laid out as litepdf lays out every document it opens.
+        fz_try(ctx) {
+            doc = fz_open_document(ctx, path);
+            litepdf::core::detail::apply_reflow_layout(ctx, doc);
+        }
         fz_catch(ctx) { fz_report_error(ctx); doc = nullptr; }
         REQUIRE(doc != nullptr);
     }
@@ -239,7 +245,7 @@ struct OwnDocument {
 };
 
 // An ePub of `chapters` spine items, each one heading and one sentence (one
-// page), written with MuPDF's zip writer (1.27.2 stores every entry). False
+// page), written with MuPDF's zip writer (1.28.7 stores every entry). False
 // when MuPDF throws.
 inline bool write_many_chapter_epub(const std::filesystem::path& file, int chapters) {
     const std::string sentence =

@@ -262,6 +262,11 @@ Where the prefix gives a size and the full path does not:
    measured at the spec gate on crafted files with `charset=gbk`); the prefix gives the first
    root's size. Needs a non-conforming FixedPage (no `meta` element in the XPS schema). Refusing
    BOM prefixes instead would send every WPF page to the full load.
+4. **A page part over 256 MiB (MuPDF 1.28 and later).** Since 1.28, `convert_to_utf8` (xml.c)
+   throws `FZ_ERROR_LIMIT` for any input over `(1<<30)/FZ_UTFMAX` bytes, whatever its encoding,
+   so the full load of such a part throws. The prefix §3.3 parses is at most 16 KiB and never
+   reaches the limit, so it still gives the root's size. Rendering that page fails, as in
+   item 1. Recorded at the 1.28.7 bump (#247); no producer tried writes a page part that large.
 
 Where a size differs, the consequences are those of #176 §3.4: the strip slot and the bitmap
 differ, paged fit and printing scale by the header size.
