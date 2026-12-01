@@ -21,6 +21,13 @@ PowerShell 5.1 (smoke), Inno Setup (installer).
 **Spec:** `docs/superpowers/specs/2026-11-30-openxps-handler-246-design.md` (spec gate passed
 2026-11-30 at 509ef76). Section numbers below (§3.1 etc.) are that spec's.
 
+**Amended 2026-12-01:** executed through Task 6 on 5cdb1dc, then main bumped MuPDF
+to 1.28.7, which recognises OpenXPS itself (spec section 9). The branch was rebased
+onto 150eaee and Task 2's handler removed in its own commit; the tests of Task 2 were
+replaced by one "MuPDF itself opens the fixture" case in `tests/unit/test_openxps.cpp`.
+Tasks 1 and 3-6 stand; Task 4's gate and Task 6's checks were re-run on the 1.28.7
+build.
+
 **Plan gate** (not a task): Tier Full (src/core, CMake), routine — Opus slot-1, then
 gpt-5.6-terra, gpt-6.1-terra, gpt-5.6-luna on one commit (`risk-tiered-review`). Before it,
 `bash <task-brief> <this plan> N <scratch>` for N = 1..6 (`reference_plan_task_headings_numeric`).

@@ -3,6 +3,10 @@
 - Issue: https://github.com/jeffchen1981-fu/litepdf/issues/246
 - Date: 2026-11-30
 - Base: origin/main 5cdb1dc (#227 / PR #245 merged, unreleased)
+- **Amended 2026-12-01 (section 9): MuPDF 1.28.7 (#249, 150eaee) recognises
+  OpenXPS itself, so the handler of sections 3.1, 3.2 and 3.5 was retired
+  before shipping. What ships is the `.oxps` plumbing of sections 3.3 and 3.4,
+  the fixture and the tests, as section 9 lists.**
 
 ## 1. Problem
 
@@ -380,3 +384,35 @@ fix does not reopen that decision; the follow-up issue records it.
   `is_xps_path` change unenforced (luna) → item 2. Declined: items 4/5 pass
   without the handler (terra) — regression controls by design, now labelled;
   no search oracle (luna) — kept as a recorded omission in item 7.
+
+## 9. Amendment 2026-12-01: MuPDF 1.28.7 retires the handler
+
+While this change was being implemented on 5cdb1dc, main bumped MuPDF to
+1.28.7 (PR #249, 150eaee). 1.28.7 contains upstream 86e35f2a4 (verified:
+`git merge-base --is-ancestor 86e35f2a4 <1.28.7>` succeeds; its
+`xps_recognize_doc_content` reads `_rels/.rels` with `xps_read_pieces` and
+accepts `REL_START_PART_OXPS`). Section 3.5's retirement condition was met
+before the handler shipped, so the branch was rebased onto 150eaee and the
+handler removed in its own commit. The shared MuPDF tree was moved to 1.28.7
+with the user's go-ahead (it had been held at 1.27.2 for this session).
+
+What changes against sections 3-6:
+
+- **Removed:** `src/core/detail/OpenXpsHandler.hpp`, `src/core/OpenXpsHandler.cpp`,
+  their CMakeLists line, the registration in `Document::Impl` (3.2) and in the
+  sizer test harness (5.2 item 6). Section 4's handler error paths go with
+  them; MuPDF's own recognizer now decides, as for every other format.
+- **Kept unchanged:** section 3.3 (allowlist, zip check, `is_xps_path`,
+  `strip_format_ok`, drag and drop) and 3.4 (installer, README, CHANGELOG),
+  the fixture (5.1), the smoke row (5.3) and the real-file gate (6).
+- **Tests (5.2), file renamed `tests/unit/test_openxps.cpp`:** item 1 becomes
+  "MuPDF itself opens the fixture as XPS with three pages" on a context with
+  only MuPDF's handlers, the guard that a future MuPDF keeps recognising
+  OpenXPS; item 9 (the recognizer called directly, including the backslash
+  name and malformed rels) is removed with the recognizer it tested. Items
+  2-8 are unchanged; item 4's control still holds, since MuPDF's XPS
+  recognizer scores the content 100 and CBZ wins a `.cbz` name with 125.
+- **Upstream also covers** the split-rels non-goal of section 2: 1.28.7 gathers
+  `_rels/.rels` pieces.
+- **Gate (6)** is re-measured on the 1.28.7 build, since the measured binary
+  changed.
