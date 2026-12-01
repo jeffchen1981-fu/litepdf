@@ -170,8 +170,8 @@ window state. Every local run is wrapped per `reference_litepdf_smoke_script_rul
   otherwise false only on an exact match. Rows: exact match; off by one on each edge; same size on
   another monitor's origin; a maximized-style rect inset by the frame; the minimized rect
   (-32000, -32000, …) with `iconic` true (false) and false (true).
-- `RECT session_normal_rect(bool full_screen, const WINDOWPLACEMENT& live, const WINDOWPLACEMENT& saved)`
-  and the matching show command — the D3 choice as a pure function, so the session path is
+- `const WINDOWPLACEMENT& session_placement(bool full_screen, const WINDOWPLACEMENT& live, const WINDOWPLACEMENT& saved)`
+  (normal rect and show command together) — the D3 choice as a pure function, so the session path is
   unit-tested without a window. Rows: windowed returns live; full screen returns saved (normal and
   maximized saved states).
 
@@ -265,9 +265,9 @@ for row 38 (posts `WM_SYSCOMMAND` to the main window).
 
 ### 5.5 Mutation
 
-- D3 off in `capture_session()` (it stops calling `session_normal_rect` and reads the live placement)
+- D3 off in `capture_session()` (it stops calling `session_placement` and reads the live placement)
   → row 30 fails; the unit rows stay green, because they test only the pure function. D3 broken
-  inside `session_normal_rect` → its unit rows fail.
+  inside `session_placement` → its unit rows fail.
 - `exit_full_screen()` without `SetWindowPlacement` → row 32 (`window == M.window`) and row 31 fail.
 - D10 without `WM_MOVE` → row 37 fails.
 - D4 applied only in `on_layout` (the clamp keeps its own `tab_h`) → row 36 fails.
