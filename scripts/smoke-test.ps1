@@ -906,6 +906,25 @@ try {
     Stop-LitePDF -Process $procStrip -Step "XPS in the strip"
     Write-Host "[OK] continuous strip: an XPS document opens in the strip with the item enabled"
 
+    # Row 0d: an OpenXPS document (#246) opens in the strip with all three of its
+    # pages. Before #246 the fixture opened as a one-page CBZ (its JPG
+    # thumbnail), whose strip keeps the page box at 1 after End (row 9).
+    $oxpsFixture = Join-Path $repoRoot "tests/fixtures/oxps-sizing.oxps"
+    if (-not (Test-Path $oxpsFixture)) { throw "fixture not found at $oxpsFixture" }
+    $procStrip = Start-StripLaunch -Fixture $oxpsFixture -Step "OpenXPS in the strip"
+    $ms = Read-MenuState -Ids @("40066")
+    if ($null -eq $ms -or -not $ms.items.'40066'.found -or $ms.items.'40066'.grayed -or -not $ms.items.'40066'.checked) {
+        throw "OpenXPS in the strip: expected Continuous Scroll enabled and checked: $($ms | ConvertTo-Json -Compress -Depth 5)"
+    }
+    & $uxProbe canvas-key 0x23 | Out-Null   # VK_END
+    $st = Wait-StripState -Until { param($cs, $pb) $pb.text -eq "3" }
+    if ($null -eq $st.pb -or $st.pb.text -ne "3") {
+        Stop-Process -Id $procStrip.Id -Force -ErrorAction SilentlyContinue
+        throw "OpenXPS in the strip: expected page box 3 after End: $(Format-StripState $st)"
+    }
+    Stop-LitePDF -Process $procStrip -Step "OpenXPS in the strip"
+    Write-Host "[OK] continuous strip: an OpenXPS document opens in the strip with all three pages"
+
     # Row 1: cold start in continuous mode. The scroll bar appears only while the
     # canvas shows the strip, so polling for it proves this run really is the strip.
     Write-Host "Launching for continuous strip smoke: $exe $largeFixture --log-timings"

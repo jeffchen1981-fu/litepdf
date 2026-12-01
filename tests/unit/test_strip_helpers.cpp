@@ -110,6 +110,9 @@ TEST_CASE("EffectiveLayout: strip_format_ok accepts the measured formats") {
     // XPS passes since #227: a page is sized from the root of its FixedPage part.
     CHECK(strip_format_ok(std::filesystem::path("e.xps"), 1));
     CHECK(strip_format_ok(std::filesystem::path("e.XPS"), 1));
+    // OpenXPS passes since #246: the same XPS reader and sizer.
+    CHECK(strip_format_ok(std::filesystem::path("g.oxps"), 1));
+    CHECK(strip_format_ok(std::filesystem::path("g.OXPS"), 1));
     CHECK_FALSE(strip_format_ok(std::filesystem::path("e.xps"), 0));
     CHECK_FALSE(strip_format_ok(std::filesystem::path("a.pdf"), 0));
 }
