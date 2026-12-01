@@ -1,0 +1,383 @@
+# Text selection across pages (#168) — design
+
+Status: designed in chat 2026-12-01. The behaviour decisions are the user's. Two Fable consults
+against `228e988` informed them: the auto-scroll fork and the Select All fork.
+Issue: #168. Base: `228e988` (`origin/main`).
+Related records:
+- text-selection spec `docs/superpowers/specs/2026-09-16-text-selection-copy-hand-tool-design.md`
+  (R2 deferred cross-page selection to #55; §2 gives the raw-point rule; §3.3 says the paint path
+  stays MuPDF-free);
+- continuous-scroll spec `docs/superpowers/specs/2026-10-22-continuous-scroll-design.md` (U5, §7.1);
+- `project_litepdf_text_selection_shipped` and `project_litepdf_continuous_scroll_55`.
+
+## 1. Problem
+
+A selection is bound to one page. `TextSelection` (`src/core/TextSelection.hpp:32-47`) holds one
+`int page`. In the continuous strip a drag binds to the page under the cursor at the press. Every
+move maps the pointer through **that** page's drawn rect (`PdfCanvas.cpp:1017-1029`), and
+`canvas_dip_to_page_point` clamps the result to that page. So a passage that runs across a page
+break cannot be selected or copied in one gesture. The strip is the default layout since v1.6.0.
+
+Three facts about today's code shape the design. Each was checked at `228e988`:
+
+- **F1 — the selection's end moves only on a mouse move.** `live_selection->extent` has one
+  writer, `on_mouse_move` (`PdfCanvas.cpp:1029`).
+  - A wheel, a key or a scroll-bar step mid-drag moves the content under a still pointer and
+    leaves the selection where it was.
+  - `strip_after_change` (`PdfCanvasStrip.cpp:578-584`) refreshes only the cursor.
+- **F2 — a strip scroll never cancels a drag.** `set_strip_current_page`
+  (`PdfCanvasStrip.cpp:552-559`) skips `cancel_gesture` by design (continuous-scroll spec §3.4).
+  `change_current_page`, which does cancel, is reached in the strip only from the layout carry
+  (`:441`, `:443`).
+- **F3 — only the current page's text is cached.** `DocumentView::text_for`
+  (`DocumentView.cpp:699-711`) shares the #98 slot when it holds the page. Otherwise it builds
+  synchronously under the Document's Foreground gate, and keeps the result only for the current
+  page. Every derived-page change empties the slot (`DocumentView.cpp:318-320`).
+
+## 2. Goal and non-goals
+
+**Goal.** In the continuous strip, one left-button drag selects text from any point on one page to
+any point on another. The pages in between are selected whole. Each page paints its own part. Edit
+> Copy / Ctrl+C copies the pages' text in page order. A drag past the top or bottom edge of the
+canvas scrolls the strip, so a selection can reach pages that are not on screen.
+
+**Non-goals** (decided with the user):
+
+- **Whole-document Select All.** Ctrl+A in the strip keeps selecting the current page (smoke
+  Row 19). A whole-document form needs background text extraction and an asynchronous Copy (§7.1).
+  It becomes a follow-up issue. §3.2 shapes the data so that it can come later.
+- **Cross-page selection in the paged layouts.**
+  - Single page shows one page, so there is nothing to cross to.
+  - The spread still refuses selection (text-selection R1).
+  - Both stay as they are.
+- **Horizontal auto-scroll.** Vertical only.
+- **Shift+click to extend**, keyboard selection and marquee selection.
+
+## 3. Design
+
+### 3.1 Decisions
+
+| # | Decision | Why |
+|---|---|---|
+| D1 | A selection's two ends are each a `(page, point)` pair. The anchor is where the press landed; the extent is where the pointer is now. Both stay **raw**, never snapped. | The raw-point rule (text-selection §2) carries over unchanged. `fz_snap_selection` reorders its points, so writing a snapped point back walks a backward drag. |
+| D2 | The materialised result is a **sparse per-page store**: `std::map<int, PageSpan>`, where `PageSpan` is `{quads, text}`. There is **no** joined string. | It paints by page lookup. It costs no extra memory for a joined copy. The whole-document follow-up can fill the store page by page (§7.1). |
+| D3 | A page that is in range and has no text gets an entry with empty quads and empty text. A page with **no entry** has not been materialised. | "Empty" and "not yet" must be distinguishable before any lazy filler exists. Today every in-range page always has an entry (D7). |
+| D4 | One pure function, `materialize_span`, takes `(TextPage, a, b, mode)` and returns a `PageSpan`. It snaps, then highlights, then copies. | One place computes a page's part, for the drag, the commit and Select All. A worker could call it on its own handle later, because a `TextPage` is single-threaded per handle. |
+| D5 | One range builder, `span_ends`, decides each in-range page's `(a, b)`: |  |
+|  | — the anchor page and the extent page are the same: `(anchor, extent)`; | today's single-page case, unchanged |
+|  | — forward (anchor page < extent page): the anchor page gets `(anchor, page_last)`, the extent page `(page_first, extent)`, each page between `(page_first, page_last)`; | each end snaps on its own page, so Words/Lines work at both ends |
+|  | — backward: the mirror, `(page_first, anchor)` and `(extent, page_last)`. | `page_first` and `page_last` are `TextPage::full_range`'s brackets. |
+| D6 | Copy joins the spans' text in ascending page order, with **one CRLF** between consecutive **non-empty** texts, and adds nothing at either end. | `fz_copy_selection` never ends its output with a line break: `fz_enumerate_selection` returns on reaching `end` before its `on_line` call (MuPDF 1.28.7 `stext-search.c`). One CRLF then makes a paragraph across a page break paste like one across a line break. Skipping empty texts keeps an image-only page, or an end clamped to a page edge, from adding a blank line. A test pins the no-trailing-break premise (§5.1). |
+| D7 | Pages are materialised **as they enter the range, synchronously, on the UI thread**. Interior pages are full spans and are computed once. Only the anchor and extent pages are recomputed on a move. | It keeps today's contract: a committed selection is pure data, and paint and Ctrl+C take no lock. The cost is F3's build per page entered. It is paid during the drag, a page at a time, not as one freeze at release. R1 records the cost of a fast multi-page jump. |
+| D8 | During the drag the gesture holds the `TextPage` handles it needs, in a small cache keyed by page: the anchor page, the extent page and the previous extent page (at most three). | Moving back and forth across one page boundary then builds nothing. A handle can hold megabytes, so the cache is bounded. |
+| D9 | In the strip the pointer maps to the **nearest page by vertical distance**. In a gap, it maps to the nearer of the pages above and below; on a tie, the earlier page. Above the first page it maps to page 0; below the last page, to the last page. The point is then clamped into that page as today (`canvas_dip_to_page_point`). | `StripViewport::page_at` returns nullopt in a gap (`StripViewport.hpp:217-221`), which would freeze the extent while the pointer crosses a gap. A press keeps `page_at`'s rule (§3.4). Only the extent uses the nearest-page rule. |
+| D10 | The strip maps a point with the **layout's** zoom, `strip_view.layout().zoom_pct()`. | That is what `strip_paint` and `strip_drawn_rect` use (`PdfCanvasStrip.cpp:978`). `page_point_at` reads `view->zoom_pct()` today (`PdfCanvas.cpp:845`, via `shown_page_pct`). A zoom whose relayout has not run yet would then map a point at one zoom against a rect built at another. With one source, that window does not exist. |
+| D11 | After any strip scroll during a live selection drag (wheel, key, scroll bar, auto-scroll), the extent is re-mapped from the **last pointer position** the drag received. | This fixes F1. Without it, wheeling mid-drag selects nothing new until the mouse moves, and an auto-scroll tick that only scrolls would select nothing at all. |
+| D12 | Auto-scroll is timer-driven (`WM_TIMER`). Its speed grows with how far the pointer is past the canvas edge, up to a cap, and it is computed from elapsed time, not per tick. Strip only, vertical only. | `WM_TIMER` is delivered after posted messages and `WM_PAINT`, so ticks follow the paint rate and never starve `WM_USER_STRIP_DONE`. Being time-based keeps the speed independent of how often ticks arrive. |
+| D13 | Select All keeps selecting the current page. It builds its selection through `span_ends` and `materialize_span`, with both ends on the current page. | One construction path, so the whole-document follow-up changes only the ends and the fill policy. Row 19 still holds. |
+| D14 | Paged layouts do not change their gestures. A multi-page selection committed in the strip and carried into single-page mode paints the part on the shown page, and Ctrl+C copies all of it. | Text-selection R13 already accepts the same thing for a selection on a page that is not shown. |
+
+### 3.2 Data model — `src/core/TextSelection.hpp`
+
+```cpp
+struct SelEnd {
+    int      page = -1;
+    SelPoint pt{};
+};
+
+struct PageSpan {
+    std::vector<Quad> quads;
+    std::string       text_utf8;   // CRLF line endings; never ends in a line break (D6)
+};
+
+struct TextSelection {
+    // RAW, UN-SNAPPED (text-selection spec §2; D1).
+    SelEnd     anchor{};
+    SelEnd     extent{};
+    SelectMode mode = SelectMode::Chars;
+
+    // D2/D3: an entry per materialised page in [lo_page(), hi_page()].
+    std::map<int, PageSpan> spans;
+
+    int lo_page() const noexcept;   // min(anchor.page, extent.page)
+    int hi_page() const noexcept;   // max(anchor.page, extent.page)
+    const PageSpan* span(int page) const noexcept;   // nullptr: no entry
+};
+
+// D6. Empty when every span's text is empty.
+std::string join_text(const TextSelection& sel);
+```
+
+- `TextSelection::page`, `anchor`/`extent` as bare `SelPoint`s, `quads` and `text_utf8` go. The
+  consumers are listed in §3.6, so none is missed.
+- **"Has a selection" reads the ends, not the store** (D3). Copy's enable state stays as today:
+  the committed selection exists. That is decided at commit, when `join_text` is empty (§3.4).
+- `TextSelection.hpp` stays free of MuPDF and Win32. `join_text` and the span accessors are pure.
+  `materialize_span` and `span_ends` take a `Document::TextPage`, so they live in `src/core` beside
+  it. They go in a new `src/core/SelectionRange.{hpp,cpp}`, not in `TextSelection.hpp`.
+
+### 3.3 Range building — `src/core/SelectionRange.{hpp,cpp}`
+
+```cpp
+struct SpanEnds { SelPoint a, b; };
+
+// D5. `page` is in [lo, hi]; `text` is that page's handle. False when the page needs its
+// full_range bracket and has none (no text): the caller then stores an empty PageSpan (D3).
+bool span_ends(const TextSelection& sel, int page, const Document::TextPage& text,
+               SpanEnds& out) noexcept;
+
+// D4. Snaps (a, b) in sel.mode, then highlight + copy. `with_text` false skips copy()
+// (the live drag's per-move path, which needs only the quads; §3.4).
+PageSpan materialize_span(const Document::TextPage& text, SpanEnds e, SelectMode mode,
+                          bool with_text);
+```
+
+- **Snapping, per end.**
+  - For a same-page selection, `snap(anchor, extent, mode)` behaves exactly as today.
+  - For a forward anchor page, `snap(anchor, page_last, mode)`. Snapping `page_last` is a no-op
+    in practice: it is the trailing edge of the last character.
+  - The other ends follow D5's table.
+  - R14's line-boundary behaviour applies to each end on its own page, unchanged.
+- **Chars mode** passes the points through, as `snap` does today.
+
+### 3.4 Canvas — `PdfCanvas.cpp` / `PdfCanvasStrip.cpp`
+
+**Gesture state (Impl).** These replace today's `drag_text`:
+
+- the handle cache (D8): `std::map<int, Document::TextPage>`, holding at most three entries;
+- `last_pointer_px`: the client pixel position of the last press or move the drag received.
+
+`live_selection` becomes a `TextSelection` of the new shape.
+
+**Press.** The strip keeps today's rules (`PdfCanvas.cpp:929-950`):
+
+- `page_at` decides the page, and a press in a gap starts no gesture;
+- a Chars-mode press in a gap clears the selection.
+
+The anchor is `(page, point)` and the extent starts equal to it. The handle comes from
+`text_for(page)`, as today, and enters the cache. Paged single page is unchanged and its anchor
+page is always the current page.
+
+**Move.** `on_mouse_move` first stores its position in `last_pointer_px`, then runs these steps.
+The scroll path (D11) and the auto-scroll tick run the same steps on the stored position.
+
+1. Strip: map `last_pointer_px` to `(page, point)` by D9 through that page's drawn rect, at the
+   layout zoom (D10). Paged single page: the current page, as today.
+2. If the extent page changed, update the range:
+   - Pages that left `[lo, hi]` lose their span entry.
+   - Pages that entered get a handle (from the cache, or `text_for`) and a span. An interior page
+     is materialised **with text** and its handle is not kept.
+   - The page that was the extent and is now interior is re-materialised as a full span from its
+     cached handle.
+   - The cache is trimmed to anchor, extent and previous extent.
+3. Re-materialise the anchor page and the extent page **without text** (quads only). This matches
+   today's per-move cost: today's move computes quads only.
+4. Invalidate.
+
+A page whose `text_for` returns an empty handle (a build failure) gets an empty span, so the drag
+goes on. This is the same tolerance `text_for`'s contract asks of callers today.
+
+**Commit (release, or a Words/Lines press).** Materialise the anchor and extent pages **with
+text**. If `join_text` is empty, clear the selection, as today's "nothing under the gesture" does.
+Otherwise store it with `set_selection`. Interior spans already hold text (step 2).
+
+**Copy while a stale gesture is live** (`PdfCanvas.cpp:816-819`). Materialise the end pages with
+text from the cache, then `join_text`. Otherwise copy `join_text(view->selection())`.
+
+**Scroll mid-drag (D11).** At the end of `strip_after_change`, if a selection drag is live and the
+canvas holds the capture, run the move path's steps 1-4 from `last_pointer_px`. Paged layouts are
+unchanged (R6).
+
+**Paint.**
+
+- In both paint sites, `sel->page == page` becomes `if (const PageSpan* s = sel->span(page))`
+  over `s->quads`: the strip (`PdfCanvasStrip.cpp:1019`) and single page (`PdfCanvas.cpp:2525`).
+- `paint_selection_quads` takes the span.
+- The paint path stays MuPDF-free (text-selection §3.3).
+
+**Auto-scroll (D12).**
+
+- **Arming.** While a selection drag is live in the strip, a move whose `last_pointer_px` lies
+  above the canvas client top or below its bottom starts a timer (`kAutoScrollTimerId`, 15 ms)
+  if none is running. It records the time of the start. A move back inside stops the timer.
+- **Tick.**
+  1. `cancel_stale_gesture()` first. A stale gesture gets no `WM_CAPTURECHANGED`, so without this
+     it would scroll forever.
+  2. If no selection drag is live, or the layout is not the strip, kill the timer and return.
+  3. Otherwise compute `dy = speed(overshoot_dip) × elapsed`. Elapsed is clamped to 100 ms, so a
+     stalled message loop does not jump. Then `scroll_by(dy)`, then `strip_after_change`, which
+     re-maps the extent (D11).
+- **Speed.** A pure function in `SelectionDrag.hpp`:
+  `speed(d) = clamp(kGain × d, kMinSpeed, kMaxSpeed)` DIP/s, for `d > 0`. The constants are set in
+  the plan and tuned by hand in the real-input check (§5.4).
+- **Stops.** Every exit kills the timer:
+  - `cancel_gesture`;
+  - `on_left_button_up`, which does not route through `cancel_gesture`;
+  - the pointer returning inside the canvas;
+  - the tick's own guards;
+  - `WM_DESTROY`.
+- **At a document end.** `scroll_by` returns false and the timer keeps running harmlessly until the
+  pointer comes back or the button is released.
+
+### 3.5 Select All
+
+`select_all()` (`PdfCanvas.cpp:788-805`) builds:
+
+- anchor = `(p, first)` and extent = `(p, last)` from `full_range`;
+- mode Chars;
+- one span from `materialize_span`.
+
+Its behaviour is unchanged (D13).
+
+### 3.6 Consumers of the old shape
+
+Every reader and writer of the fields removed in §3.2, at `228e988`:
+
+- `src/ui/PdfCanvas.cpp` — `:758`, `:797-802`, `:816-821`, `:875-886`, `:975`, `:1024`, `:1029`,
+  `:2525`.
+- `src/ui/PdfCanvasStrip.cpp:1019`.
+- `tests/unit/test_canvas_rotation.cpp:417-438`, `test_canvas_spread_wiring.cpp:1387-1393`,
+  `test_document_view.cpp:418-449` — mechanical updates to the new shape, with the same assertions.
+- `src/cli/bench_selection.cpp` uses `TextPage` directly, not `TextSelection`, so it is unaffected.
+
+## 4. Accepted behaviour (written down, not changed)
+
+| | |
+|---|---|
+| R1 | A fast jump across many pages mid-drag materialises every page it crosses synchronously: End, a long wheel fling, or a scroll-bar step. That costs F3's build per page: about 2.5 ms warm, 27 ms median cold, and 140-220 ms on Type3-heavy pages. End over 1,000 pages freezes for seconds. There is no page cap, by decision. Auto-scroll at its capped speed crosses a page at a time. |
+| R2 | FB2 shares one document behind the PriorityGate (#238). There, a page entering the range may first wait for the render in progress (`PriorityGate.hpp:22-25`). Today's press pays the same. |
+| R3 | Ctrl+A in the strip selects the current page only (D13; follow-up §7.1). |
+| R4 | No Shift+click extend, no keyboard selection, no horizontal auto-scroll. |
+| R5 | A press in a gap starts nothing (continuous-scroll §7.1, unchanged). Only an extent uses the nearest-page rule. |
+| R6 | In single-page mode, a wheel or key pan mid-drag still leaves the extent until the next move (F1). The selection there cannot leave its page, so the fix is strip-only. |
+| R7 | A multi-page selection carried into single-page mode paints only the shown page's part; in the spread, nothing. Copy copies all of it either way (D14; text-selection R13). |
+| R8 | The handle cache holds at most three `TextPage`s during a drag, so moving back across more than one page boundary rebuilds a page. |
+| R9 | A tick can arrive with the pointer outside the canvas while another window is in front. The capture rule already covers this: the tick's stale check ends the drag as soon as the capture is lost. |
+
+## 5. Testing
+
+### 5.1 Core — new `tests/unit/test_selection_range.cpp`
+
+Uses the real `Document` with two fixtures:
+
+- `strip-1000.pdf`: page n holds `Strip page n of 1000.`;
+- `selection.pdf`: multi-line pages for Words/Lines.
+
+- `join_text`:
+  - an empty store;
+  - one span;
+  - three spans;
+  - an empty span between two non-empty ones, giving exactly one CRLF;
+  - empty spans at both ends, adding nothing.
+- **Premise pin (D6):** `TextPage::copy` over a page's `full_range` does not end in `\r\n`, and
+  neither does a copy ending mid-line. If a MuPDF upgrade changes this, the test fails rather than
+  doubling every page break.
+- `span_ends`:
+  - same page;
+  - forward;
+  - backward;
+  - interior;
+  - a no-text page, which returns false and leads to an empty span.
+- `materialize_span`:
+  - Words at both ends of a forward two-page range snaps each end on its own page;
+  - Chars passes through;
+  - `with_text = false` leaves the text empty.
+- A forward drag of three pages, built by hand through `span_ends` + `materialize_span`, then
+  `join_text` gives `Strip page 4 of 1000.\r\nStrip page 5 of 1000.\r\nStrip page 6 of 1000.`.
+
+### 5.2 Canvas rig — new `tests/unit/test_canvas_cross_page_selection.cpp`
+
+Through `CanvasRig`: a real `PdfCanvas` on a hidden window, in the strip.
+
+- **Forward drag.** Press on page p, move onto page p+2, release. The committed spans are p, p+1
+  and p+2; p+1 is the full page; `join_text` matches.
+- **Backward drag.** The mirror.
+- **Range shrink.** Drag to p+2, then back to p+1. Page p+2's entry is gone.
+- **Gap and beyond.** The pointer in the gap below page p maps to p or p+1 by distance (D9). Above
+  page 0 it maps to page 0.
+- **D11 / F1.** Press, move, then `Access::wheel` with no further move. The extent page advances
+  and a new page's span appears. **This test fails on `228e988`** (the RED control).
+- **Auto-scroll tick**, through a new rig accessor that runs one tick with an injected elapsed time:
+  - the pointer below the canvas scrolls by `speed(d) × elapsed`;
+  - the extent follows the scroll;
+  - a pointer inside does nothing and kills the timer.
+- **Stale tick.** A live gesture without the capture: the tick cancels the gesture and kills the
+  timer.
+- **Timer stops** on release, on `cancel_gesture`, and on a layout switch.
+- **Words** mode across a page boundary: each end snaps on its own page.
+- **Paint lookup.** A committed multi-page selection paints the quads of exactly the visible
+  in-range pages. Check this through an overlay-count accessor if one exists, else add one for the
+  test.
+- **Select All** in the strip: one span, on the current page (Row 19's unit twin).
+
+### 5.3 Existing suites
+
+`test_selection_drag`, `test_document_selection`, `test_canvas_rotation`,
+`test_canvas_spread_wiring`, `test_document_view` and the strip suites pass after the §3.6
+mechanical updates, with their assertions unchanged. Single-page behaviour is unchanged: that is
+the bar for PR 1.
+
+### 5.4 GUI
+
+- **Smoke Row 19** is unchanged and must still pass.
+- **No new smoke row.** `ux-probe.ps1` has no mouse verb, so the smoke cannot drag.
+- **One real-input check** before PR 3 merges, with the user's yes first: real input takes the
+  foreground. Use the scripted SendInput recipe and its guards (`reference_litepdf_scripted_gui_smoke`).
+  1. Drag from page 3 past the canvas bottom.
+  2. Hold until page 8 is in view, then release.
+  3. Copy.
+  4. The clipboard holds pages 3..8's text in order.
+
+  The same run tunes the speed constants.
+
+### 5.5 Mutation
+
+Each mutation runs per `mutation-test-hygiene`:
+
+- drop D11's re-map: the wheel test fails;
+- join with no separator, or with a separator on empty spans: the `join_text` tests fail;
+- swap the backward-range ends: the backward test fails;
+- skip `cancel_stale_gesture` in the tick: the stale-tick test fails.
+
+## 6. Delivery — three PRs
+
+1. **Data model and range builder, behaviour unchanged.**
+   - §3.2, §3.3, §3.5.
+   - The canvas moves to the new shape with one-page ranges only.
+   - Paint by lookup.
+   - §3.6 updates, plus §5.1.
+   - Every existing test passes unchanged in meaning.
+2. **Cross-page drag in the strip.**
+   - D7-D11: the range update, the handle cache, nearest-page mapping, layout zoom, re-map after
+     scroll.
+   - Commit and copy.
+   - §5.2, except the auto-scroll rows.
+   - A CHANGELOG entry under Unreleased.
+3. **Auto-scroll.**
+   - D12.
+   - The auto-scroll rows of §5.2.
+   - The §5.4 real-input check.
+   - The CHANGELOG entry extended.
+
+Each PR has its own plan, written after the previous one merges, and passes its own PR-merge gate.
+
+## 7. Out of scope, follow-ups
+
+### 7.1 Whole-document Select All in the strip (follow-up issue, to be filed)
+
+Whole-document Select All needs:
+
+- a background extractor on the SearchSession pattern (own document, epoch cancel);
+- an asynchronous or progress-reporting Copy: `IDM_EDIT_COPY` is synchronous today
+  (`MainWindow.cpp:2056-2062`), and the only progress UI is printing's;
+- rules for a tab close, a new selection, and Ctrl+C before extraction finishes;
+- a decision for FB2, which cannot cheaply open a second document.
+
+SumatraPDF selects the whole document in continuous mode and only the shown row otherwise (its
+source at `83c98e9`, read in the consult), synchronously. This design leaves room for it:
+
+- the sparse store (D2/D3);
+- the free-standing `materialize_span` (D4);
+- the single construction path (D13).
+
+Row 19 pins today's behaviour until that issue deliberately changes it.
