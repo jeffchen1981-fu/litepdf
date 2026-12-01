@@ -9,14 +9,20 @@ release has a matching `vX.Y.Z` git tag. Releases before 1.0.0 were tagged
 
 ## [Unreleased]
 
+## [1.10.0] — 2026-12-01 — XPS joins continuous scroll; MuPDF 1.28
+
 ### Added
 
-- XPS documents now open in continuous scroll, like PDF, EPUB, CBZ and FB2. Each
-  page is sized from the start of its page part instead of the whole page, so a
-  1,003-page XPS of text-heavy pages takes about 45 ms to size on a cold start
-  instead of about 290 ms, and about 30 ms once warm instead of about 250 ms.
-  XPS files saved from Microsoft Word, whose pages are UTF-16, size as quickly
-  as other XPS files (#227).
+- XPS documents now open in continuous scroll, like PDF, ePub, CBZ and FB2.
+  1.9.0 kept them out because finding a page's size meant reading the whole
+  page. Each page is now sized from the start of its page part. On an NVMe SSD,
+  sizing every page of a 1,003-page XPS of text-heavy pages, paid when it opens
+  in continuous scroll, takes about 25–50 ms from a cold cache and about 20 ms
+  once warm. XPS files saved from Microsoft Word, whose pages are UTF-16, size
+  as quickly. A page LitePDF cannot size from its start, such as a page stored
+  in pieces, is loaded whole to be sized, also at open: an XPS of 1,003 such
+  pages takes about 1.2 s once warm. An XPS whose zip directory LitePDF cannot
+  match to MuPDF's is sized through MuPDF's slower lookup instead (#227).
 
 ### Changed
 
@@ -27,13 +33,22 @@ release has a matching `vX.Y.Z` git tag. Releases before 1.0.0 were tagged
   (#239).
 - LitePDF now uses MuPDF 1.28.7 (was 1.27.2), with its fixes and newer FreeType,
   HarfBuzz, libjpeg and zlib. ePub and FB2 books keep the page size they had,
-  although MuPDF 1.28 lays them out on a smaller page by default (#247).
+  although MuPDF 1.28 lays them out on a smaller page by default. MuPDF 1.28
+  also refuses XML text larger than 256 MiB, to guard against an overflow, so
+  an FB2 book larger than that, which 1.9.0 opened, no longer opens: LitePDF
+  says the document is corrupted. The same limit applies to a single ePub
+  chapter, SVG file or XPS page of that size (#247).
 
 ### Fixed
 
 - An XPS file whose package relationships part (`_rels/.rels`) is stored in
   pieces, as an interleaved package from the XPS Object Model is, now opens.
-  Before, it failed with "syntax error in attributes" (#247).
+  Before, LitePDF said the document was corrupted. Such a package stores its
+  pages in pieces too, so continuous scroll loads each page whole to size it,
+  at open (see Added) (#247).
+- An OpenXPS file renamed to `.xps`, such as Microsoft XPS Document Writer's
+  default output, now opens as XPS. Before, it opened as a one-page comic book
+  (CBZ). Files with the `.oxps` extension still do not open (#247).
 
 ## [1.9.0] — 2026-11-24 — Rotate the view; large FB2 and ePub books get faster
 
@@ -940,7 +955,7 @@ and Phase 12 (release hardening: crash-safe session restore).
 
 [Compare initial commit…0.0.1-phase0](https://github.com/jeffchen1981-fu/litepdf/compare/v0.0.1-phase0)
 
-[Unreleased]: https://github.com/jeffchen1981-fu/litepdf/compare/v1.9.0...HEAD
+[Unreleased]: https://github.com/jeffchen1981-fu/litepdf/compare/v1.10.0...HEAD
 [0.0.12-phase10]: https://github.com/jeffchen1981-fu/litepdf/releases/tag/v0.0.12-phase10
 [0.0.11-phase9]: https://github.com/jeffchen1981-fu/litepdf/releases/tag/v0.0.11-phase9
 [0.0.10-phase8.5]: https://github.com/jeffchen1981-fu/litepdf/releases/tag/v0.0.10-phase8.5
