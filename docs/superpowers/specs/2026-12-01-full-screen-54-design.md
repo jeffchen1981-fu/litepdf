@@ -181,8 +181,10 @@ Test names are ASCII and prefixed `full_screen:` (`reference_litepdf_ctest_ascii
 
 New action, JSON: `has_caption` (`WS_CAPTION` in `GWL_STYLE`), `has_menu` (`GetMenu != 0`),
 `window` rect, `monitor` rect (`rcMonitor` of the nearest monitor), `show` and `normal` from
-`GetWindowPlacement`, `status_bar_visible`, `tab_strip_visible`, `canvas` rect in client coordinates,
-`client` rect. All values in physical pixels (the probe is per-monitor aware).
+`GetWindowPlacement`, `status_bar_visible`, `tab_strip_visible`, `outline_visible`, `thumbs_visible`,
+`canvas` rect, `client` size. `window`, `monitor` and `canvas` are screen coordinates (as in
+`find-bar-state`); `normal` is work-area coordinates. All values in physical pixels (the probe is
+per-monitor aware). (Plan gate: the plan's Task 2 is the authoritative field list.)
 
 `page-box` gains a `focused` field: `GetGUIThreadInfo(thread).hwndFocus == edit` for litepdf's UI
 thread (a cross-process read, no pointer passed to the target).
@@ -233,7 +235,7 @@ the script removes at the end, and opens both paths.
 | 31 | Enter (`send-cmd 40069`); `find-open`; ESC; ESC. Each ESC is real (`send-chord 0x1B`), or `send-cmd 40047` on `[SKIP]`. | First: find bar hidden, still full screen (`has_caption` false). Second: `has_caption`, `has_menu`, `normal == B.normal`, `window == B.window`, status bar visible, tab strip visible. With real input, proves ESC reaches the new branch through the accelerator. |
 | 32 | `maximize`; read `window-state` (`M`, `show` = 3). `send-cmd 40069`; read; `send-cmd 40069`; read. Then `place` `B.normal`. | During: `has_caption` false, `window == monitor`, `show` = 1 (D2 un-maximized). After: `show` = 3, `window == M.window`, `has_caption`. Control: `M.window != monitor` (a maximized window stops at the work area; if the work area equals the monitor, e.g. an auto-hide taskbar, the row prints `[SKIP]`). Fails on an exit that drops `SetWindowPlacement` (`window` stays the monitor rect). After `place`: `normal == B.normal`, `show` = 1. |
 | 33 | `send-cmd 40064` (Status Bar off, windowed); enter; exit. | Status bar still hidden after exit. Control: row 31 shows it restored when it was on. Then `send-cmd 40064` again (on). |
-| 34 | `send-cmd 40013` (F5) on both tabs; enter; `send-cmd 40031` twice; exit. | Outline visible on both tabs throughout (`children`), no tab strip during full screen, strip back after. |
+| 34 | `send-cmd 40013` (F5, outline) on tab 1, `send-cmd 40060` (F4, thumbnails) on tab 2; enter; `send-cmd 40031` twice; exit. | Each tab keeps its own pane throughout (`outline_visible` / `thumbs_visible` of the active tab), no tab strip during full screen, strip back after. |
 | 35 | Enter; `send-cmd 40065` (Ctrl+G's command). | `has_caption`, status bar visible, `page-box` `focused`. |
 | 36 | Enter; `send-cmd 40046` (F6, results panel); `splitter-drag 0`. | The panel's top stops exactly 100 DIP + splitter below the client top (`clamp_bottom_panel_height`, `SplitterMath.hpp:62`), and its bottom is the client bottom. Fails if `clamp_results_panel_height` still subtracts the hidden tab strip (it would stop one strip height lower). Exit; F6 off. |
 | 37 | Control first, windowed: `move 100 0`; `window.left` grows by 100; read `window-state` (`P`). Enter; `move 100 0`. Exit. Then `place` `B.normal`. | In full screen after the move: `window == monitor` again (the D10 re-fit on `WM_MOVE`). Fails if the guard listens only to `WM_SIZE` (a pure move sends none). After exit: `window == P.window` (the placement saved at this entry, not `B`). After `place`: `normal == B.normal`. |
@@ -268,7 +270,9 @@ for row 38 (posts `WM_SYSCOMMAND` to the main window).
 - D3 off in `capture_session()` (it stops calling `session_placement` and reads the live placement)
   → row 30 fails; the unit rows stay green, because they test only the pure function. D3 broken
   inside `session_placement` → its unit rows fail.
-- `exit_full_screen()` without `SetWindowPlacement` → row 32 (`window == M.window`) and row 31 fail.
+- `exit_full_screen()` without `SetWindowPlacement` → row 30 fails first (its exit check reads the
+  monitor rect), and rows 31 and 32 would fail the same way. (Plan gate: every row now checks its own
+  exit, so the first failure moved from 32 to 30; the plan's Task 6 lists first failures.)
 - D10 without `WM_MOVE` → row 37 fails.
 - D4 applied only in `on_layout` (the clamp keeps its own `tab_h`) → row 36 fails.
 - D4 not applied in `on_layout` → row 29 fails (tab strip visible, `canvas` top below 0).
