@@ -1500,12 +1500,13 @@ LRESULT MainWindow::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             std::wstring buf(len, L'\0');
             if (len > 0 && DragQueryFileW(hdrop, 0, buf.data(), len + 1)) {
                 std::filesystem::path p(buf);
-                // Accept .pdf, .epub, .cbz, .xps (Phase 2 supported formats).
+                // Accept .pdf, .epub, .cbz, .xps (Phase 2 supported formats)
+                // and .oxps (OpenXPS, #246).
                 auto ext = p.extension().wstring();
                 std::transform(ext.begin(), ext.end(), ext.begin(),
                     [](wchar_t c) { return static_cast<wchar_t>(::towlower(c)); });
                 if (ext == L".pdf" || ext == L".epub" ||
-                    ext == L".cbz" || ext == L".xps") {
+                    ext == L".cbz" || ext == L".xps" || ext == L".oxps") {
                     // Canonicalize before push so MRU doesn't accumulate
                     // spelling-variant duplicates of the same file.
                     std::filesystem::path normalized = canonicalize_for_mru(p);

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """
-Generate tests/fixtures/xps-sizing.xps and tests/fixtures/xps-escaped-name.xps,
-the fixtures for XPS page sizes read from the root start tag of each FixedPage
-part (#227) in tests/unit/test_xps_page_sizer.cpp. Spec:
+Generate tests/fixtures/xps-sizing.xps, tests/fixtures/xps-escaped-name.xps and
+tests/fixtures/oxps-sizing.oxps, the fixtures for XPS page sizes read from the
+root start tag of each FixedPage part (#227) in tests/unit/test_xps_page_sizer.cpp
+and for OpenXPS (#246) in tests/unit/test_openxps.cpp. Spec:
 docs/superpowers/specs/2026-11-26-xps-header-sizing-227-design.md, section 5.1.
 
 xps-sizing.xps has 16 pages; W x H are the root's Width/Height values:
@@ -41,6 +42,15 @@ xps-escaped-name.xps has three pages: page1.fpage 300 x 200, the raw entry
 name #U0070age2.fpage (ASCII, no UTF-8 flag; MuPDF renames it page2.fpage)
 400 x 300, and page3.fpage 500 x 400.
 
+oxps-sizing.oxps (#246; spec
+docs/superpowers/specs/2026-11-30-openxps-handler-246-design.md, section 5.1)
+is OpenXPS as Microsoft XPS Document Writer writes it: the OpenXPS start-part
+relationship type and namespace, relative rels Targets, xml:lang="und" on each
+FixedPage root, one stored JPG thumbnail (the package's only image, so MuPDF's
+CBZ handler claims it unless OpenXPS is recognised), and a data descriptor on
+every entry (flag bit 3, zero CRC and sizes in the local header). Three pages,
+each one filled Path and no Glyphs: 400 x 300, 816 x 1056, 640 x 480.
+
 The zip structure is fixed (entry order, date_time, create_system,
 external_attr), but the deflated bytes come from this Python's zlib, so the
 files are byte-identical only with the same zlib. Generated with zlib
@@ -75,6 +85,40 @@ CJK_LANG = chr(0x4e2d) + chr(0x6587)   # two CJK characters
 FALSE_GT = chr(0x4e3e)                  # U+4E3E: 4E 3E in UTF-16BE
 SMILE = chr(0x1f600)                    # a surrogate pair in UTF-16
 EXTRA_FIELD = bytes.fromhex("20A21800") + bytes(24)   # type 0xA220, size 24
+
+# OpenXPS fixture (#246; spec docs/superpowers/specs/2026-11-30-openxps-handler-246-design.md,
+# section 5.1).
+OXPS_NAME = "oxps-sizing.oxps"
+OXPS_NS = "http://schemas.openxps.org/oxps/v1.0"
+OXPS_REL_TYPE = "http://schemas.openxps.org/oxps/v1.0/fixedrepresentation"
+THUMB_REL_TYPE = "http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail"
+OXPS_THUMB = "Documents/1/Metadata/Page1_Thumbnail.JPG"
+OXPS_DIMS = ((400, 300), (816, 1056), (640, 480))
+# MuPDF's cbz_ext_list (source/cbz/mucbz.c:30-52, the same in 1.27.2 and 1.28.7): any entry with one of
+# these extensions makes the CBZ handler claim the archive.
+CBZ_EXTS = (".bmp", ".gif", ".hdp", ".j2k", ".jb2", ".jbig2", ".jp2", ".jpeg",
+            ".jpg", ".jpx", ".jxr", ".pam", ".pbm", ".pgm", ".pkm", ".png",
+            ".pnm", ".ppm", ".tif", ".tiff", ".wdp")
+# An 8 x 8 grey baseline JPEG (System.Drawing), the package's only image.
+THUMB_JPEG = bytes.fromhex(
+    "ffd8ffe000104a46494600010101006000600000ffdb0043000302020302020303030304"
+    "030304050805050404050a070706080c0a0c0c0b0a0b0b0d0e12100d0e110e0b0b101610"
+    "1113141515150c0f171816141812141514ffdb00430103040405040509050509140d0b0d"
+    "1414141414141414141414141414141414141414141414141414141414141414141414141414"
+    "141414141414141414141414ffc00011080008000803012200021101031101ffc4001f00"
+    "00010501010101010100000000000000000102030405060708090a0bffc400b510000201"
+    "0303020403050504040000017d01020300041105122131410613516107227114328191a1"
+    "082342b1c11552d1f02433627282090a161718191a25262728292a3435363738393a4344"
+    "45464748494a535455565758595a636465666768696a737475767778797a838485868788"
+    "898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8"
+    "c9cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9faffc4001f01"
+    "00030101010101010101010000000000000102030405060708090a0bffc400b511000201"
+    "02040403040705040400010277000102031104052131061241510761711322328108144291"
+    "a1b1c109233352f0156272d10a162434e125f11718191a262728292a35363738393a4344"
+    "45464748494a535455565758595a636465666768696a737475767778797a828384858687"
+    "88898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7"
+    "c8c9cad2d3d4d5d6d7d8d9dae2e3e4e5e6e7e8e9eaf2f3f4f5f6f7f8f9faffda000c0301"
+    "0002110311003f0028a28a00ffd9")
 
 LOCAL_SIG = b"PK\x03\x04"
 CENTRAL_SIG = b"PK\x01\x02"
@@ -383,6 +427,84 @@ def check_escaped(blob):
     assert 'Width="400" Height="300"' in zf.read(raw).decode()
 
 
+class _NoSeek(BytesIO):
+    """A BytesIO zipfile cannot seek or tell in. zipfile ignores seekable();
+    it writes data descriptors (flag bit 3, zero local sizes) only when
+    tell()/seek() raise."""
+
+    def seek(self, *args):
+        raise OSError("not seekable")
+
+    def tell(self):
+        raise OSError("not seekable")
+
+
+def make_oxps():
+    D = zipfile.ZIP_DEFLATED
+    rels = ('<?xml version="1.0" encoding="UTF-8"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Target="FixedDocumentSequence.fdseq" Id="R0" Type="%s" />'
+            '<Relationship Target="%s" Id="R1" Type="%s" />'
+            '</Relationships>' % (OXPS_REL_TYPE, OXPS_THUMB, THUMB_REL_TYPE))
+    fdseq = ('<FixedDocumentSequence xmlns="%s">'
+             '<DocumentReference Source="/Documents/1/FixedDocument.fdoc"/>'
+             '</FixedDocumentSequence>' % OXPS_NS)
+    fdoc = ('<FixedDocument xmlns="%s">%s</FixedDocument>'
+            % (OXPS_NS, "".join('<PageContent Source="/Documents/1/Pages/%d.fpage"/>' % n
+                                for n in (1, 2, 3))))
+    parts = [
+        ("_rels/.rels", rels.encode("utf-8"), D),
+        ("FixedDocumentSequence.fdseq", fdseq.encode("utf-8"), D),
+        ("Documents/1/FixedDocument.fdoc", fdoc.encode("utf-8"), D),
+    ]
+    for n, (w, h) in enumerate(OXPS_DIMS, 1):
+        xml = ('<FixedPage Width="%d" Height="%d" xmlns="%s" xml:lang="und">'
+               '<Path Data="M 10,10 L 90,10 90,90 10,90 Z" Fill="#FF000000"/>'
+               '</FixedPage>' % (w, h, OXPS_NS))
+        parts.append(("Documents/1/Pages/%d.fpage" % n, xml.encode("utf-8"), D))
+    parts.append((OXPS_THUMB, THUMB_JPEG, zipfile.ZIP_STORED))
+    buf = _NoSeek()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, data, ctype in parts:
+            zi = zipfile.ZipInfo(name, date_time=ZIP_DATE_TIME)
+            zi.create_system = 0
+            zi.external_attr = 0
+            zi.compress_type = ctype
+            zf.writestr(zi, data)
+    return buf.getvalue()
+
+
+def check_oxps(blob):
+    zf = zipfile.ZipFile(BytesIO(blob))
+    assert zf.testzip() is None
+    rels = zf.read("_rels/.rels").decode()
+    assert rels.count("<Relationship ") == 2
+    assert 'Target="FixedDocumentSequence.fdseq" Id="R0" Type="%s"' % OXPS_REL_TYPE in rels
+    assert 'Target="%s" Id="R1" Type="%s"' % (OXPS_THUMB, THUMB_REL_TYPE) in rels
+    for name in ("FixedDocumentSequence.fdseq", "Documents/1/FixedDocument.fdoc"):
+        assert 'xmlns="%s"' % OXPS_NS in zf.read(name).decode()
+    for n, (w, h) in enumerate(OXPS_DIMS, 1):
+        xml = zf.read("Documents/1/Pages/%d.fpage" % n).decode()
+        assert xml.startswith('<FixedPage Width="%d" Height="%d" xmlns="%s" xml:lang="und">'
+                              % (w, h, OXPS_NS))
+    for i in zf.infolist():
+        assert b"Glyphs" not in zf.read(i.filename)
+    images = [i.filename for i in zf.infolist()
+              if os.path.splitext(i.filename)[1].lower() in CBZ_EXTS]
+    assert images == [OXPS_THUMB], images
+    jpg = zf.read(OXPS_THUMB)
+    assert jpg[:2] == b"\xff\xd8" and jpg[-2:] == b"\xff\xd9"
+    # MXDW's layout: every entry has a data descriptor, the local header
+    # carries flag bit 3 and zero CRC-32 and sizes.
+    recs, _, _ = central_records(blob)
+    assert len(recs) == 7
+    for name, cpos, lho in recs:
+        assert struct.unpack_from("<H", blob, cpos + 8)[0] & 0x8, name
+        assert blob[lho:lho + 4] == LOCAL_SIG
+        assert struct.unpack_from("<H", blob, lho + 6)[0] & 0x8, name
+        assert struct.unpack_from("<III", blob, lho + 14) == (0, 0, 0), name
+
+
 def write(name, blob):
     path = os.path.join(FIXTURE_DIR, name)
     with open(path, "wb") as f:
@@ -396,9 +518,13 @@ def main():
     escaped = make_escaped()
     check_escaped(escaped)
     p1 = write(SIZING_NAME, sizing)
+    oxps = make_oxps()
+    check_oxps(oxps)
     p2 = write(ESCAPED_NAME, escaped)
+    p3 = write(OXPS_NAME, oxps)
     print("%s: %d bytes, 16 pages (zlib %s)" % (p1, len(sizing), zlib.ZLIB_RUNTIME_VERSION))
     print("%s: %d bytes, 3 pages (zlib %s)" % (p2, len(escaped), zlib.ZLIB_RUNTIME_VERSION))
+    print("%s: %d bytes, 3 pages (zlib %s)" % (p3, len(oxps), zlib.ZLIB_RUNTIME_VERSION))
 
 
 if __name__ == "__main__":

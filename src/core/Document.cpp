@@ -189,7 +189,7 @@ bool looks_like_supported_document(const std::filesystem::path& path) {
     });
 
     static constexpr std::wstring_view kAllowedExts[] = {
-        L".pdf", L".epub", L".cbz", L".xps", L".fb2", L".svg"
+        L".pdf", L".epub", L".cbz", L".xps", L".oxps", L".fb2", L".svg"
     };
     bool ext_allowed = false;
     for (auto e : kAllowedExts) {
@@ -204,7 +204,7 @@ bool looks_like_supported_document(const std::filesystem::path& path) {
         f.read(header, 4);
         return std::string_view(header, 4) == "%PDF";
     }
-    if (ext == L".epub" || ext == L".cbz" || ext == L".xps") {
+    if (ext == L".epub" || ext == L".cbz" || ext == L".xps" || ext == L".oxps") {
         std::ifstream f(path, std::ios::binary);
         if (!f) return false;
         char header[4] = {0};
@@ -243,12 +243,12 @@ bool is_cbz_path(const std::filesystem::path& path) {
     return ext == L".cbz";
 }
 
-// True for a path whose extension is .xps, in any case.
+// True for a path whose extension is .xps or .oxps (OpenXPS, #246), in any case.
 bool is_xps_path(const std::filesystem::path& path) {
     std::wstring ext = path.extension().wstring();
     std::transform(ext.begin(), ext.end(), ext.begin(),
                    [](wchar_t c) { return (c >= L'A' && c <= L'Z') ? static_cast<wchar_t>(c - L'A' + L'a') : c; });
-    return ext == L".xps";
+    return ext == L".xps" || ext == L".oxps";
 }
 
 // The UTF-8 bytes of `path` made absolute, or "" when it cannot be.

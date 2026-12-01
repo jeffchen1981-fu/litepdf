@@ -59,7 +59,7 @@ Name: "zh_tw"; MessagesFile: "lang\ChineseTraditional.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "assocpdf"; Description: "設為 .pdf 預設程式 (稍後在 Windows 設定中確認)"; Flags: unchecked
-Name: "assocothers"; Description: "關聯 .epub / .cbz / .xps"; Flags: unchecked
+Name: "assocothers"; Description: "關聯 .epub / .cbz / .xps / .oxps"; Flags: unchecked
 Name: "contextmenu"; Description: "新增「以 LitePDF 開啟」右鍵選單"; Flags: unchecked
 
 [Files]
@@ -92,6 +92,8 @@ Root: HKA; Subkey: "Software\Classes\LitePDF.xps"; ValueType: string; ValueName:
 Root: HKA; Subkey: "Software\Classes\LitePDF.xps\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},-101"; Tasks: assocothers
 Root: HKA; Subkey: "Software\Classes\LitePDF.xps\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: assocothers
 Root: HKA; Subkey: "Software\Classes\.xps\OpenWithProgids"; ValueType: string; ValueName: "LitePDF.xps"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assocothers
+; OpenXPS (#246): Microsoft XPS Document Writer's default output; the XPS ProgID opens it.
+Root: HKA; Subkey: "Software\Classes\.oxps\OpenWithProgids"; ValueType: string; ValueName: "LitePDF.xps"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assocothers
 ; --- Default Programs capabilities (so LitePDF appears in Settings > Default apps) ---
 Root: HKA; Subkey: "Software\LitePDF\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "LitePDF"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\LitePDF\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Lightweight PDF / ePub / CBZ / XPS reader"
@@ -99,6 +101,7 @@ Root: HKA; Subkey: "Software\LitePDF\Capabilities\FileAssociations"; ValueType: 
 Root: HKA; Subkey: "Software\LitePDF\Capabilities\FileAssociations"; ValueType: string; ValueName: ".epub"; ValueData: "LitePDF.epub"; Tasks: assocothers
 Root: HKA; Subkey: "Software\LitePDF\Capabilities\FileAssociations"; ValueType: string; ValueName: ".cbz"; ValueData: "LitePDF.cbz"; Tasks: assocothers
 Root: HKA; Subkey: "Software\LitePDF\Capabilities\FileAssociations"; ValueType: string; ValueName: ".xps"; ValueData: "LitePDF.xps"; Tasks: assocothers
+Root: HKA; Subkey: "Software\LitePDF\Capabilities\FileAssociations"; ValueType: string; ValueName: ".oxps"; ValueData: "LitePDF.xps"; Tasks: assocothers
 Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "LitePDF"; ValueData: "Software\LitePDF\Capabilities"; Flags: uninsdeletevalue
 ; Own the whole Software\LitePDF subtree; remove it wholesale on uninstall.
 ; (uninsdeletekeyifempty would no-op here: LIFO uninstall evaluates the parent
