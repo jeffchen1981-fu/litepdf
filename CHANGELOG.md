@@ -15,29 +15,30 @@ release has a matching `vX.Y.Z` git tag. Releases before 1.0.0 were tagged
 
 - XPS documents now open in continuous scroll, like PDF, ePub, CBZ and FB2.
   1.9.0 kept them out because finding a page's size meant reading the whole
-  page. Each page is now sized from the start of its page part. On an NVMe SSD,
-  sizing every page of a 1,003-page XPS of text-heavy pages, paid when it opens
-  in continuous scroll, takes about 25–50 ms from a cold cache and about 20 ms
-  once warm. XPS files saved from Microsoft Word, whose pages are UTF-16, size
+  page. A page is now sized from the start of its page part when it can be.
+  On an NVMe SSD, sizing every page of a 1,003-page XPS of text-heavy pages,
+  paid when it opens in continuous scroll, takes about 25–50 ms from a cold
+  cache and about 20 ms once warm. XPS files saved from Microsoft Word, whose pages are UTF-16, size
   as quickly. A page LitePDF cannot size from its start, such as a page stored
   in pieces, is loaded whole to be sized, also at open: an XPS of 1,003 such
   pages takes about 1.2 s once warm. An XPS whose zip directory LitePDF cannot
-  match to MuPDF's is sized through MuPDF's slower lookup instead (#227).
+  match to MuPDF's finds each page part through MuPDF's slower lookup instead
+  (#227).
 
 ### Changed
 
 - When continuous scroll sizes an FB2 book's pages while a search or page
   renders are pending, neither can cut in between two pages any more: every
-  page is now sized in one step. On a 3,102-page book with a search and renders
-  running, sizing its pages took up to about 0.15 s; it now takes under 2 ms
-  (#239).
+  page is now sized in one step. In a test on a 3,102-page book with a search
+  and renders kept waiting, sizing its pages took up to about 0.15 s before
+  and under 2 ms after (#239).
 - LitePDF now uses MuPDF 1.28.7 (was 1.27.2), with its fixes and newer FreeType,
   HarfBuzz, libjpeg and zlib. ePub and FB2 books keep the page size they had,
   although MuPDF 1.28 lays them out on a smaller page by default. MuPDF 1.28
   also refuses XML text larger than 256 MiB, to guard against an overflow, so
   an FB2 book larger than that, which 1.9.0 opened, no longer opens: LitePDF
-  says the document is corrupted. The same limit applies to a single ePub
-  chapter, SVG file or XPS page of that size (#247).
+  says the document is corrupted. MuPDF applies the same limit to each ePub
+  chapter, SVG file and XPS page (#247).
 
 ### Fixed
 
@@ -47,8 +48,9 @@ release has a matching `vX.Y.Z` git tag. Releases before 1.0.0 were tagged
   pages in pieces too, so continuous scroll loads each page whole to size it,
   at open (see Added) (#247).
 - An OpenXPS file renamed to `.xps`, such as Microsoft XPS Document Writer's
-  default output, now opens as XPS. Before, it opened as a one-page comic book
-  (CBZ). Files with the `.oxps` extension still do not open (#247).
+  default output, now opens as XPS. Before, a Document Writer file opened as a
+  one-page comic book (CBZ) showing its thumbnail. Files with the `.oxps`
+  extension still do not open (#247).
 
 ## [1.9.0] — 2026-11-24 — Rotate the view; large FB2 and ePub books get faster
 

@@ -111,7 +111,7 @@ The PowerShell smoke harness exercises the full app via launch-and-poll:
 pwsh scripts/smoke-test.ps1
 ```
 
-It opens `simple.pdf`, `bookmarks.pdf`, `search.pdf`, `sample.epub`, `sample.cbz`, and `encrypted.pdf` (modal expected), and exercises Ctrl+F / Ctrl+Shift+F / F4 toggles via a small ux-probe helper.
+It opens `simple.pdf`, `bookmarks.pdf`, `search.pdf`, `sample.epub`, `sample.cbz`, `xps-sizing.xps` (in continuous scroll), and `encrypted.pdf` (modal expected), and exercises Ctrl+F / Ctrl+Shift+F / F4 toggles via a small ux-probe helper.
 
 ## Versioning
 
