@@ -184,19 +184,19 @@ TEST_CASE("OpenXPS: upper-case extension and the zip check", "[core][xps][oxps]"
 }
 
 TEST_CASE("OpenXPS: a CJK folder", "[core][xps][oxps]") {
-    // Plan Review Focus 3: a Traditional Chinese user's documents folder.
-    const fs::path dir = fs::temp_directory_path() / fs::path(L"litepdf-oxps-\u6e2c\u8a66");
+    // Plan Review Focus 3: a Traditional Chinese user's documents folder. The
+    // CJK folder sits inside this run's own TempDir, which removes it after
+    // the document (declared later) has closed the file.
+    TempDir tmp;
+    const fs::path dir = tmp.path / fs::path(L"litepdf-oxps-\u6e2c\u8a66");
     std::error_code ec;
     fs::create_directories(dir, ec);
     REQUIRE_FALSE(ec);
     const fs::path path = copy_as(kOxps, dir, fs::path(L"\u6587\u4ef6.oxps"));
-    {
-        Document doc;
-        REQUIRE_FALSE(doc.open(path).has_value());
-        CHECK(doc.page_count() == 3);
-        CHECK(doc.read_ahead_page_sizes());
-    }
-    fs::remove_all(dir, ec);
+    Document doc;
+    REQUIRE_FALSE(doc.open(path).has_value());
+    CHECK(doc.page_count() == 3);
+    CHECK(doc.read_ahead_page_sizes());
 }
 
 TEST_CASE("OpenXPS: a render worker draws the third page", "[core][xps][oxps]") {
@@ -205,12 +205,14 @@ TEST_CASE("OpenXPS: a render worker draws the third page", "[core][xps][oxps]") 
     // pixmap for page index 2.
     Document doc;
     REQUIRE_FALSE(doc.open(kOxps).has_value());
-    RenderEngine engine(doc, 1);
 
+    // Declared before the engine, so a timed-out REQUIRE destroys the engine
+    // (stopping its worker) before the state its callback writes.
     std::mutex m;
     std::condition_variable cv;
     fz_pixmap* got = nullptr;
     bool done = false;
+    RenderEngine engine(doc, 1);
     engine.submit({2, 0, 1.0f, [&](fz_pixmap* p, fz_context* /*ctx*/) {
         std::lock_guard<std::mutex> g(m);
         got = p;
