@@ -907,8 +907,9 @@ try {
     Write-Host "[OK] continuous strip: an XPS document opens in the strip with the item enabled"
 
     # Row 0d: an OpenXPS document (#246) opens in the strip with all three of its
-    # pages. Before #246 the fixture opened as a one-page CBZ (its JPG
-    # thumbnail), whose strip keeps the page box at 1 after End (row 9).
+    # pages. Before #246 an .oxps was refused, and the same bytes renamed .xps
+    # opened (on MuPDF 1.27.2) as a one-page CBZ of the JPG thumbnail, whose
+    # strip keeps the page box at 1 after End (row 9).
     $oxpsFixture = Join-Path $repoRoot "tests/fixtures/oxps-sizing.oxps"
     if (-not (Test-Path $oxpsFixture)) { throw "fixture not found at $oxpsFixture" }
     $procStrip = Start-StripLaunch -Fixture $oxpsFixture -Step "OpenXPS in the strip"

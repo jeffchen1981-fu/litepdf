@@ -3,7 +3,7 @@
 Generate tests/fixtures/xps-sizing.xps, tests/fixtures/xps-escaped-name.xps and
 tests/fixtures/oxps-sizing.oxps, the fixtures for XPS page sizes read from the
 root start tag of each FixedPage part (#227) in tests/unit/test_xps_page_sizer.cpp
-and for OpenXPS (#246) in tests/unit/test_openxps_handler.cpp. Spec:
+and for OpenXPS (#246) in tests/unit/test_openxps.cpp. Spec:
 docs/superpowers/specs/2026-11-26-xps-header-sizing-227-design.md, section 5.1.
 
 xps-sizing.xps has 16 pages; W x H are the root's Width/Height values:
@@ -94,7 +94,7 @@ OXPS_REL_TYPE = "http://schemas.openxps.org/oxps/v1.0/fixedrepresentation"
 THUMB_REL_TYPE = "http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail"
 OXPS_THUMB = "Documents/1/Metadata/Page1_Thumbnail.JPG"
 OXPS_DIMS = ((400, 300), (816, 1056), (640, 480))
-# MuPDF 1.27.2's cbz_ext_list (source/cbz/mucbz.c:30-52): any entry with one of
+# MuPDF's cbz_ext_list (source/cbz/mucbz.c:30-52, the same in 1.27.2 and 1.28.7): any entry with one of
 # these extensions makes the CBZ handler claim the archive.
 CBZ_EXTS = (".bmp", ".gif", ".hdp", ".j2k", ".jb2", ".jbig2", ".jp2", ".jpeg",
             ".jpg", ".jpx", ".jxr", ".pam", ".pbm", ".pgm", ".pkm", ".png",

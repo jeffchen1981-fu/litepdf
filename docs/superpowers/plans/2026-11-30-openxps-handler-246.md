@@ -85,11 +85,13 @@ task named.
    name): must open as XPS through MuPDF's own handler, all pages. Task 3.
 3. **An OpenXPS file in a CJK folder** (a Traditional Chinese user's Documents): opens with all
    pages. Task 3.
-4. **Backslash part names** (`\_rels\.rels`, written by some zip tools): the recognizer tries
-   that exact name second, as MuPDF's own recognizer does (xps-doc.c:555-557; MuPDF's zip lookup
-   strips only a leading `/` and compares case-insensitively, unzip.c:495-503, so a name like
-   `_rels\.rels` without the leading backslash is found by neither, today or after this fix).
-   Task 2.
+4. **Backslash part names** (`\_rels\.rels`): the recognizer tries that exact name second,
+   as MuPDF 1.27.2's own recognizer does (xps-doc.c:555-557). Task 2. *Amended 2026-12-01
+   (final review, Minor 1):* with the handler retired on MuPDF 1.28.7 this case is MuPDF's;
+   1.28.7 recognises `_rels\.rels` but its reader looks up `/_rels/.rels` only, so no
+   backslash form opens with its pages (a leading-backslash name still opens as the
+   thumbnail CBZ). No producer writing such names has been observed (the 1,004-page MXDW
+   file has none); not covered by this change.
 5. **A drag-and-dropped `.oxps`**: the drop handler accepts it and opens a tab (no unit test
    reaches `WM_DROPFILES`; the change is one comparison). Covered by Task 6's GUI acceptance,
    which drops the real file onto the window.
