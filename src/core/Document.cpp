@@ -3,7 +3,6 @@
 #include "core/MuPDFRoot.hpp"
 #include "core/EscrowContext.hpp"
 #include "core/detail/CbzPageSizer.hpp"
-#include "core/detail/OpenXpsHandler.hpp"
 #include "core/detail/XpsPageSizer.hpp"
 #include "core/detail/ChapterPages.hpp"
 #include "core/detail/ChapterPagesAccess.hpp"
@@ -140,9 +139,6 @@ struct Document::Impl {
     Impl() : root(detail::MuPDFRoot::create()) {
         ctx = root->ctx;
         fz_register_document_handlers(ctx);
-        // #246: OpenXPS opens as XPS. Registered on the root, so the render
-        // and search contexts cloned from it share it.
-        detail::register_openxps_handler(ctx);
         install_system_cjk_font_loader(ctx);  // cjk-system-font-loader: system CJK
     }
 
