@@ -23,6 +23,14 @@
 #   ux-probe.ps1 find-text <query>                        - Set the find bar's query text (no Enter); the bar arms its own debounce
 #   ux-probe.ps1 send-chord <vk_hex> [vk_hex...]          - Real key-downs in order, key-ups in reverse (SendInput); exit 2 unless litepdf is the foreground window
 #
+#   ux-probe.ps1 window-state                             - JSON: present/has_caption/has_menu/show/window/normal/monitor/client/canvas/status_bar_visible/tab_strip_visible/outline_visible/thumbs_visible
+#   ux-probe.ps1 maximize                                 - ShowWindow(main, SW_MAXIMIZE)
+#   ux-probe.ps1 move <dx> <dy>                           - Move the main window by (dx, dy) without resizing (positive deltas only under -File)
+#   ux-probe.ps1 place <x> <y> <w> <h>                    - SetWindowPlacement(SW_SHOWNORMAL, rcNormalPosition = x,y,x+w,y+h; work-area coordinates)
+#   ux-probe.ps1 splitter-drag <client_y>                 - Drag the results-panel splitter to <client_y> in the main window's client coordinates
+#   ux-probe.ps1 sys-command <hex>                        - Post WM_SYSCOMMAND <hex> (e.g. F020 minimize, F120 restore) to the main window
+#   ux-probe.ps1 close                                    - Post WM_CLOSE to the main window (the clean-exit path)
+#
 # The probe is per-monitor DPI aware (see below), so every size it reports is in physical
 # pixels; divide by dpi / 96 for DIPs.
 
@@ -86,6 +94,18 @@ public static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, string l);
 public struct RECT { public int Left, Top, Right, Bottom; }
 [StructLayout(LayoutKind.Sequential)]
 public struct POINT { public int X, Y; }
+[DllImport("user32.dll")] public static extern bool GetWindowPlacement(IntPtr h, ref WINDOWPLACEMENT wp);
+[DllImport("user32.dll")] public static extern bool SetWindowPlacement(IntPtr h, ref WINDOWPLACEMENT wp);
+[DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
+[DllImport("user32.dll", EntryPoint="GetMonitorInfoW")] public static extern bool GetMonitorInfo(IntPtr mon, ref MONITORINFO mi);
+[DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO gti);
+[DllImport("user32.dll")] public static extern bool ScreenToClient(IntPtr h, ref POINT p);
+[StructLayout(LayoutKind.Sequential)]
+public struct WINDOWPLACEMENT { public uint length, flags, showCmd; public POINT ptMinPosition, ptMaxPosition; public RECT rcNormalPosition; }
+[StructLayout(LayoutKind.Sequential)]
+public struct MONITORINFO { public uint cbSize; public RECT rcMonitor, rcWork; public uint dwFlags; }
+[StructLayout(LayoutKind.Sequential)]
+public struct GUITHREADINFO { public uint cbSize, flags; public IntPtr hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret; public RECT rcCaret; }
 [StructLayout(LayoutKind.Sequential)]
 public struct SCROLLINFO { public uint cbSize, fMask; public int nMin, nMax; public uint nPage; public int nPos, nTrackPos; }
 "@
@@ -452,6 +472,76 @@ function Post-Key([IntPtr]$hwnd, [int]$vk) {
   [void][W.U32]::PostMessage($hwnd, $WM_KEYUP, [IntPtr]$vk, [IntPtr]([int64]3221225473))  # 0xC0000001
 }
 
+function Rect-Obj($r) { return [ordered]@{ l = [int]$r.Left; t = [int]$r.Top; r = [int]$r.Right; b = [int]$r.Bottom } }
+
+function Get-Placement([IntPtr]$hwnd) {
+  $wp = New-Object W.U32+WINDOWPLACEMENT
+  $wp.length = [System.Runtime.InteropServices.Marshal]::SizeOf([type][W.U32+WINDOWPLACEMENT])
+  [void][W.U32]::GetWindowPlacement($hwnd, [ref]$wp)
+  return $wp
+}
+
+function Test-ChildVisible([IntPtr]$main, [string]$cls) {
+  $c = Find-ChildByClass $main $cls
+  if ($c -eq [IntPtr]::Zero) { return $false }
+  return [bool][W.U32]::IsWindowVisible($c)
+}
+
+function Window-State([IntPtr]$main) {
+  # One line of JSON, physical pixels. window/monitor/canvas are screen coordinates,
+  # normal is rcNormalPosition (work-area coordinates). A missing window reports
+  # present=false, exit 0, like find-bar-state.
+  if ($main -eq [IntPtr]::Zero) { Write-Output '{"present":false}'; return }
+  $GWL_STYLE = -16; $WS_CAPTION = 0x00C00000
+  $style = [W.U32]::GetWindowLongPtr($main, $GWL_STYLE).ToInt64()
+  $wr = New-Object W.U32+RECT
+  [void][W.U32]::GetWindowRect($main, [ref]$wr)
+  $cr = New-Object W.U32+RECT
+  [void][W.U32]::GetClientRect($main, [ref]$cr)
+  $wp = Get-Placement $main
+  $mon = [W.U32]::MonitorFromWindow($main, 2)   # MONITOR_DEFAULTTONEAREST
+  $mi = New-Object W.U32+MONITORINFO
+  $mi.cbSize = [System.Runtime.InteropServices.Marshal]::SizeOf([type][W.U32+MONITORINFO])
+  [void][W.U32]::GetMonitorInfo($mon, [ref]$mi)
+  $canvasRect = New-Object W.U32+RECT
+  $cv = Find-Canvas $main
+  if ($cv -ne [IntPtr]::Zero) { [void][W.U32]::GetWindowRect($cv, [ref]$canvasRect) }
+  # Any visible direct-child list view is a tab's thumbnail list; the results panel's own
+  # list is the panel's child, so it is not found here.
+  $thumbs = $false
+  $lv = [IntPtr]::Zero
+  for ($i = 0; $i -lt 64; $i++) {
+    $lv = [W.U32]::FindWindowEx($main, $lv, 'SysListView32', [NullString]::Value)
+    if ($lv -eq [IntPtr]::Zero) { break }
+    if ([W.U32]::IsWindowVisible($lv)) { $thumbs = $true; break }
+  }
+  $tv = Find-TreeView $main
+  $outline = $false
+  if ($tv -ne [IntPtr]::Zero) { $outline = [bool][W.U32]::IsWindowVisible($tv) }
+  $obj = [ordered]@{
+    present            = $true
+    has_caption        = [bool](($style -band $WS_CAPTION) -eq $WS_CAPTION)
+    has_menu           = [bool]([W.U32]::GetMenu($main) -ne [IntPtr]::Zero)
+    show               = [int]$wp.showCmd
+    window             = Rect-Obj $wr
+    normal             = Rect-Obj $wp.rcNormalPosition
+    monitor            = Rect-Obj $mi.rcMonitor
+    client             = [ordered]@{ w = [int]($cr.Right - $cr.Left); h = [int]($cr.Bottom - $cr.Top) }
+    canvas             = Rect-Obj $canvasRect
+    status_bar_visible = (Test-ChildVisible $main 'msctls_statusbar32')
+    tab_strip_visible  = (Test-ChildVisible $main 'SysTabControl32')
+    outline_visible    = $outline
+    thumbs_visible     = $thumbs
+  }
+  Write-Output ($obj | ConvertTo-Json -Compress -Depth 4)
+}
+
+function Pack-Lparam([int]$x, [int]$y) {
+  # Two signed 16-bit words as one unsigned 32-bit value held in an int64, so a negative
+  # word is not sign-extended into the high half.
+  return [IntPtr]([int64]((([int64]$y -band 0xFFFF) * 65536) + ([int64]$x -band 0xFFFF)))
+}
+
 # --- Dispatch ---
 switch ($Action) {
   'capture' {
@@ -552,11 +642,93 @@ switch ($Action) {
     $edit = [IntPtr]::Zero
     if ($h -ne [IntPtr]::Zero) { $edit = Find-PageBox $h }
     if ($edit -eq [IntPtr]::Zero) {
-      Write-Output '{"present":false,"text":""}'
+      Write-Output '{"present":false,"text":"","focused":false}'
       exit 0
     }
-    $obj = [ordered]@{ present = $true; text = (Read-PageBoxText $edit) }
+    # focused: the UI thread's focus window is the edit. GetGUIThreadInfo fills a struct in
+    # this process; no pointer goes to litepdf.
+    [uint32]$uiPid = 0
+    $uiThread = [W.U32]::GetWindowThreadProcessId($h, [ref]$uiPid)
+    $gti = New-Object W.U32+GUITHREADINFO
+    $gti.cbSize = [System.Runtime.InteropServices.Marshal]::SizeOf([type][W.U32+GUITHREADINFO])
+    $focused = $false
+    if ([W.U32]::GetGUIThreadInfo($uiThread, [ref]$gti)) { $focused = ($gti.hwndFocus -eq $edit) }
+    $obj = [ordered]@{ present = $true; text = (Read-PageBoxText $edit); focused = [bool]$focused }
     Write-Output ($obj | ConvertTo-Json -Compress)
+  }
+  'window-state' {
+    Window-State (Get-LitePdfHwnd)
+  }
+  'maximize' {
+    $h = Get-LitePdfHwnd
+    if ($h -eq [IntPtr]::Zero) { Write-Error "litepdf window not found"; exit 1 }
+    [void][W.U32]::ShowWindow($h, 3)   # SW_MAXIMIZE
+    Write-Host "Maximized HWND 0x$($h.ToInt64().ToString('X8'))"
+  }
+  'move' {
+    if (-not $Arg1 -or -not $Rest) { Write-Error "Usage: move <dx> <dy>"; exit 1 }
+    $h = Get-LitePdfHwnd
+    if ($h -eq [IntPtr]::Zero) { Write-Error "litepdf window not found"; exit 1 }
+    $r = New-Object W.U32+RECT
+    [void][W.U32]::GetWindowRect($h, [ref]$r)
+    $nx = $r.Left + [int]$Arg1; $ny = $r.Top + [int]$Rest[0]
+    # SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+    [void][W.U32]::SetWindowPos($h, [IntPtr]::Zero, $nx, $ny, 0, 0, (0x0001 -bor 0x0004 -bor 0x0010))
+    Write-Host "Moved to $nx,$ny"
+  }
+  'place' {
+    if (-not $Arg1 -or $Rest.Count -lt 3) { Write-Error "Usage: place <x> <y> <w> <h>"; exit 1 }
+    $h = Get-LitePdfHwnd
+    if ($h -eq [IntPtr]::Zero) { Write-Error "litepdf window not found"; exit 1 }
+    $x = [int]$Arg1; $y = [int]$Rest[0]; $w = [int]$Rest[1]; $ht = [int]$Rest[2]
+    $wp = Get-Placement $h
+    $wp.showCmd = 1   # SW_SHOWNORMAL
+    # A whole-struct assignment: a write to a field of a nested value-type property changes a copy.
+    $nr = New-Object W.U32+RECT
+    $nr.Left = $x; $nr.Top = $y; $nr.Right = $x + $w; $nr.Bottom = $y + $ht
+    $wp.rcNormalPosition = $nr
+    if (-not [W.U32]::SetWindowPlacement($h, [ref]$wp)) { Write-Error "SetWindowPlacement failed"; exit 1 }
+    Write-Host "Placed normal rect $x,$y ${w}x${ht}"
+  }
+  'splitter-drag' {
+    # <client_y> is in the main window's client coordinates. The splitter maps its own client
+    # point to the parent's, so the MOVE goes at client_y - splitter_top (splitter-relative,
+    # usually negative). DOWN, MOVE and UP are posted back to back, so the UP lands before
+    # any capture-synthesised move.
+    if ($null -eq $Arg1 -or $Arg1 -eq '') { Write-Error "Usage: splitter-drag <client_y>"; exit 1 }
+    $h = Get-LitePdfHwnd
+    if ($h -eq [IntPtr]::Zero) { Write-Error "litepdf window not found"; exit 1 }
+    $sp = Find-ChildByClass $h 'LitePDFSplitter'
+    if ($sp -eq [IntPtr]::Zero) { Write-Error "splitter not found"; exit 1 }
+    $sr = New-Object W.U32+RECT
+    [void][W.U32]::GetWindowRect($sp, [ref]$sr)
+    $top = New-Object W.U32+POINT
+    $top.X = $sr.Left; $top.Y = $sr.Top
+    [void][W.U32]::ScreenToClient($h, [ref]$top)
+    $cx = [int](($sr.Right - $sr.Left) / 2)
+    $cy = [int](($sr.Bottom - $sr.Top) / 2)
+    $ty = [int]$Arg1 - $top.Y
+    $WM_MOUSEMOVE = 0x0200; $WM_LBUTTONDOWN = 0x0201; $WM_LBUTTONUP = 0x0202; $MK_LBUTTON = 1
+    [void][W.U32]::PostMessage($sp, $WM_LBUTTONDOWN, [IntPtr]$MK_LBUTTON, (Pack-Lparam $cx $cy))
+    [void][W.U32]::PostMessage($sp, $WM_MOUSEMOVE, [IntPtr]$MK_LBUTTON, (Pack-Lparam $cx $ty))
+    [void][W.U32]::PostMessage($sp, $WM_LBUTTONUP, [IntPtr]0, (Pack-Lparam $cx $ty))
+    Write-Host "Dragged splitter HWND 0x$($sp.ToInt64().ToString('X8')) to client y=$([int]$Arg1) (splitter-relative $ty)"
+  }
+  'sys-command' {
+    if (-not $Arg1) { Write-Error "Usage: sys-command <hex>"; exit 1 }
+    $sc = [Convert]::ToInt32(($Arg1 -replace '^0x', ''), 16)
+    $h = Get-LitePdfHwnd
+    if ($h -eq [IntPtr]::Zero) { Write-Error "litepdf window not found"; exit 1 }
+    $WM_SYSCOMMAND = 0x0112
+    [void][W.U32]::PostMessage($h, $WM_SYSCOMMAND, [IntPtr]$sc, [IntPtr]0)
+    Write-Host "Posted WM_SYSCOMMAND 0x$($sc.ToString('X4')) to HWND 0x$($h.ToInt64().ToString('X8'))"
+  }
+  'close' {
+    # WM_CLOSE: the clean-exit path (WM_DESTROY runs). Stop-LitePDF force-kills and never gets there.
+    $h = Get-LitePdfHwnd
+    if ($h -eq [IntPtr]::Zero) { Write-Error "litepdf window not found"; exit 1 }
+    [void][W.U32]::PostMessage($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+    Write-Host "Posted WM_CLOSE to HWND 0x$($h.ToInt64().ToString('X8'))"
   }
   'page-box-go' {
     # Type <n> into the status-bar page box and press Enter in it. WM_SETTEXT is marshalled
