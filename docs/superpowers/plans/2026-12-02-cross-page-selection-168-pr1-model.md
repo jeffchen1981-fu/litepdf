@@ -130,6 +130,11 @@ TEST_CASE("SelectionRange join_text of an empty store is empty", "[core][selecti
     TextSelection s;
     CHECK(join_text(s).empty());
 }
+TEST_CASE("SelectionRange join_text of one span is that span's text", "[core][selection][range]") {
+    TextSelection s;
+    s.spans[9].text_utf8 = "only\r\nline two";
+    CHECK(join_text(s) == "only\r\nline two");
+}
 TEST_CASE("SelectionRange join_text joins non-empty spans with one CRLF", "[core][selection][range]") {
     TextSelection s;
     s.spans[4].text_utf8 = "four";
@@ -185,10 +190,17 @@ TEST_CASE("SelectionRange accessors order the ends and look spans up", "[core][s
     `spans[1].quads = {q}`.
   - Finish with the spec §3.6 grep, which must find no old-shape use:
     `rg -n "text_utf8|\.quads\b|->quads\b|sel->page|sel\.page|live\.page" src tests`.
-    Its hits must all be `PageSpan` members or `span(...)` results.
+    - Its hits must all be `PageSpan` members, `span(...)` results, or these four unrelated
+      `quads`, which stay untouched:
+      - `BenchStats::quads` at `src/cli/bench_selection.cpp:205`, `src/cli/main.cpp:174` and
+        `tests/unit/test_cli_bench_selection.cpp:32`;
+      - MuPDF's hit buffer at `src/core/Document.cpp:928`.
 
-- [ ] **Step 5: Build and run everything.** Run `build\tests\Release\litepdf_unit_tests.exe`.
-  Expected: all pass, including the four new tests. The count is the previous count + 4.
+- [ ] **Step 5: Build and run everything.**
+  - Run `build\tests\Release\litepdf_unit_tests.exe`. Expected: all pass, including the five new
+    tests. The count is the previous count + 5.
+  - Also build the two app targets, which the test binary does not cover:
+    `--target litepdf litepdf-cli --config Release`. Expected: both link.
 
 - [ ] **Step 6: Commit**
 ```powershell
@@ -222,20 +234,21 @@ git commit -m "refactor(core): TextSelection holds two page ends and per-page sp
       between them `(first, last)`.
 
     `first` and `last` come from `text.full_range`. It returns false when the case needs them
-    and `full_range` fails.
+    and `full_range` fails. A `page` outside `[sel.lo_page(), sel.hi_page()]` returns false.
   - `materialize_span` calls `text.snap(e.a, e.b, mode)`, then `highlight(s.a, s.b)`, then, iff
     `with_text`, `copy(s.a, s.b)`. An empty handle gives an empty span: the `TextPage` methods
     already return empty on one.
 
 - [ ] **Step 1: Write the failing tests** (append; same tag). Open the documents with the
   `open_fixture` pattern from `test_document_selection.cpp:30-38`. Take word centres from
-  `page_hits` (`test_document_selection.cpp:52-60`'s `center_of_word`; copy that helper in).
+  `page_hits` (`test_document_selection.cpp:55-64`'s `center_of_word`; copy that helper in).
   1. `"SelectionRange copy never ends in a line break"` (premise pin, spec D6).
      - `strip-1000.pdf` page 0: `copy(first, last)` from `full_range` equals
        `"Strip page 1 of 1000."` exactly.
      - `selection.pdf` page 0 (two columns, many lines): the full-range copy does not end with
        `"\r\n"` or `"\n"`.
      - `selection.pdf` page 3: `copy(first, centre("beta"))` does not end with `"\r\n"`.
+  - Also in test 2 (`span_ends`): a `page` outside `[lo, hi]` returns false.
   2. `"SelectionRange span_ends covers same page forward backward and interior"`, on
      `strip-1000.pdf`. Build `sel` with:
      - same page: `anchor = {3, p}`, `extent = {3, q}` → `(p, q)`;
@@ -295,6 +308,9 @@ git commit -m "feat(core): span_ends and materialize_span build a page's part of
   - `:873-893` (`refresh_live_selection`, `commit_live_selection`).
 - Create: `tests/unit/test_canvas_cross_page_selection.cpp`; register it in `tests/CMakeLists.txt`.
   PR 2 extends this file.
+  - Its first row is spec §5.2's "Select All in the strip", which spec §6 places in PR 2. It lands
+    here on purpose: it is a characterisation row for the behaviour-neutral bar, and it changes no
+    code.
 
 **Interfaces:**
 - Consumes: Task 2's `span_ends` and `materialize_span`; Task 1's shape and `join_text`.
@@ -316,13 +332,19 @@ git commit -m "feat(core): span_ends and materialize_span build a page's part of
      - The selection has `anchor.page == 0` and `extent.page == 0`, `spans.size() == 1`, and
        `join_text == "Strip page 1 of 1000."`.
   2. `"PdfCanvas strip select all on a text-less page makes no selection"` (Review Focus 2):
-     - `Rig(..., Layout::Single, kMarker)`, `enter_strip()`, `rig.canvas().strip_navigate(1)`,
-       `select_all()`.
-     - `selection()` has no value.
-  3. `"PdfCanvas a strip drag over a blank page commits no selection"` (Review Focus 1):
-     - `kMarker` in the strip. Press inside page 1's rect and drag 100 px right, then release.
-     - Convert `Access::strip_page_rect(c, 1)` from DIPs to client pixels with the canvas DPI, as
-       `test_canvas_rotation.cpp`'s strip rows do.
+     - `Rig(..., Layout::Single, kMarker)`, then `enter_strip()` and
+       `rig.canvas().strip_navigate(1)`.
+     - `REQUIRE(rig.view().current_page() == 1)` and `REQUIRE(rig.canvas().can_select_all())`,
+       so the test cannot pass through a refused `select_all`.
+     - `select_all()`. Then `selection()` has no value.
+  3. `"PdfCanvas a strip drag over a blank page commits no selection"` (Review Focus 1). Set up as
+     `test_canvas_rotation.cpp:106-110` does: `set_zoom_pct(1.0f)`, `enter_strip()`,
+     `strip_navigate(1)`, `land_strip(1)`.
+     - Press inside `Access::strip_page_rect(c, 1)`, 50 DIP in from its left and top. The rig is
+       not DPI aware, so a DIP is a pixel (`CanvasRig.hpp:6-7`).
+     - `REQUIRE(Access::gesture_live(rig.canvas()))`: the press must start a gesture, or the test
+       is vacuous.
+     - Move 100 px right, then release at the same point.
      - `selection()` has no value.
 
 - [ ] **Step 2: Run them on Task 2's tree.** Expected: tests 1 and 2 pass. They characterise
@@ -334,15 +356,25 @@ git commit -m "feat(core): span_ends and materialize_span build a page's part of
   `drag_text.snap` / `highlight` / `copy` calls from those four sites. `drag_text` itself stays:
   PR 2 replaces it with the handle cache.
 
-- [ ] **Step 4: Run everything.** `build\tests\Release\litepdf_unit_tests.exe`. Expected: all
-  pass, with the same count as Step 2 plus nothing new.
+- [ ] **Step 4: Run everything.**
+  - `build\tests\Release\litepdf_unit_tests.exe`. Expected: all pass, with the same count as
+    Step 2.
+  - Build `--target litepdf litepdf-cli --config Release`. Expected: both link.
 
 - [ ] **Step 5: Non-vacuity check** (per `mutation-test-hygiene`; restore before committing).
-  - Make `span_ends`'s same-page case return `(anchor.pt, anchor.pt)`. Run
-    `"[ui][canvas]"` and `"[core][selection]"`. Expected: at least the rotation drag-select row
-    (`test_canvas_rotation.cpp:407`) and test 1 above fail.
-  - Restore the line with `git checkout -- src/core/SelectionRange.cpp`, after checking that
-    `git diff` shows only the mutant. Rebuild, and confirm all pass again.
+  - **Mutant A.** Make `span_ends`'s same-page case return `(anchor.pt, anchor.pt)`.
+    - Run `"[canvas]"`, then `"[core][selection]"`, as two separate invocations. Catch2 ANDs
+      filters given in one invocation, and the rotation row's tags are `[canvas][rotation]`, with
+      no `[ui]`.
+    - Expected: at least the rotation drag-select row (`test_canvas_rotation.cpp:407`) and test 1
+      above fail.
+  - **Mutant B.** In `commit_live_selection`, store the selection even when `join_text` is empty.
+    Run `"[canvas]"`. Expected: test 3 fails.
+  - **Restoring each mutant.**
+    - Check it with a path-limited `git diff -- <file>`. While the MuPDF junction exists, a
+      whole-tree `git diff` can die on the junctioned submodule.
+    - Restore with `git checkout -- <file>`.
+    - Rebuild, and confirm all pass again.
 
 - [ ] **Step 6: Commit**
 ```powershell
