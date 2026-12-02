@@ -23,6 +23,9 @@ Spec gate (Full, routine):
   - an Impl clock, a sync build counter and a damaged fixture with text;
   - unworkable test rows replaced;
   - R1's figures corrected, R11 and R12 added.
+- **R1 follow-up** (Fable, at `1bbabb9`): bounding the jump does not need deferred pages. The user
+  chose D15 on 2026-12-02 (Home and End are ignored mid-drag) over an unbounded End, and R1 was
+  rewritten.
 Issue: #168. Base: `228e988` (`origin/main`).
 Related records:
 - text-selection spec `docs/superpowers/specs/2026-09-16-text-selection-copy-hand-tool-design.md`
@@ -97,6 +100,7 @@ canvas scrolls the strip, so a selection can reach pages that are not on screen.
 | D12 | Auto-scroll is time-based. A step scrolls by `speed × (time since the previous step)`. Steps run from a `WM_TIMER` **and** from every move whose pointer is in the auto-scroll zone. Its speed grows with how deep the pointer is in the zone, up to a cap. The zone starts a small band **inside** the canvas edge. Strip only, vertical only. | `WM_TIMER` is delivered after input and `WM_PAINT`, so continuous pointer motion could starve it: every move invalidates, and EndDraw blocks to vsync (#135). Stepping from the move handler too makes the speed independent of which message drives it. The inside band matters when the canvas reaches the monitor edge: status bar hidden, results panel closed, window maximized on a display with no taskbar below it (`MainWindow.cpp:504-539`, `StatusBar.cpp:650-651`). There the pointer can never get below the canvas. |
 | D13 | Select All keeps selecting the current page. It builds its selection through `span_ends` and `materialize_span`, with both ends on the current page. | One construction path, so the whole-document follow-up changes only the ends and the fill policy. Row 19 still holds. |
 | D14 | Paged layouts do not change their gestures. A multi-page selection committed in the strip and carried into single-page mode paints the part on the shown page, and Ctrl+C copies all of it. | Text-selection R13 already accepts the same thing for a selection on a page that is not shown. |
+| D15 | While a selection drag is live in the strip **and the canvas holds the capture**, `strip_on_key` ignores `VK_HOME` and `VK_END`: they neither scroll nor extend. A stale gesture has no capture, so it is unaffected. Every other input keeps working. | Home and End are the only inputs that move the strip without bound in one message (`pin_at`, `StripViewport.hpp:119-121`). Every other input moves it by at most about one viewport per message: a wheel notch is `lines × 16 DIP`, or `0.9 × viewport` in one-screen mode (`ScrollMath.hpp:28,57-73`); PageUp/PageDown are 0.9 viewport; arrows and auto-scroll are smaller. With D9's viewport clamp, no message can then add more than about a viewport's worth of pages to the range. Nothing existing is lost: today End mid-drag scrolls but never extends the selection (F1). Selecting to the document's end is the whole-document case §7.1 defers. Chosen by the user on 2026-12-02 over an unbounded jump (R1). |
 
 ### 3.2 Data model — `src/core/TextSelection.hpp`
 
@@ -236,6 +240,14 @@ nothing. The tolerance absorbs one known jitter: a rotated page's drawn rect swi
 layout rect to the bitmap's natural rect when its bitmap lands, which moves a still pointer's
 mapping by up to ~0.7 DIP (`test_canvas_rotation.cpp:529-530`). Paged layouts are unchanged (R6).
 
+**Home and End mid-drag (D15).** `strip_on_key` returns 0 at once for `VK_HOME` and `VK_END` when
+`impl_->gesture.gesture() == Gesture::Selecting && GetCapture() == hwnd_`. It does not call
+`strip_view.key` or `strip_after_change`, so the pin, the scroll and the current page are
+untouched. Accelerators cannot reach a strip jump while the canvas holds the capture:
+`TranslateAcceleratorW` sends no `WM_COMMAND` then (`PdfCanvas.cpp:808-815`). Ctrl+G and F3 are
+therefore already out of reach mid-drag, and the scroll bar and thumbnails are out of reach
+because the left button is held.
+
 **`has_live_selection()`** becomes: `live_selection` is set **and** the anchor page's handle in
 the cache is valid. It replaces today's `drag_text.valid()`. A gesture never starts without a
 valid anchor handle (R10), and the cache never evicts the anchor.
@@ -342,7 +354,7 @@ on its base commit rather than trusting this list.
 
 | | |
 |---|---|
-| R1 | A fast jump across many pages mid-drag materialises every page it crosses synchronously: End or a long wheel fling. That costs F3's build per page, as measured by text-selection R4. **Typical documents:** pages after the tab's first build share its parsed fonts, about 2.5 ms each, so End across 1,000 pages freezes for about 2.5 s. **Worst case:** a document whose pages each carry their own Type3 fonts costs 140-220 ms a page, so the same End takes minutes. Past 5 s without messages, Windows ghosts the window ("Not Responding"). The held button and the capture survive: input queues, and the release is handled when the build ends. Auto-scroll at its capped speed crosses a page at a time and never hits this. There is no page cap, by decision (user, 2026-12-01; these figures corrected 2026-12-02 after the Fable review). |
+| R1 | One input message adds at most about a viewport's worth of pages to the range (D15, D9), and each page that enters costs F3's synchronous build plus its full-page highlight and copy. A fling is many wheel messages, each handled separately, so it never freezes as one block. The cost per page entered is not measured in this regime. Text-selection R4's 2.5 ms median is for pages the render worker had already read, with a warm file cache; R4's 140-220 ms is a tab's first build on Type3-heavy pages. A page off screen that nothing has read can cost more than the first figure. There is no page-count cap: D15 bounds the jump instead (user, 2026-12-02). |
 | R11 | When the drag reaches the strip's current page, `strip_after_change` asks the render worker for that page's text (#98) while the re-map builds it synchronously through `text_for`. The page is built twice, and in FB2 the UI thread first waits for the worker's build (R2). `text_for` shares the #98 slot once the worker's handle has landed, so the double build happens only while that request is in flight. |
 | R12 | A press inside an auto-scroll band selects along that line without scrolling (§3.4). The band only starts to count once the pointer has been between the bands. |
 | R2 | FB2 shares one document behind the PriorityGate (#238). There, a page entering the range may first wait for the render in progress (`PriorityGate.hpp:22-25`). Today's press pays the same. |
@@ -426,6 +438,13 @@ New test seams, added in the PR that first needs them (§6):
 - **D11 tolerance.** On a 90° rotated strip, press with no motion, let the page's bitmap land
   (drawn rect: layout → natural), then cause a no-move `strip_after_change`. The gesture is not
   marked moved.
+- **D15.**
+  - Press on page 3 of `strip-1000.pdf` and move. Then `VK_END`: `strip_scroll_y`, the current
+    page and `live_extent_page()` are all unchanged. The same for `VK_HOME`.
+  - After the release, `VK_END` scrolls to the end as today.
+  - With a stale gesture (no capture), `VK_END` scrolls.
+  - Fifty single-notch wheel messages mid-drag: between consecutive messages, the extent page
+    advances by at most one viewport's worth of pages.
 - **D10.** In the strip, `set_zoom_pct` without a strip relayout, then press. The mapped point
   equals the mapping through the layout zoom and its drawn rect, not the view zoom.
 - **D8.**
@@ -509,6 +528,8 @@ Each mutation runs per `mutation-test-hygiene`:
 - skip `strip_after_change` when a step's `scroll_by` moved nothing: the pin and current-page
   test fails;
 - drop the band-press rule: the band-press test fails;
+- drop D15's guard: the End-mid-drag test fails;
+- make D15's guard ignore the capture condition: the stale-gesture End test fails;
 - measure elapsed since arming instead of since the previous step: the two-steps test fails;
 - join with no separator, or with a separator on empty spans: the `join_text` tests fail;
 - swap the backward-range ends: the backward test fails;
@@ -525,6 +546,8 @@ Each mutation runs per `mutation-test-hygiene`:
 2. **Cross-page drag in the strip.**
    - D7-D11: the range update, the handle cache, nearest-page mapping, layout zoom, re-map after
      scroll.
+   - D15: Home and End ignored mid-drag. This must land in the same PR as D11, because D11 is what
+     would make End extend.
    - Commit and copy, with `selection_copy_text()`.
    - The sync text-build counter and the damaged fixture's text variant (generator change plus
      the regenerated fixture).
