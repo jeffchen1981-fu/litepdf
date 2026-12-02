@@ -13,7 +13,8 @@ still on one page. A user sees no change.
 3. The canvas (press, drag, commit, Select All, Copy, both paint sites) moves onto them. Every
    range is still one page, because nothing in PR 1 lets the extent leave the anchor's page.
 
-**Tech Stack:** C++20, MSVC (VS 2022 BuildTools), CMake, Catch2, MuPDF 1.28.7, Win32/Direct2D.
+**Tech Stack:** C++17 (`cmake/CompilerFlags.cmake:5`, `cxx_std_17`), MSVC (VS 2022
+BuildTools), CMake, Catch2, MuPDF 1.28.7, Win32/Direct2D.
 
 **Spec:** `docs/superpowers/specs/2026-12-01-cross-page-selection-168-design.md` (`e2d5762`).
 This plan is spec §6 item 1: §3.2, §3.3, §3.5, the §3.6 consumer updates, paint by lookup, and
@@ -32,7 +33,8 @@ This plan is spec §6 item 1: §3.2, §3.3, §3.5, the §3.6 consumer updates, p
   - `third_party\mupdf` is empty here. Junction it:
     `cmd /c mklink /J third_party\mupdf C:\Users\User\projects\litepdf\third_party\mupdf`.
     Run `Remove-Item third_party\mupdf` alone first.
-  - Copy `C:\Users\User\projects\litepdf\build\_deps\catch2-src` to `build\_deps\catch2-src`.
+  - `New-Item -ItemType Directory build\_deps`, then
+    `Copy-Item -Recurse C:\Users\User\projects\litepdf\build\_deps\catch2-src build\_deps\catch2-src`.
   - Configure with
     `-G "Visual Studio 17 2022" -A x64 -DFETCHCONTENT_FULLY_DISCONNECTED=ON -DFETCHCONTENT_SOURCE_DIR_CATCH2=<worktree>\build\_deps\catch2-src`.
   - If a full build fails once with MSB8066 on `mupdf_ext`, re-run `--target mupdf_ext`, then
@@ -68,7 +70,8 @@ This plan is spec §6 item 1: §3.2, §3.3, §3.5, the §3.6 consumer updates, p
    by Task 3's "PdfCanvas strip select all on a text-less page makes no selection".
 3. **Words/Lines press-time commit must produce the same word or line as before.** The builder's
    same-page case must equal today's direct `snap` → `highlight` → `copy`, in every mode. Pinned
-   by Task 2's "SelectionRange same-page span equals the direct snap path".
+   by Task 2's "SelectionRange same-page span equals the direct snap path" (core), and by Task 3's
+   "PdfCanvas a strip double click commits the word under it" (canvas).
 4. **A committed selection survives being copied and stored.** `DocumentView::set_selection` takes
    it by value, and a tab switch carries it. `std::map` copies deeply, and the updated
    `test_document_view` rows (Task 1) keep checking the stored span text.
@@ -199,8 +202,9 @@ TEST_CASE("SelectionRange accessors order the ends and look spans up", "[core][s
 - [ ] **Step 5: Build and run everything.**
   - Run `build\tests\Release\litepdf_unit_tests.exe`. Expected: all pass, including the five new
     tests. The count is the previous count + 5.
-  - Also build the two app targets, which the test binary does not cover:
-    `--target litepdf litepdf-cli --config Release`. Expected: both link.
+  - Also build the two app targets, which the test binary does not cover. Use the same `cmake.exe`
+    as the Global Constraints build line, with
+    `--build build --target litepdf litepdf-cli --config Release`. Expected: both link.
 
 - [ ] **Step 6: Commit**
 ```powershell
@@ -286,8 +290,8 @@ git commit -m "refactor(core): TextSelection holds two page ends and per-page sp
   `SelectionRange.cpp`. Pure functions, no state; `span_ends` is `noexcept`. `materialize_span`
   may throw `std::bad_alloc`, as `highlight` and `copy` do.
 
-- [ ] **Step 4: Run** `build\tests\Release\litepdf_unit_tests.exe "[core][selection][range]"`.
-  Expected: all pass.
+- [ ] **Step 4: Run** `build\tests\Release\litepdf_unit_tests.exe "[core][selection][range]"`,
+  then the whole binary with no argument. Expected: all pass.
   - If test 1's exact string fails because of a trailing space or a different glyph run, stop and
     report it. It is the spec's D6 premise: do not adjust the expectation to match.
   - If test 5's page-1 text comes out as more than `RIGHTRUN`, that is MuPDF's R14 line-boundary
@@ -304,28 +308,45 @@ git commit -m "feat(core): span_ends and materialize_span build a page's part of
 **Files:**
 - Modify: `src/ui/PdfCanvas.cpp`:
   - `:788-805` (`select_all`, spec §3.5);
-  - `:807-825` (the stale-gesture copy branch);
+  - `:807-825` (Copy; it now calls `selection_copy_text`);
   - `:873-893` (`refresh_live_selection`, `commit_live_selection`).
+- Modify: `src/ui/PdfCanvas.hpp`. Add a private
+  `std::string selection_copy_text() const;` beside `copy_selection_to_clipboard` (`:381`).
+- Modify: `tests/unit/CanvasRig.hpp` (Access). Add:
+  - `static std::string selection_copy_text(const PdfCanvas& c)`, which calls
+    `c.selection_copy_text()`;
+  - `static void left_double(PdfCanvas& c, int x, int y)`, which calls
+    `c.on_left_button_down(true, x, y)`. It is a press whose message is `WM_LBUTTONDBLCLK`.
 - Create: `tests/unit/test_canvas_cross_page_selection.cpp`; register it in `tests/CMakeLists.txt`.
   PR 2 extends this file.
-  - Its first row is spec §5.2's "Select All in the strip", which spec §6 places in PR 2. It lands
-    here on purpose: it is a characterisation row for the behaviour-neutral bar, and it changes no
-    code.
 
 **Interfaces:**
 - Consumes: Task 2's `span_ends` and `materialize_span`; Task 1's shape and `join_text`.
-- Produces: nothing new. The same three functions with the same behaviour, now routed through
-  the builder:
-  - `select_all`: anchor `{p, first}`, extent `{p, last}`, Chars, one span with text (spec D13).
-  - `refresh_live_selection`: the anchor page's span from `span_ends`, then
-    `materialize_span(drag_text, ends, mode, false)`. When `span_ends` is false, an empty span.
-  - `commit_live_selection`: the same with `with_text = true`. Then
-    `join_text(sel).empty()` → `clear_selection()`, else `set_selection`.
-  - The stale-gesture copy: materialise the live selection's page with text into a copy of the
-    live selection, then `join_text`.
+- Produces:
+  - `PdfCanvas::selection_copy_text() const` returns the text Copy would put on the clipboard. With
+    a live selection (`has_live_selection()`), it materialises the live selection's page with
+    text into a copy of the live selection, then calls `join_text`. Otherwise it returns
+    `join_text(*view->selection())`, or `""` when there is no selection.
+  - `copy_selection_to_clipboard()` becomes: `text = selection_copy_text()`, then return if empty,
+    then `set_clipboard_text(hwnd_, text)`.
+  - This moves spec §3.4's `selection_copy_text`, assigned to PR 2 by spec §6, into PR 1, so the
+    live-copy branch Task 3 reroutes can be tested without touching the user's real clipboard
+    (`Clipboard.hpp`). The spec's §6 is amended in the same commit as this plan.
+  - The other three functions keep their behaviour, now routed through the builder:
+    - `select_all`: anchor `{p, first}`, extent `{p, last}`, Chars, one span with text (spec D13).
+    - `refresh_live_selection`: the anchor page's span from `span_ends`, then
+      `materialize_span(drag_text, ends, mode, false)`. When `span_ends` is false, an empty span.
+    - `commit_live_selection`: the same with `with_text = true`. Then
+      `join_text(sel).empty()` → `clear_selection()`, else `set_selection`.
 
 - [ ] **Step 1: Write the canvas tests** (tag `[ui][canvas][selection]`). They use `CanvasRig.hpp`
   (`Rig`, `Access`), as `test_canvas_rotation.cpp` does.
+  - The rig is not DPI aware, so a DIP is a pixel (`CanvasRig.hpp:6-7`).
+  - At `set_zoom_pct(1.0f)`, one PDF point is one DIP. A point `(px, py)` on strip page p is
+    therefore at client `(r.x + px, r.y + py)` with `r = Access::strip_page_rect(c, p)`.
+  - Take word positions from a separate `Document` opened on the same fixture (`page_hits`, as
+    `test_document_selection.cpp:55-64`'s `center_of_word` does).
+
   1. `"PdfCanvas strip select all selects the current page"` (Row 19's unit twin, spec §5.2):
      - `Rig rig(kWidth, kHeight, Layout::Single, "tests/fixtures/strip-1000.pdf"); rig.enter_strip();`
      - `REQUIRE(rig.canvas().can_select_all()); rig.canvas().select_all();`
@@ -340,44 +361,67 @@ git commit -m "feat(core): span_ends and materialize_span build a page's part of
   3. `"PdfCanvas a strip drag over a blank page commits no selection"` (Review Focus 1). Set up as
      `test_canvas_rotation.cpp:106-110` does: `set_zoom_pct(1.0f)`, `enter_strip()`,
      `strip_navigate(1)`, `land_strip(1)`.
-     - Press inside `Access::strip_page_rect(c, 1)`, 50 DIP in from its left and top. The rig is
-       not DPI aware, so a DIP is a pixel (`CanvasRig.hpp:6-7`).
+     - Press 50 DIP in from page 1's left and top.
      - `REQUIRE(Access::gesture_live(rig.canvas()))`: the press must start a gesture, or the test
        is vacuous.
      - Move 100 px right, then release at the same point.
      - `selection()` has no value.
+  4. `"PdfCanvas a strip double click commits the word under it"` (Review Focus 3, canvas side).
+     - `kMarker` at zoom 1.0 in the strip, page 0 navigated and landed.
+     - `Access::left_down` then `Access::left_double` at the centre of `marker` in
+       `Rotation marker text`, then `left_up` at the same point.
+     - `join_text(*selection()) == "marker"`.
+  5. `"PdfCanvas copy text during a live drag is the live range"` (the rerouted live-copy branch).
+     - Same setup as test 4.
+     - Press at the left edge of `Rotation`'s quad plus 1 pt, then move to the right edge of
+       `text`'s quad minus 1 pt. Do not release.
+     - `REQUIRE(rig.canvas().has_live_selection())`.
+     - `Access::selection_copy_text(c) == "Rotation marker text"`.
+     - Release. `Access::selection_copy_text(c)` still returns the same string, now from the
+       committed selection.
 
-- [ ] **Step 2: Run them on Task 2's tree.** Expected: tests 1 and 2 pass. They characterise
-  today's behaviour, and this task must not change it. Test 3 passes too. Record that all three
-  pass **before** the refactor.
+- [ ] **Step 2: Run them before the refactor.** Do Step 3's `selection_copy_text` extraction
+  alone first: move the body of `copy_selection_to_clipboard` into it verbatim. Run the five tests
+  and the whole binary.
+  - Expected: all pass. They characterise today's behaviour, and this task must not change it.
+  - Record the count.
+  - If test 4's word or test 5's range differ from the expectation, stop and report the actual
+    strings. They are today's behaviour, and the test is wrong, not the code.
 
 - [ ] **Step 3: Route `select_all`, `refresh_live_selection`, `commit_live_selection` and the
-  stale-gesture copy through `span_ends` + `materialize_span`** as in Interfaces. Remove the direct
-  `drag_text.snap` / `highlight` / `copy` calls from those four sites. `drag_text` itself stays:
-  PR 2 replaces it with the handle cache.
+  live-copy branch of `selection_copy_text` through `span_ends` + `materialize_span`** as in
+  Interfaces.
+  - Remove the direct `drag_text.snap` / `highlight` / `copy` calls from those four sites.
+  - `drag_text` itself stays: PR 2 replaces it with the handle cache.
 
 - [ ] **Step 4: Run everything.**
   - `build\tests\Release\litepdf_unit_tests.exe`. Expected: all pass, with the same count as
     Step 2.
-  - Build `--target litepdf litepdf-cli --config Release`. Expected: both link.
+  - Build the app targets with the same `cmake.exe` as the Global Constraints build line, with
+    `--build build --target litepdf litepdf-cli --config Release`. Expected: both link.
 
-- [ ] **Step 5: Non-vacuity check** (per `mutation-test-hygiene`; restore before committing).
+- [ ] **Step 5: Commit** before any mutant, so restoring a mutant cannot discard this task's
+  refactor:
+```powershell
+git add src/ui/PdfCanvas.cpp src/ui/PdfCanvas.hpp tests/unit/CanvasRig.hpp tests/unit/test_canvas_cross_page_selection.cpp tests/CMakeLists.txt
+git commit -m "refactor(ui): selections are built through span_ends and materialize_span (#168)"
+```
+
+- [ ] **Step 6: Non-vacuity check** (per `mutation-test-hygiene`). Every file is committed, so
+  `git checkout -- <file>` restores the committed refactor.
   - **Mutant A.** Make `span_ends`'s same-page case return `(anchor.pt, anchor.pt)`.
     - Run `"[canvas]"`, then `"[core][selection]"`, as two separate invocations. Catch2 ANDs
       filters given in one invocation, and the rotation row's tags are `[canvas][rotation]`, with
       no `[ui]`.
-    - Expected: at least the rotation drag-select row (`test_canvas_rotation.cpp:407`) and test 1
-      above fail.
+    - Expected: at least the rotation drag-select row (`test_canvas_rotation.cpp:407`) and tests
+      1, 4 and 5 above fail.
   - **Mutant B.** In `commit_live_selection`, store the selection even when `join_text` is empty.
     Run `"[canvas]"`. Expected: test 3 fails.
-  - **Restoring each mutant.**
-    - Check it with a path-limited `git diff -- <file>`. While the MuPDF junction exists, a
-      whole-tree `git diff` can die on the junctioned submodule.
+  - **Mutant C.** In `selection_copy_text`, ignore the live selection and always return the
+    committed one. Run `"[canvas]"`. Expected: test 5 fails.
+  - **After each mutant.**
+    - Check `git diff -- <file>` (path-limited: while the MuPDF junction exists, a whole-tree
+      `git diff` can die on the junctioned submodule). It must show only the mutant.
     - Restore with `git checkout -- <file>`.
     - Rebuild, and confirm all pass again.
-
-- [ ] **Step 6: Commit**
-```powershell
-git add src/ui/PdfCanvas.cpp tests/unit/test_canvas_cross_page_selection.cpp tests/CMakeLists.txt
-git commit -m "refactor(ui): selections are built through span_ends and materialize_span (#168)"
-```
+  - Report each mutant's result. Nothing to commit.

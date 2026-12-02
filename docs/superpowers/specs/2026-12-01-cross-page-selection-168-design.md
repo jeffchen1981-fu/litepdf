@@ -542,13 +542,18 @@ Each mutation runs per `mutation-test-hygiene`:
    - The canvas moves to the new shape with one-page ranges only.
    - Paint by lookup.
    - §3.6 updates, plus §5.1.
+   - `selection_copy_text()` (§3.4 Copy) and §5.2's "Select All in the strip" row, moved here
+     from PR 2 at the PR 1 plan gate. PR 1 reroutes the live-copy branch, and testing that branch
+     without the user's clipboard needs the function. The row characterises the behaviour-neutral
+     bar.
    - Every existing test passes unchanged in meaning.
 2. **Cross-page drag in the strip.**
    - D7-D11: the range update, the handle cache, nearest-page mapping, layout zoom, re-map after
      scroll.
    - D15: Home and End ignored mid-drag. This must land in the same PR as D11, because D11 is what
      would make End extend.
-   - Commit and copy, with `selection_copy_text()`.
+   - Commit and copy (`selection_copy_text()` exists since PR 1; PR 2 adds the multi-page
+     cases).
    - The sync text-build counter and the damaged fixture's text variant (generator change plus
      the regenerated fixture).
    - §5.2, except the auto-scroll rows.
