@@ -556,7 +556,7 @@ Each mutation runs per `mutation-test-hygiene`:
      cases).
    - The sync text-build counter and the damaged fixture's text variant (generator change plus
      the regenerated fixture).
-   - §5.2, except the auto-scroll rows.
+   - §5.2, except the auto-scroll rows and the "Select All in the strip" row (PR 1).
    - A CHANGELOG entry under Unreleased.
 3. **Auto-scroll.**
    - D12, with the Impl clock.

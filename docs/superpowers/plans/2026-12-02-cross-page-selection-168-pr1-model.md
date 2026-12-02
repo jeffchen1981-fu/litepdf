@@ -252,7 +252,7 @@ git commit -m "refactor(core): TextSelection holds two page ends and per-page sp
      - `selection.pdf` page 0 (two columns, many lines): the full-range copy does not end with
        `"\r\n"` or `"\n"`.
      - `selection.pdf` page 3: `copy(first, centre("beta"))` does not end with `"\r\n"`.
-  - Also in test 2 (`span_ends`): a `page` outside `[lo, hi]` returns false.
+     - Test 2 also checks that a `page` outside `[lo, hi]` returns false.
   2. `"SelectionRange span_ends covers same page forward backward and interior"`, on
      `strip-1000.pdf`. Build `sel` with:
      - same page: `anchor = {3, p}`, `extent = {3, q}` → `(p, q)`;
@@ -368,21 +368,31 @@ git commit -m "feat(core): span_ends and materialize_span build a page's part of
      - `selection()` has no value.
   4. `"PdfCanvas a strip double click commits the word under it"` (Review Focus 3, canvas side).
      - `kMarker` at zoom 1.0 in the strip, page 0 navigated and landed.
-     - `Access::left_down` then `Access::left_double` at the centre of `marker` in
-       `Rotation marker text`, then `left_up` at the same point.
-     - `join_text(*selection()) == "marker"`.
+     - At the centre of `marker` in `Rotation marker text`, run Win32's real order: `left_down`,
+       `left_up`, `left_double`, `left_up`. A second press while the first gesture is still live
+       is refused (`PdfCanvas.cpp:903-910`), so the first `left_up` is required.
+     - `REQUIRE(selection().has_value())`, then `join_text(*selection()) == "marker"`.
   5. `"PdfCanvas copy text during a live drag is the live range"` (the rerouted live-copy branch).
      - Same setup as test 4.
-     - Press at the left edge of `Rotation`'s quad plus 1 pt, then move to the right edge of
-       `text`'s quad minus 1 pt. Do not release.
+     - Press at the left edge of `Rotation`'s quad plus 1 pt, then move 3 pt past the right edge
+       of `text`'s quad. The line ends there, and inside the last glyph the integer pixel can
+       truncate past its midpoint. Do not release.
      - `REQUIRE(rig.canvas().has_live_selection())`.
      - `Access::selection_copy_text(c) == "Rotation marker text"`.
-     - Release. `Access::selection_copy_text(c)` still returns the same string, now from the
-       committed selection.
+     - Release at the last move point. `Access::selection_copy_text(c)` still returns the same
+       string, now from the committed selection.
 
-- [ ] **Step 2: Run them before the refactor.** Do Step 3's `selection_copy_text` extraction
-  alone first: move the body of `copy_selection_to_clipboard` into it verbatim. Run the five tests
-  and the whole binary.
+- [ ] **Step 2: Run them before the refactor.** First extract `selection_copy_text` alone, with
+  no builder yet, splitting today's `copy_selection_to_clipboard` (`PdfCanvas.cpp:807-825`) like
+  this:
+  - `selection_copy_text` gets the text computation, unchanged: the live branch (`snap` + `copy`
+    on `drag_text`) and the committed branch. It returns `""` where the guard returned
+    (`!impl_ || !impl_->view`).
+  - `copy_selection_to_clipboard` keeps its guard, calls it, returns on an empty string, and calls
+    `set_clipboard_text`.
+  - Declare it after `private:` (`PdfCanvas.hpp:387`).
+
+  Then run the five tests and the whole binary.
   - Expected: all pass. They characterise today's behaviour, and this task must not change it.
   - Record the count.
   - If test 4's word or test 5's range differ from the expectation, stop and report the actual
@@ -414,7 +424,10 @@ git commit -m "refactor(ui): selections are built through span_ends and material
       filters given in one invocation, and the rotation row's tags are `[canvas][rotation]`, with
       no `[ui]`.
     - Expected: at least the rotation drag-select row (`test_canvas_rotation.cpp:407`) and tests
-      1, 4 and 5 above fail.
+      1 and 5 above fail. Test 4 passes under this mutant: a double click has `extent == anchor`.
+  - **Mutant D.** In `materialize_span`, snap with `SelectMode::Chars` whatever `mode` is. Run
+    `"[canvas]"`. Expected: test 4 fails, because a stationary Chars range selects nothing. This
+    is test 4's control.
   - **Mutant B.** In `commit_live_selection`, store the selection even when `join_text` is empty.
     Run `"[canvas]"`. Expected: test 3 fails.
   - **Mutant C.** In `selection_copy_text`, ignore the live selection and always return the
