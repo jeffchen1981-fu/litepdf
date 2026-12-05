@@ -752,10 +752,10 @@ void PdfCanvas::paint_hit(const litepdf::core::SearchSession::Hit& hit,
     }
 }
 
-void PdfCanvas::paint_selection_quads(const litepdf::core::TextSelection& sel,
+void PdfCanvas::paint_selection_quads(const litepdf::core::PageSpan& span,
                                       float ox, float oy, float pct) {
     if (!impl_->brush_selection_fill) return;
-    for (const auto& q : sel.quads) {
+    for (const auto& q : span.quads) {
         impl_->rt->FillRectangle(quad_bounds_dip(q, ox, oy, pct),
                                  impl_->brush_selection_fill.Get());
     }
@@ -794,12 +794,12 @@ void PdfCanvas::select_all() {
     if (!text.full_range(first, last)) return;
 
     litepdf::core::TextSelection sel;
-    sel.page      = page;
-    sel.anchor    = first;
-    sel.extent    = last;
-    sel.mode      = litepdf::core::SelectMode::Chars;
-    sel.quads     = text.highlight(first, last);
-    sel.text_utf8 = text.copy(first, last);
+    sel.anchor = {page, first};
+    sel.extent = {page, last};
+    sel.mode   = litepdf::core::SelectMode::Chars;
+    auto& span     = sel.spans[page];
+    span.quads     = text.highlight(first, last);
+    span.text_utf8 = text.copy(first, last);
     impl_->view->set_selection(std::move(sel));
     if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -815,10 +815,10 @@ void PdfCanvas::copy_selection_to_clipboard() const {
     std::string text;
     if (has_live_selection()) {
         const auto& sel = *impl_->live_selection;
-        const auto snapped = impl_->drag_text.snap(sel.anchor, sel.extent, sel.mode);
+        const auto snapped = impl_->drag_text.snap(sel.anchor.pt, sel.extent.pt, sel.mode);
         text = impl_->drag_text.copy(snapped.a, snapped.b);
     } else if (const auto& sel = impl_->view->selection()) {
-        text = sel->text_utf8;
+        text = litepdf::core::join_text(*sel);
     }
     if (text.empty()) return;
     set_clipboard_text(hwnd_, text);
@@ -874,17 +874,18 @@ void PdfCanvas::refresh_live_selection() {
     if (!impl_->live_selection || !impl_->drag_text.valid()) return;
     auto& sel = *impl_->live_selection;
     // snap() returns COPIES; sel.anchor and sel.extent stay raw (spec §2).
-    const auto snapped = impl_->drag_text.snap(sel.anchor, sel.extent, sel.mode);
-    sel.quads = impl_->drag_text.highlight(snapped.a, snapped.b);
+    const auto snapped = impl_->drag_text.snap(sel.anchor.pt, sel.extent.pt, sel.mode);
+    sel.spans[sel.anchor.page].quads = impl_->drag_text.highlight(snapped.a, snapped.b);
 }
 
 void PdfCanvas::commit_live_selection() {
     if (!impl_->view || !impl_->live_selection || !impl_->drag_text.valid()) return;
     litepdf::core::TextSelection sel = *impl_->live_selection;
-    const auto snapped = impl_->drag_text.snap(sel.anchor, sel.extent, sel.mode);
-    sel.quads     = impl_->drag_text.highlight(snapped.a, snapped.b);
-    sel.text_utf8 = impl_->drag_text.copy(snapped.a, snapped.b);
-    if (sel.text_utf8.empty()) {
+    const auto snapped = impl_->drag_text.snap(sel.anchor.pt, sel.extent.pt, sel.mode);
+    auto& span     = sel.spans[sel.anchor.page];
+    span.quads     = impl_->drag_text.highlight(snapped.a, snapped.b);
+    span.text_utf8 = impl_->drag_text.copy(snapped.a, snapped.b);
+    if (litepdf::core::join_text(sel).empty()) {
         // Nothing under the gesture. Keeping an empty selection would enable
         // Copy for nothing.
         impl_->view->clear_selection();
@@ -972,9 +973,8 @@ void PdfCanvas::begin_selection(int page, const Placement& pl,
     impl_->drag_text = std::move(text);
 
     litepdf::core::TextSelection live;
-    live.page   = page;
-    live.anchor = pt;
-    live.extent = pt;
+    live.anchor = {page, pt};
+    live.extent = {page, pt};
     live.mode   = mode;
     impl_->live_selection = std::move(live);
     SetCapture(hwnd_);
@@ -1021,12 +1021,12 @@ void PdfCanvas::on_mouse_move(int x_px, int y_px) {
         // whatever page is under the pointer.
         if (!strip_active()) return;
         // (#53) Through that page's drawn rect, as the press was.
-        pl = strip_drawn_rect(impl_->live_selection->page);
+        pl = strip_drawn_rect(impl_->live_selection->anchor.page);
     } else if (!own_bitmap() || !single_page_placement(pl)) {
         return;
     }
     // RAW: the pointer position, never a snapped one (spec §2).
-    impl_->live_selection->extent = page_point_at(x_px, y_px, pl);
+    impl_->live_selection->extent.pt = page_point_at(x_px, y_px, pl);
     refresh_live_selection();
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -2522,7 +2522,9 @@ void PdfCanvas::on_paint() {
             // Painted only on its own page and only in single-page mode (this
             // branch is unreachable in spread mode -- spec §1).
             const litepdf::core::TextSelection* sel = painted_selection();
-            if (sel && sel->page == pg) paint_selection_quads(*sel, 0.0f, 0.0f, pct);
+            if (const litepdf::core::PageSpan* s = sel ? sel->span(pg) : nullptr) {
+                paint_selection_quads(*s, 0.0f, 0.0f, pct);
+            }
         }
         impl_->rt->SetTransform(D2D1::Matrix3x2F::Identity());
     }

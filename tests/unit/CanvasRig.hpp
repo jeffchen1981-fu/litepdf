@@ -137,11 +137,21 @@ struct PdfCanvasTestAccess {
     // The live selection's two raw points. REQUIREs a live selection.
     static litepdf::core::SelPoint live_anchor(const PdfCanvas& c) {
         REQUIRE(c.impl_->live_selection.has_value());
-        return c.impl_->live_selection->anchor;
+        return c.impl_->live_selection->anchor.pt;
     }
     static litepdf::core::SelPoint live_extent(const PdfCanvas& c) {
         REQUIRE(c.impl_->live_selection.has_value());
-        return c.impl_->live_selection->extent;
+        return c.impl_->live_selection->extent.pt;
+    }
+    // The pages the live selection's two ends are on (#168). REQUIRE a live
+    // selection.
+    static int live_anchor_page(const PdfCanvas& c) {
+        REQUIRE(c.impl_->live_selection.has_value());
+        return c.impl_->live_selection->anchor.page;
+    }
+    static int live_extent_page(const PdfCanvas& c) {
+        REQUIRE(c.impl_->live_selection.has_value());
+        return c.impl_->live_selection->extent.page;
     }
 
     // The tallest bitmap this canvas's target takes. A GPU's limit is 16384; the

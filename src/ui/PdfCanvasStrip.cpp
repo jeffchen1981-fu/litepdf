@@ -1016,7 +1016,9 @@ void PdfCanvas::strip_paint() {
             for (const auto& hit : impl_->painted_hits) {
                 if (static_cast<int>(hit.page) == page) paint_hit(hit, 0.0f, 0.0f, pct);
             }
-            if (sel && sel->page == page) paint_selection_quads(*sel, 0.0f, 0.0f, pct);
+            if (const litepdf::core::PageSpan* s = sel ? sel->span(page) : nullptr) {
+                paint_selection_quads(*s, 0.0f, 0.0f, pct);
+            }
 
             impl_->rt->SetTransform(D2D1::Matrix3x2F::Identity());
         }

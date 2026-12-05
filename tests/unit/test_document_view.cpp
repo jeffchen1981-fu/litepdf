@@ -415,17 +415,16 @@ TEST_CASE("DocumentView selection persists across a page change until cleared",
     REQUIRE_FALSE(view.selection().has_value());
 
     litepdf::core::TextSelection sel;
-    sel.page      = 0;
-    sel.anchor    = { 10.0f, 20.0f };
-    sel.extent    = { 200.0f, 40.0f };
-    sel.text_utf8 = "Lorem";
+    sel.anchor = { 0, { 10.0f, 20.0f } };
+    sel.extent = { 0, { 200.0f, 40.0f } };
+    sel.spans[0].text_utf8 = "Lorem";
     view.set_selection(sel);
 
     // Spec §2, model 1b: a page change does not clear it.
     REQUIRE(view.set_current_page(3));
     REQUIRE(view.selection().has_value());
-    REQUIRE(view.selection()->page == 0);
-    REQUIRE(view.selection()->text_utf8 == "Lorem");
+    REQUIRE(view.selection()->anchor.page == 0);
+    REQUIRE(join_text(*view.selection()) == "Lorem");
 
     view.clear_selection();
     REQUIRE_FALSE(view.selection().has_value());
@@ -437,16 +436,16 @@ TEST_CASE("DocumentView set_selection replaces the previous selection",
     DocumentView view(open_simple(), disp);
 
     litepdf::core::TextSelection first;
-    first.page      = 0;
-    first.text_utf8 = "first";
+    first.anchor.page = first.extent.page = 0;
+    first.spans[0].text_utf8 = "first";
     view.set_selection(first);
 
     litepdf::core::TextSelection second;
-    second.page      = 0;
-    second.text_utf8 = "second";
+    second.anchor.page = second.extent.page = 0;
+    second.spans[0].text_utf8 = "second";
     view.set_selection(second);
 
-    REQUIRE(view.selection()->text_utf8 == "second");
+    REQUIRE(join_text(*view.selection()) == "second");
 }
 
 // #74: DocumentView clones ui_ctx and cache_ctx before it builds PageCache,

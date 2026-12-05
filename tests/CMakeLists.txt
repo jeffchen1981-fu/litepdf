@@ -97,6 +97,7 @@ target_sources(litepdf_unit_tests PRIVATE
     unit/test_theme_colors.cpp         # #83 / #86 High Contrast palettes
     unit/test_escrow_context.cpp       # #61 escrow lock table + root context
     unit/test_document_selection.cpp   # #52 Task 6
+    unit/test_selection_range.cpp      # #168
     unit/test_selection_drag.cpp       # #52 Task 8
     unit/test_hit_overlay.cpp          # #135 skip repaints that redraw the same hits
     unit/test_post_coalescer.cpp       # #135 at most one queued search update

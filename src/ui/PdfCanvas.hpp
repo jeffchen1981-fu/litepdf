@@ -564,11 +564,12 @@ private:
     // The selection on_paint draws, or null.
     const litepdf::core::TextSelection* painted_selection() const noexcept;
 
-    // Fills `sel`'s quads with the selection brush. (ox, oy) is the page's
-    // top-left in the target's current frame in DIPs -- (0, 0) under a page's
-    // turn (#53) -- and `pct` the DIPs per PDF point; draws nothing
-    // without the brush. Paged on_paint and the strip (#55) both call it.
-    void paint_selection_quads(const litepdf::core::TextSelection& sel,
+    // Fills one page's span of the selection (#168) with the selection brush.
+    // (ox, oy) is the page's top-left in the target's current frame in DIPs --
+    // (0, 0) under a page's turn (#53) -- and `pct` the DIPs per PDF point;
+    // draws nothing without the brush. Paged on_paint and the strip (#55) both
+    // call it, each with the span of the page it paints.
+    void paint_selection_quads(const litepdf::core::PageSpan& span,
                                float ox, float oy, float pct);
 
     // Starts a selection gesture on `page`, drawn at `pl`: clears the committed
