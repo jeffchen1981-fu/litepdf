@@ -387,6 +387,11 @@ public:
 private:
     friend struct PdfCanvasTestAccess;   // tests/unit/CanvasRig.hpp
 
+    // The text Edit > Copy puts on the clipboard (#168, spec §3.4): a live
+    // drag's, else the active view's committed selection, else "". Apart from
+    // the clipboard, so tests can assert it without touching the user's.
+    std::string selection_copy_text() const;
+
     static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
     static void register_class_once(HINSTANCE hInstance);
     LRESULT handle_message(HWND, UINT, WPARAM, LPARAM);

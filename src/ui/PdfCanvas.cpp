@@ -4,6 +4,7 @@
 #include "MainMenu.rc.h"
 #include "core/DocumentView.hpp"
 #include "core/EscrowContext.hpp"
+#include "core/SelectionRange.hpp"
 #include "ui/ColdStartTimer.hpp"
 #include "ui/Clipboard.hpp"
 #include "ui/PdfCanvasImpl.hpp"
@@ -42,6 +43,17 @@ using Microsoft::WRL::ComPtr;
 namespace {
 constexpr wchar_t kCanvasClassName[] = L"LitePDFPdfCanvas";
 std::once_flag g_class_registered;
+
+// #168: the anchor page's part of `sel`, from that page's handle, through the
+// range builder (span_ends, then materialize_span); an empty span when the page
+// has no part (D3). Every PR 1 selection is on one page, the anchor's.
+litepdf::core::PageSpan anchor_page_span(const litepdf::core::TextSelection& sel,
+                                         const litepdf::core::Document::TextPage& text,
+                                         bool with_text) {
+    litepdf::core::SpanEnds ends;
+    if (!litepdf::core::span_ends(sel, sel.anchor.page, text, ends)) return {};
+    return litepdf::core::materialize_span(text, ends, sel.mode, with_text);
+}
 
 // PR-A1 placement/pan math. These are the ONLY places the canvas converts
 // between bitmap pixels, canvas DIPs and PDF points -- see ViewportMath.hpp
@@ -793,33 +805,39 @@ void PdfCanvas::select_all() {
     litepdf::core::SelPoint first, last;
     if (!text.full_range(first, last)) return;
 
+    // #168, D13: the current page, built like any other selection -- both ends
+    // on that page, one span from the range builder.
     litepdf::core::TextSelection sel;
     sel.anchor = {page, first};
     sel.extent = {page, last};
     sel.mode   = litepdf::core::SelectMode::Chars;
-    auto& span     = sel.spans[page];
-    span.quads     = text.highlight(first, last);
-    span.text_utf8 = text.copy(first, last);
+    sel.spans[page] = anchor_page_span(sel, text, true);
     impl_->view->set_selection(std::move(sel));
     if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
-void PdfCanvas::copy_selection_to_clipboard() const {
-    if (!impl_ || !impl_->view || !hwnd_) return;
+std::string PdfCanvas::selection_copy_text() const {
+    if (!impl_ || !impl_->view) return {};
     // Copy what is painted (#69). While a gesture is live, its extent exists
     // only in the live selection: a double- or triple-click drag committed its
     // press-time word or line, and has outgrown it since. Ctrl+C reaches here
     // with a live selection only for a STALE gesture -- while this window holds
     // the capture, TranslateAcceleratorW sends no WM_COMMAND even for an enabled
     // item (live-probed 2026-09-23).
-    std::string text;
     if (has_live_selection()) {
-        const auto& sel = *impl_->live_selection;
-        const auto snapped = impl_->drag_text.snap(sel.anchor.pt, sel.extent.pt, sel.mode);
-        text = impl_->drag_text.copy(snapped.a, snapped.b);
-    } else if (const auto& sel = impl_->view->selection()) {
-        text = litepdf::core::join_text(*sel);
+        // The live drag holds quads only (spec §3.4): materialise its page with
+        // text into a copy.
+        litepdf::core::TextSelection sel = *impl_->live_selection;
+        sel.spans[sel.anchor.page] = anchor_page_span(sel, impl_->drag_text, true);
+        return litepdf::core::join_text(sel);
     }
+    if (const auto& sel = impl_->view->selection()) return litepdf::core::join_text(*sel);
+    return {};
+}
+
+void PdfCanvas::copy_selection_to_clipboard() const {
+    if (!impl_ || !impl_->view || !hwnd_) return;
+    const std::string text = selection_copy_text();
     if (text.empty()) return;
     set_clipboard_text(hwnd_, text);
 }
@@ -873,18 +891,14 @@ bool PdfCanvas::cancel_stale_gesture() {
 void PdfCanvas::refresh_live_selection() {
     if (!impl_->live_selection || !impl_->drag_text.valid()) return;
     auto& sel = *impl_->live_selection;
-    // snap() returns COPIES; sel.anchor and sel.extent stay raw (spec §2).
-    const auto snapped = impl_->drag_text.snap(sel.anchor.pt, sel.extent.pt, sel.mode);
-    sel.spans[sel.anchor.page].quads = impl_->drag_text.highlight(snapped.a, snapped.b);
+    // Quads only: a move needs nothing more (spec §3.4).
+    sel.spans[sel.anchor.page] = anchor_page_span(sel, impl_->drag_text, false);
 }
 
 void PdfCanvas::commit_live_selection() {
     if (!impl_->view || !impl_->live_selection || !impl_->drag_text.valid()) return;
     litepdf::core::TextSelection sel = *impl_->live_selection;
-    const auto snapped = impl_->drag_text.snap(sel.anchor.pt, sel.extent.pt, sel.mode);
-    auto& span     = sel.spans[sel.anchor.page];
-    span.quads     = impl_->drag_text.highlight(snapped.a, snapped.b);
-    span.text_utf8 = impl_->drag_text.copy(snapped.a, snapped.b);
+    sel.spans[sel.anchor.page] = anchor_page_span(sel, impl_->drag_text, true);
     if (litepdf::core::join_text(sel).empty()) {
         // Nothing under the gesture. Keeping an empty selection would enable
         // Copy for nothing.

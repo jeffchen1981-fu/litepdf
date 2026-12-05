@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -97,6 +98,10 @@ struct PdfCanvasTestAccess {
     }
     static void mouse_move(PdfCanvas& c, int x, int y) { c.on_mouse_move(x, y); }
     static void left_up(PdfCanvas& c, int x, int y) { c.on_left_button_up(x, y); }
+    // A press whose message is WM_LBUTTONDBLCLK (#168).
+    static void left_double(PdfCanvas& c, int x, int y) { c.on_left_button_down(true, x, y); }
+    // The text Edit > Copy would put on the clipboard, without touching it (#168).
+    static std::string selection_copy_text(const PdfCanvas& c) { return c.selection_copy_text(); }
 
     // The painted extent and its origin, in canvas DIPs. REQUIREs there is one.
     static PdfCanvas::ContentBox content_extent(const PdfCanvas& c) {
