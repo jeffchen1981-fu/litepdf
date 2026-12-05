@@ -9,6 +9,10 @@ release has a matching `vX.Y.Z` git tag. Releases before 1.0.0 were tagged
 
 ## [Unreleased]
 
+### Added
+
+- View > Full Screen (F11) gives the whole monitor to the document; F11 or Esc returns to the window you had (#54).
+
 ### Fixed
 
 - OpenXPS files, which Microsoft XPS Document Writer saves by default as
