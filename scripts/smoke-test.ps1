@@ -2263,6 +2263,66 @@ try {
     $null = Wait-FullScreenLeft -Window $fsBase.window -What "row 30: exit"
     Write-Host "[OK] full screen row 30: the full-screen save holds B.normal (x $($fsSw.x), y $($fsSw.y), $($fsSw.w) x $($fsSw.h), show 1); exit restores window $(Format-FsRect $fsBase.window), status bar and tab strip"
 
+    # Row 31: ESC closes the find bar first, then leaves full screen (D8: the full-screen
+    # branch is last in the IDM_FIND_CLOSE arm). Each ESC is real input (ESC reaches only
+    # that arm through the accelerator); send-chord exit 2 prints [SKIP] and the row posts
+    # IDM_FIND_CLOSE (40047) instead, so the state after the row is the same either way.
+    $fsEscReal = $true
+    function Send-FsEscape {
+        param([string]$Step)
+        $global:LASTEXITCODE = 0
+        $out = & $uxProbe send-chord 0x1B 2>&1 | Out-String   # VK_ESCAPE
+        $code = $global:LASTEXITCODE
+        if ($code -eq 2) {
+            Write-Host "[SKIP] full screen row 31: litepdf is not the foreground window; ESC not tested at $Step, sending IDM_FIND_CLOSE"
+            $script:fsEscReal = $false
+            & $uxProbe send-cmd 40047 | Out-Null   # IDM_FIND_CLOSE
+        } elseif ($code -ne 0) {
+            throw "row 31: send-chord ESC failed at $Step (exit $code): $out"
+        }
+    }
+    & $uxProbe send-cmd 40069 | Out-Null
+    $null = Wait-FullScreenEntered -What "row 31: enter"
+    & $uxProbe find-open | Out-Null
+    $fsFb = $null
+    $fsFbRaw = Wait-UxProbeState -Probe find-bar-state -Until { param($s) $s.present -and $s.visible }
+    try { $fsFb = $fsFbRaw | ConvertFrom-Json -ErrorAction Stop } catch { }
+    $fsWin = (Wait-WindowState -What "row 31: window-state with the find bar open" -Until { param($s) $s.present }).window
+    if ($null -eq $fsFb -or -not $fsFb.present -or -not $fsFb.visible) {
+        throw "row 31: the find bar is not visible after find-open in full screen: $fsFbRaw"
+    }
+    if ($fsFb.rect.left -lt $fsWin.l -or $fsFb.rect.top -lt $fsWin.t -or
+        $fsFb.rect.right -gt $fsWin.r -or $fsFb.rect.bottom -gt $fsWin.b) {
+        throw "row 31: the find bar rect $($fsFb.rect | ConvertTo-Json -Compress) is not inside the window $(Format-FsRect $fsWin) in full screen"
+    }
+    Send-FsEscape -Step "the first ESC"
+    $fsFbRaw = Wait-UxProbeState -Probe find-bar-state -Until { param($s) -not $s.visible }
+    try { $fsFb = $fsFbRaw | ConvertFrom-Json -ErrorAction Stop } catch { $fsFb = $null }
+    if ($null -eq $fsFb -or $fsFb.visible) { throw "row 31: the first ESC did not close the find bar: $fsFbRaw" }
+    $null = Wait-FullScreenEntered -What "row 31: after the first ESC, still full screen (the find bar took it)"
+    Send-FsEscape -Step "the second ESC"
+    $null = Wait-FullScreenLeft -Window $fsBase.window -What "row 31: after the second ESC" -Also {
+        param($s)
+        Test-FsRect $s.normal $fsBase.normal
+    }
+    $fsHow31 = "real ESC"
+    if (-not $fsEscReal) { $fsHow31 = "IDM_FIND_CLOSE (ESC skipped)" }
+    Write-Host "[OK] full screen row 31: $fsHow31 closes the find bar (rect inside the full-screen window) and stays full screen; the second leaves it, restoring B (window $(Format-FsRect $fsBase.window), normal $(Format-FsRect $fsBase.normal), status bar, tab strip)"
+
+    # Row 35: Ctrl+G in full screen leaves full screen first (D6, H4), so the page box
+    # is focused in a windowed window with the status bar shown. IDM_VIEW_GOTO_PAGE = 40065.
+    & $uxProbe send-cmd 40069 | Out-Null
+    $null = Wait-FullScreenEntered -What "row 35: enter"
+    & $uxProbe send-cmd 40065 | Out-Null
+    $null = Wait-FullScreenLeft -Window $fsBase.window -What "row 35: after Ctrl+G's command"
+    $fsPbRaw = Wait-UxProbeState -Probe page-box -Until { param($s) $s.present -and $s.focused }
+    $fsPb = $null
+    try { $fsPb = $fsPbRaw | ConvertFrom-Json -ErrorAction Stop } catch { }
+    if ($null -eq $fsPb -or -not $fsPb.present -or -not $fsPb.focused) {
+        throw "row 35: the page box is not focused after Ctrl+G's command in full screen: $fsPbRaw"
+    }
+    Write-Host "[OK] full screen row 35: Ctrl+G's command in full screen exits to windowed B (caption, menu, status bar shown) and focuses the page box"
+
     # Row 32: a maximized window is un-maximized on entry (D2) and maximized again on
     # exit. Control: the maximized window stops at the work area, so it differs from the
     # monitor; where the work area is the whole monitor the row cannot tell them apart.

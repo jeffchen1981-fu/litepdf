@@ -799,6 +799,11 @@ void MainWindow::on_goto_page() {
     // check and the click. Keep it the same expression as the View arm's
     // EnableMenuItem for IDM_VIEW_GOTO_PAGE.
     if (!status_bar_ || !status_bar_->page_box_enabled()) return;
+    // #54 D6 (H4): leave full screen first. The box lives in the status bar, which
+    // full screen hides; showing the bar inside full screen would break D5's
+    // save/restore, and focusing an invisible box would let page_box_has_focus()
+    // claim the next ESC. After the guard, so a refused Ctrl+G stays full screen.
+    if (full_screen_) exit_full_screen();
     // The box lives in the status bar, so a hidden bar is shown first and
     // stays shown: there is no reliable hook to hide it again afterwards (the
     // box's WM_KILLFOCUS reverts text and tells no one), and the bar's
@@ -2216,6 +2221,14 @@ LRESULT MainWindow::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                     // accelerator, so no child window has ever received it.
                     if (find_bar_ && find_bar_->visible()) {
                         on_find_close();
+                        return 0;
+                    }
+                    // #54 D8: full screen is the LAST claim on ESC, on purpose.
+                    // The page box, the results panel and the find bar each own
+                    // ESC while they are the active UI, so ESC closes them first,
+                    // as it always has; only a bare ESC leaves full screen.
+                    if (full_screen_) {
+                        exit_full_screen();
                         return 0;
                     }
                     return 0;
