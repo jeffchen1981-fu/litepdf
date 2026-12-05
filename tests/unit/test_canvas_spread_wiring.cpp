@@ -1384,13 +1384,14 @@ TEST_CASE("PdfCanvas single page: the selection sits on the bitmap's own zoom un
     rig.kick(1);
     rig.land_left();
     litepdf::core::TextSelection sel;
-    sel.page  = 1;
+    sel.anchor.page = 1;
+    sel.extent.page = 1;
     litepdf::core::Quad q;   // hit_at(1, 100)'s quad
     q.ul_x = q.ll_x = 100.0f;
     q.ur_x = q.lr_x = 200.0f;
     q.ul_y = q.ur_y = 100.0f;
     q.ll_y = q.lr_y = 118.0f;
-    sel.quads = {q};
+    sel.spans[1].quads = {q};
     auto& view = rig.view();
     const auto shown = [&view, &sel](bool on) {
         if (on) {

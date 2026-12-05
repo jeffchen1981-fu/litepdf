@@ -68,6 +68,7 @@ add_library(litepdf_core STATIC
     src/core/MuPDFRoot.cpp         # #61
     src/core/MuPdfPatchNotice.cpp  # #229
     src/core/DocumentView.cpp
+    src/core/SelectionRange.cpp    # #168
     src/core/MruList.cpp
     src/core/ViewPrefs.cpp
     src/core/PageCache.cpp

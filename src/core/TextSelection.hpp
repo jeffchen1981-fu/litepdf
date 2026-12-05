@@ -3,6 +3,7 @@
 // core::TextSelection -- one tab's text selection (#52). Pure data: no MuPDF, no
 // Win32, so it is headless-testable and cheap to read on the paint path.
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -29,21 +30,48 @@ struct Quad {
     float lr_x = 0.0f, lr_y = 0.0f;
 };
 
-struct TextSelection {
-    int page = -1;
+// One end of a selection: a page and a point on it (#168, D1).
+struct SelEnd {
+    int      page = -1;
+    SelPoint pt{};
+};
 
+// One page's part of a selection (#168, D2).
+struct PageSpan {
+    std::vector<Quad> quads;
+    std::string       text_utf8;   // CRLF line endings; never ends in a line break (D6)
+};
+
+struct TextSelection {
     // RAW, UN-SNAPPED pointer positions. fz_snap_selection reorders the points
     // it is given, so writing a snapped result back here would move the anchor
     // on every backward drag and walk the selection across the page (spec §2).
     // Select All is an ordinary selection whose points bracket the page's text.
-    SelPoint   anchor{};
-    SelPoint   extent{};
+    // The anchor is where the press landed; the extent is where the pointer is
+    // now. Either may be on the lower page (#168, D1).
+    SelEnd     anchor{};
+    SelEnd     extent{};
     SelectMode mode = SelectMode::Chars;
 
-    // Materialised when the gesture ends. Afterwards painting, Ctrl+C and a tab
-    // switch are pure data -- no MuPDF, no lock.
-    std::vector<Quad> quads;
-    std::string       text_utf8;   // CRLF line endings
+    // An entry per materialised page in [lo_page(), hi_page()] (#168, D2/D3).
+    // A page in range with no text has an entry with empty quads and text; a
+    // page with no entry has not been materialised. Afterwards painting, Ctrl+C
+    // and a tab switch are pure data -- no MuPDF, no lock.
+    std::map<int, PageSpan> spans;
+
+    int lo_page() const noexcept { return anchor.page < extent.page ? anchor.page : extent.page; }
+    int hi_page() const noexcept { return anchor.page < extent.page ? extent.page : anchor.page; }
+
+    // The span stored for `page`, or nullptr when it has no entry.
+    const PageSpan* span(int page) const noexcept {
+        const auto it = spans.find(page);
+        return it == spans.end() ? nullptr : &it->second;
+    }
 };
+
+// The copy text (#168, D6): the spans' text in ascending page order, one CRLF
+// between consecutive non-empty texts, nothing added at either end. Empty when
+// every span's text is empty. Defined in SelectionRange.cpp.
+std::string join_text(const TextSelection& sel);
 
 }  // namespace litepdf::core

@@ -97,6 +97,7 @@ target_sources(litepdf_unit_tests PRIVATE
     unit/test_theme_colors.cpp         # #83 / #86 High Contrast palettes
     unit/test_escrow_context.cpp       # #61 escrow lock table + root context
     unit/test_document_selection.cpp   # #52 Task 6
+    unit/test_selection_range.cpp      # #168
     unit/test_selection_drag.cpp       # #52 Task 8
     unit/test_hit_overlay.cpp          # #135 skip repaints that redraw the same hits
     unit/test_post_coalescer.cpp       # #135 at most one queued search update
@@ -131,6 +132,7 @@ target_sources(litepdf_unit_tests PRIVATE
     unit/test_open_error_message.cpp   # #184
     unit/test_canvas_spread_wiring.cpp # #196
     unit/test_canvas_rotation.cpp      # #53
+    unit/test_canvas_cross_page_selection.cpp   # #168
     unit/test_view_rotation.cpp        # #53 Task 2
     unit/test_priority_gate.cpp        # #229 priority gate
     unit/test_document_gate.cpp        # #229 Document gate
