@@ -76,6 +76,7 @@ IDM_MAIN_MENU MENU
         MENUITEM "Rotate C&lockwise\tCtrl+Shift+=", IDM_VIEW_ROTATE_CW
         MENUITEM "Rotate Counterclock&wise\tCtrl+Shift+-", IDM_VIEW_ROTATE_CCW
         MENUITEM "Status &Bar", IDM_VIEW_STATUS_BAR
+        MENUITEM "&Full Screen\tF11", IDM_VIEW_FULL_SCREEN
         MENUITEM SEPARATOR
         MENUITEM "Zoom &In\tCtrl+=",  IDM_ZOOM_IN
         MENUITEM "Zoom &Out\tCtrl+-", IDM_ZOOM_OUT

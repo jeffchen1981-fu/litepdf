@@ -98,6 +98,20 @@ private:
     void on_goto_page();                 // IDM_VIEW_GOTO_PAGE (#48)
     void on_outline_navigate(int page);  // callback from OutlinePane
 
+    // #54: full screen (spec 3.3). Enter saves the placement, un-maximizes,
+    // hides the status bar, detaches the menu, drops the frame and covers the
+    // monitor; exit reverses it. Window-level, not per tab (D1).
+    void enter_full_screen();
+    void exit_full_screen();
+    void toggle_full_screen();           // IDM_VIEW_FULL_SCREEN (F11)
+    // D10: the geometry guard. Runs from the posted WM_USER_FULL_SCREEN_REFIT; re-reads
+    // the live state, so a message left in the queue across an exit is a no-op.
+    void refit_full_screen();
+    // The tab strip's height in the layout: 0 in full screen or with no tab.
+    // on_layout and clamp_results_panel_height both read it, so the two never
+    // disagree about the strip (D4).
+    int tab_strip_height(UINT dpi) const;
+
     // Phase 7 Task 8: which left-dock pane (if any) is currently
     // visible. Returns the pane's HWND for layout, or nullptr if both
     // outline + thumb pane are hidden. F4/F5 enforce mutual exclusion
@@ -178,6 +192,17 @@ private:
 
     HWND    hwnd_   = nullptr;
     HACCEL  haccel_ = nullptr;
+    // #54: the main menu. Owned by the window while attached; detached in full
+    // screen, when WM_DESTROY frees it (D12).
+    HMENU   menu_   = nullptr;
+    bool    full_screen_ = false;
+    // The placement saved on entry; valid only while full_screen_. The session
+    // saves it instead of the live, monitor-sized one (D3).
+    WINDOWPLACEMENT pre_full_screen_{};
+    bool    status_bar_before_full_screen_ = false;
+    // D10a: set only around exit's SetWindowPlacement, so a WM_DPICHANGED it causes
+    // does not apply its DPI-scaled suggested rect to the restored placement.
+    bool    placing_ = false;
     // Phase 6: single process-wide dispatcher shared by every tab's
     // SearchSession. Declared BEFORE tabs_/canvas_ so that on
     // MainWindow destruction it is destroyed AFTER them — each tab's
