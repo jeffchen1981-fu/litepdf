@@ -84,7 +84,7 @@
 
 // Next free ID: 40070. Reserve 40070 for future Phase 8.x cleanups.
 
-// #52: text selection. A fresh block, outside the Phase 8.x reservation (now 40069-40070).
+// #52: text selection. A fresh block, outside the Phase 8.x reservation (now 40070).
 #define IDM_EDIT_COPY        40071   // Ctrl+C
 #define IDM_EDIT_SELECT_ALL  40072   // Ctrl+A
 

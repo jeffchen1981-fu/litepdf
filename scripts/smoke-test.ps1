@@ -2220,12 +2220,16 @@ try {
         $s.present -and $s.has_caption -and $s.has_menu -and $s.show -eq 1 -and
             $s.status_bar_visible -and $s.tab_strip_visible
     }
-    & $uxProbe resize 40 30 | Out-Null   # positive deltas only (memory rule 19)
-    $fsBase = Wait-WindowState -What "row 29: resize 40 30 (the baseline B)" -Until {
+    # Shrink, never grow: CI starts the window at 1024x768 on a screen about that size,
+    # and SetWindowPos caps a framed window at the max track size (screen + frame), so
+    # a +40/+30 grow lands short there. An in-process & call binds a negative first
+    # argument as a number (row 12's resize -100 0); only powershell -File misreads it.
+    & $uxProbe resize -40 -30 | Out-Null
+    $fsBase = Wait-WindowState -What "row 29: resize -40 -30 (the baseline B)" -Until {
         param($s)
         $s.present -and $s.has_caption -and $s.show -eq 1 -and
-            ($s.window.r - $s.window.l) -eq ($fsPre.window.r - $fsPre.window.l + 40) -and
-            ($s.window.b - $s.window.t) -eq ($fsPre.window.b - $fsPre.window.t + 30)
+            ($s.window.r - $s.window.l) -eq ($fsPre.window.r - $fsPre.window.l - 40) -and
+            ($s.window.b - $s.window.t) -eq ($fsPre.window.b - $fsPre.window.t - 30)
     }
     # Let the resize's debounced session save (1.5 s) land, so the next save row 30 sees
     # is one made in full screen.
