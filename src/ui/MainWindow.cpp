@@ -79,6 +79,11 @@ constexpr UINT WM_USER_SEARCH_UPDATE = WM_USER + 10;
 // PostMessage-marshals to this message on the UI thread so the docked
 // ResultsPanel can ListView_SetItemCountEx without cross-thread UI calls.
 constexpr UINT WM_USER_CROSS_TAB_UPDATE = WM_USER + 11;
+// #54 D10: the full-screen geometry guard. Posted (never sent, so WM_SIZE is not
+// re-entered) on every WM_SIZE (not minimized), WM_MOVE, WM_DPICHANGED and
+// WM_DISPLAYCHANGE while in full screen; no coalescing, every one runs the same
+// idempotent refit_full_screen(). + 17 and + 18 are ThumbnailPane's.
+constexpr UINT WM_USER_FULL_SCREEN_REFIT = WM_USER + 19;
 
 // Phase 8 Task 1: bundle handed across the worker→UI thread boundary
 // when Document::open returns NeedsPassword. The worker posts a heap
@@ -780,8 +785,12 @@ void MainWindow::exit_full_screen() {
     SetMenu(hwnd_, menu_);
     // Restores the normal rect and the maximized state together. A rect that
     // would be completely off-screen is moved by the call itself; that is
-    // accepted as is.
+    // accepted as is. D10a: landing on a monitor at another scale sends
+    // WM_DPICHANGED from inside this call; placing_ makes it keep the restored
+    // rect instead of applying its DPI-scaled suggestion.
+    placing_ = true;
     SetWindowPlacement(hwnd_, &pre_full_screen_);
+    placing_ = false;
     SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
                  SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE |
                  SWP_NOZORDER | SWP_NOOWNERZORDER);
@@ -789,6 +798,23 @@ void MainWindow::exit_full_screen() {
     on_layout();
     if (auto* view = active_view()) kick_render(view->current_page(), litepdf::ui::KickReason::Layout);
     schedule_session_save();
+}
+
+void MainWindow::refit_full_screen() {
+    // #54 D10: the idempotent check every posted WM_USER_FULL_SCREEN_REFIT runs.
+    // It reads the state at the time it runs, so one left in the queue across an
+    // exit or a re-entry does nothing wrong. Iconic is skipped: a minimized
+    // window's parked rect (-32000, ...) never matches a monitor.
+    if (!full_screen_ || !hwnd_ || IsIconic(hwnd_)) return;
+    RECT wr{};
+    if (!GetWindowRect(hwnd_, &wr)) return;
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &mi)) return;
+    const RECT& m = mi.rcMonitor;
+    if (!detail::full_screen_needs_refit(wr, m, false)) return;
+    SetWindowPos(hwnd_, nullptr, m.left, m.top, m.right - m.left, m.bottom - m.top,
+                 SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
 }
 
 void MainWindow::on_goto_page() {
@@ -1633,8 +1659,28 @@ LRESULT MainWindow::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             // schedule_session_save() restoring_ guard + the WM_TIMER re-check
             // suppress the SetWindowPlacement-induced WM_SIZE during restore.
             if (w == SIZE_MAXIMIZED || w == SIZE_RESTORED) schedule_session_save();
+            // #54 D10: a size change in full screen re-fits to the monitor.
+            // Posted, not called, so this WM_SIZE is not re-entered. Not on
+            // SIZE_MINIMIZED: the parked rect never matches a monitor.
+            if (full_screen_ && w != SIZE_MINIMIZED) {
+                PostMessageW(hwnd, WM_USER_FULL_SCREEN_REFIT, 0, 0);
+            }
             return 0;
         }
+        case WM_MOVE:
+            // #54 D10: a move between two monitors at the same scale sends no
+            // WM_SIZE and no WM_DPICHANGED, so the guard listens here too.
+            if (full_screen_) PostMessageW(hwnd, WM_USER_FULL_SCREEN_REFIT, 0, 0);
+            return 0;
+        case WM_DISPLAYCHANGE:
+            // #54 D10: a resolution change leaves the borderless window at the
+            // old monitor size. This also reaches a minimized window; the
+            // refit itself skips iconic.
+            if (full_screen_) PostMessageW(hwnd, WM_USER_FULL_SCREEN_REFIT, 0, 0);
+            return 0;
+        case WM_USER_FULL_SCREEN_REFIT:
+            refit_full_screen();
+            return 0;
         case WM_EXITSIZEMOVE:
             // Phase 12: a drag-move or drag-resize just settled. Persist the
             // new window placement (debounced).
@@ -1645,12 +1691,21 @@ LRESULT MainWindow::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             return 0;
         case WM_DPICHANGED: {
             // LPARAM points to a suggested RECT in physical pixels for the new DPI.
-            auto* suggested = reinterpret_cast<const RECT*>(l);
-            SetWindowPos(hwnd, nullptr,
-                         suggested->left, suggested->top,
-                         suggested->right - suggested->left,
-                         suggested->bottom - suggested->top,
-                         SWP_NOZORDER | SWP_NOACTIVATE);
+            // #54 D10 / D10a: in full screen, and during exit's
+            // SetWindowPlacement, the suggested rect is not applied. Full
+            // screen re-fits to the monitor instead (posted, D10); the exit
+            // keeps the restored placement rather than a DPI-scaled one (D10a).
+            // The rest of this arm runs unchanged.
+            if (full_screen_ || placing_) {
+                if (full_screen_) PostMessageW(hwnd, WM_USER_FULL_SCREEN_REFIT, 0, 0);
+            } else {
+                auto* suggested = reinterpret_cast<const RECT*>(l);
+                SetWindowPos(hwnd, nullptr,
+                             suggested->left, suggested->top,
+                             suggested->right - suggested->left,
+                             suggested->bottom - suggested->top,
+                             SWP_NOZORDER | SWP_NOACTIVATE);
+            }
             // The canvas (child) receives WM_DPICHANGED_BEFOREPARENT /
             // WM_DPICHANGED_AFTERPARENT; it discards its render target and
             // lets the next paint rebuild at the new DPI. Also re-seed the

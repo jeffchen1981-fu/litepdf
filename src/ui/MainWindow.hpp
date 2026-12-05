@@ -104,6 +104,9 @@ private:
     void enter_full_screen();
     void exit_full_screen();
     void toggle_full_screen();           // IDM_VIEW_FULL_SCREEN (F11)
+    // D10: the geometry guard. Runs from the posted WM_USER_FULL_SCREEN_REFIT; re-reads
+    // the live state, so a message left in the queue across an exit is a no-op.
+    void refit_full_screen();
     // The tab strip's height in the layout: 0 in full screen or with no tab.
     // on_layout and clamp_results_panel_height both read it, so the two never
     // disagree about the strip (D4).
@@ -197,6 +200,9 @@ private:
     // saves it instead of the live, monitor-sized one (D3).
     WINDOWPLACEMENT pre_full_screen_{};
     bool    status_bar_before_full_screen_ = false;
+    // D10a: set only around exit's SetWindowPlacement, so a WM_DPICHANGED it causes
+    // does not apply its DPI-scaled suggested rect to the restored placement.
+    bool    placing_ = false;
     // Phase 6: single process-wide dispatcher shared by every tab's
     // SearchSession. Declared BEFORE tabs_/canvas_ so that on
     // MainWindow destruction it is destroyed AFTER them — each tab's

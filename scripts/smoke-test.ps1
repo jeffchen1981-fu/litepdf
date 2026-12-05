@@ -2473,6 +2473,48 @@ try {
     if ($null -eq $rp -or $rp.visible) { throw "row 36: F6 did not hide the results panel after the exit: $rpRaw" }
     Write-Host "[OK] full screen row 36: the results panel dragged to the top stops at $fsWantTop (window top + 100 DIP + splitter), bottom $fsWantBottom; exit restores B"
 
+    # Row 37: a pure move in full screen is re-fitted to the monitor (D10 on WM_MOVE: a
+    # move sends no WM_SIZE and no WM_DPICHANGED). Control first, windowed: the same move
+    # shifts the window by 100, so the probe's move does take effect. The exit returns to
+    # P, the placement saved at this entry, not B.
+    & $uxProbe move 100 0 | Out-Null   # positive deltas only (memory rule 19)
+    $fsP = Wait-WindowState -What "row 37 control: move 100 0, windowed" -Until {
+        param($s)
+        $s.present -and $s.has_caption -and $s.show -eq 1 -and
+            $s.window.l -eq ($fsBase.window.l + 100) -and $s.window.t -eq $fsBase.window.t -and
+            $s.window.r -eq ($fsBase.window.r + 100) -and $s.window.b -eq $fsBase.window.b
+    }
+    & $uxProbe send-cmd 40069 | Out-Null
+    $null = Wait-FullScreenEntered -What "row 37: enter at P"
+    & $uxProbe move 100 0 | Out-Null
+    $null = Wait-FullScreenEntered -What "row 37: move 100 0 in full screen, expected re-fitted to the monitor (D10 WM_MOVE)"
+    & $uxProbe send-cmd 40069 | Out-Null
+    $null = Wait-FullScreenLeft -Window $fsP.window -What "row 37: exit to P"
+    & $uxProbe place $fsN.l $fsN.t ($fsN.r - $fsN.l) ($fsN.b - $fsN.t) | Out-Null
+    $null = Wait-WindowState -What "row 37: place B.normal" -Until {
+        param($s)
+        $s.present -and $s.has_caption -and $s.show -eq 1 -and
+            (Test-FsRect $s.normal $fsBase.normal) -and (Test-FsRect $s.window $fsBase.window)
+    }
+    Write-Host "[OK] full screen row 37: a windowed move 100 0 shifts the window to $(Format-FsRect $fsP.window); in full screen the same move is re-fitted to the monitor; exit returns to P; place restores B"
+
+    # Row 38: the full-screen command is ignored while minimized (spec 3.3 step 1). The
+    # posts run in order, so 40069 is handled while the window is still iconic and the
+    # restore comes after it. Entering there would leave a borderless window without a
+    # menu after the restore.
+    & $uxProbe sys-command F020 | Out-Null   # SC_MINIMIZE
+    $null = Wait-WindowState -What "row 38: minimized" -Until {
+        param($s)
+        $s.present -and $s.show -eq 2
+    }
+    & $uxProbe send-cmd 40069 | Out-Null
+    & $uxProbe sys-command F120 | Out-Null   # SC_RESTORE
+    $null = Wait-FullScreenLeft -Window $fsBase.window -What "row 38: restored after the full-screen command while minimized" -Also {
+        param($s)
+        $s.show -eq 1
+    }
+    Write-Host "[OK] full screen row 38: the full-screen command while minimized is ignored; the restore shows the caption and the menu at B"
+
     # Row 30b (last: it closes the app). WM_CLOSE in full screen: on_clean_exit's save
     # still sees full screen and writes the pre-full-screen placement (D3, D12).
     & $uxProbe send-cmd 40069 | Out-Null
