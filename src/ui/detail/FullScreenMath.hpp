@@ -1,10 +1,10 @@
 // LitePDF - pure full-screen geometry and session helpers (#54 Task 1).
 // Header-only so unit tests link them without a MainWindow.
 //
-// Spec D3: the full-screen refit is a no-op when the window already covers the
+// Spec D10: the full-screen refit is a no-op when the window already covers the
 // monitor exactly (no flicker, no resize loop), and is skipped while iconic
 // (a minimized window reports a parked rect; refitting it would un-minimize).
-// Spec D10: while in full screen the session saves the placement captured
+// Spec D3: while in full screen the session saves the placement captured
 // before entering, never the live borderless one.
 #pragma once
 #include <windows.h>
