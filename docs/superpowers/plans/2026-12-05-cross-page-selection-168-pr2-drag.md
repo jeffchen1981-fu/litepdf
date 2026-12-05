@@ -63,7 +63,9 @@ plan describes, the numbers are only pointers.
 - **All artifacts in English**: code, comments, commits, the CHANGELOG.
 - **Fixtures:**
   - `tests/fixtures/strip-1000.pdf`: page index i holds `Strip page <i+1> of 1000.`, Helvetica 12,
-    baseline 72 pt from the top, from x = 72 pt; Letter pages (612 x 792 pt).
+    baseline 72 pt from the top, from x = 72 pt. Letter portrait (612 x 792 pt), except every
+    index i with `i % 10 == 9`, which is landscape (792 x 612). Every row's named pages are
+    portrait (indices 0-8); only Task 5 row 8's wheel run passes index 9.
   - `tests/fixtures/rotation-marker.pdf` (`kMarker`): page 0 `Rotation marker text`; page 1 blank;
     page 2 the word `ZENITH` near the top-right corner; A4 pages.
   - `tests/fixtures/damaged-pages.pdf` (`kDamaged`): pages 2, 3, 5 and 6 cannot be looked up;
@@ -79,7 +81,8 @@ plan describes, the numbers are only pointers.
   is at page p's anchor (`top(p) - 8`), which is page p-1's bottom; a pointer above the canvas
   clamps there, and "all pages, tie to the earlier" picks p-1, which is off screen. The plan picks
   among `visible()` pages only, which keeps the second promise and bounds the search to what is
-  on screen. Pinned by Task 1's viewport row and Task 2's "above the canvas" row.
+  on screen. Spec D9 is amended to say so in the same commit as this ruling (plan gate, all three
+  Codex runs). Pinned by Task 1's viewport row and Task 2's "above the canvas" row.
 - **PR-R2, `kExtentMoveTolPt` is a Euclidean distance**: "more than 1 pt away" means
   `dx² + dy² > 1`. Exactly 1 pt is not a move.
 - **PR-R3, the paint lookup is observed through a recorded list.** No overlay-count accessor
@@ -213,7 +216,7 @@ git commit -m "feat(ui): nearest visible page, extent tolerance and mark_moved f
 - Modify: `src/ui/PdfCanvas.hpp` (private declarations beside `:585-623`)
 - Modify: `src/ui/PdfCanvas.cpp`:
   - `:46-55` (`anchor_page_span` → `page_span`, any page);
-  - `:800-817` (`select_all`: only the rename);
+  - `:800-817` (`select_all`: calls `page_span(sel, page, text, true)`);
   - `:819-847` (`selection_copy_text`, `has_live_selection`);
   - `:849-865` (`page_point_at` → a DIP overload with the layout zoom, D10);
   - `:867-876` (`cancel_gesture`), `:891-910` (refresh, commit);
@@ -250,6 +253,9 @@ git commit -m "feat(ui): nearest visible page, extent tolerance and mark_moved f
     `page_point_at(int, int, const Placement&)` converts and calls it. The zoom: in the strip with
     a layout, `strip_view.layout().zoom_pct()` (D10); otherwise `shown_page_pct(current)` as today.
     `shown_page_pct` itself does not change (its other strip callers keep the view zoom).
+  - in the anonymous namespace, replacing `anchor_page_span`:
+    `litepdf::core::PageSpan page_span(const litepdf::core::TextSelection& sel, int page, const litepdf::core::Document::TextPage& text, bool with_text);`
+    — `span_ends(sel, page, ...)`, then `materialize_span`; an empty span when `span_ends` refuses.
   - `litepdf::core::Document::TextPage acquire_text(int page);` — a share of the cached handle, or
     `view->text_for(page)`. Task 3 adds the failed set to it.
   - `const litepdf::core::Document::TextPage& drag_handle(int page) const noexcept;` — the cached
@@ -285,6 +291,13 @@ void PdfCanvas::extend_live_selection(int page, litepdf::core::SelPoint pt) {
     const int lo = sel.lo_page(), hi = sel.hi_page();
     // Pages that left [lo, hi] lose their entry.
     for (int p = old_lo; p <= old_hi; ++p) if (p < lo || p > hi) sel.spans.erase(p);
+    // Trim to anchor, extent and previous extent (D8) BEFORE acquiring, so the cache never
+    // holds a fourth handle, even for a moment.
+    d.prev_extent = old_e;
+    for (auto it = d.handles.begin(); it != d.handles.end();) {
+        const int k = it->first;
+        it = (k == a || k == page || k == old_e) ? std::next(it) : d.handles.erase(it);
+    }
     // The new extent keeps a handle: cached, or built now (a shrink rebuilds a dropped one, R8).
     if (d.handles.find(page) == d.handles.end()) {
         if (auto t = acquire_text(page); t.valid()) d.handles.emplace(page, std::move(t));
@@ -296,12 +309,6 @@ void PdfCanvas::extend_live_selection(int page, litepdf::core::SelPoint pt) {
         if (p >= old_lo && p <= old_hi) continue;      // already in range
         const auto t = acquire_text(p);
         sel.spans[p] = page_span(sel, p, t, true);
-    }
-    // Trim to anchor, extent and previous extent (D8).
-    d.prev_extent = old_e;
-    for (auto it = d.handles.begin(); it != d.handles.end();) {
-        const int k = it->first;
-        it = (k == a || k == page || k == old_e) ? std::next(it) : d.handles.erase(it);
     }
 }
 ```
@@ -394,7 +401,8 @@ anchor page "starts the gesture with an empty span"). A Chars press's span is th
     14. `"PdfCanvas a drag keeps its anchor text after the current page moves on"` (Review
         Focus 4) — zoom 0.4 on page 3; `REQUIRE(rig.view().current_page() == 3)`; press
         `line_start(3)` (its handle is the #98 slot's share); `Access::wheel(c, -120)` until
-        `current_page() > 3` (at most 10 notches; REQUIRE it got there); move to
+        `current_page() > 3` (at most 60 notches: at one line a notch is 16 DIP and a page 324.8;
+        REQUIRE it got there); move to
         `line_end(rig.view().current_page())`; release. `join_text` starts with `T(4) + "\r\n"`.
     15. `"PdfCanvas copy during a stale cross-page drag is the live range and builds nothing"` —
         press `line_start(3)`, move to `line_end(5)`, `lose_capture_silently(c)`, record the
@@ -405,7 +413,8 @@ anchor page "starts the gesture with an empty span"). A Chars press's span is th
 - [ ] **Step 2: Build and run** `"[ui][canvas][selection]"` and the `DocumentView` row. Expected:
   compile errors for `sync_text_builds`, `live_selection`, `drag_cache_size`. Add the three as
   stubs (`return 0;`, the live selection, `0`), build, run. Expected: every canvas row fails except
-  row 12 (the extent stays on the anchor page, and row 9 maps at the view zoom); row 12 passes,
+  row 12 (the extent stays on the anchor page; row 9 FAILS because today's press maps at the view
+  zoom, 0.8); row 12 passes,
   because it pins the one-page end state that the new code must return to. The `DocumentView`
   row fails. Record the result.
 
@@ -648,8 +657,9 @@ git commit -m "feat(ui): the cross-page drag follows a scroll or zoom, and ignor
 ```
 
 - [ ] **Step 6: Mutation sweep** (per `mutation-test-hygiene`; spec §5.5's PR 2 share plus this
-  plan's own). One mutant at a time; run `"[ui][canvas][selection]"` (and `"[canvas]"` where
-  noted); after each: `git diff -- <file>` shows only the mutant, restore with
+  plan's own). One mutant at a time; run `"[ui][canvas][selection]"`; for a mutant whose table
+  row names a Task 1 row, also run the whole binary (the `StripViewport` rows carry no tags, and
+  the tolerance and `mark_moved` rows sit outside the canvas tag); after each: `git diff -- <file>` shows only the mutant, restore with
   `git checkout -- <file>`, rebuild, all pass.
   | Mutant | File | Must fail |
   |---|---|---|
