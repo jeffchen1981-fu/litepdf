@@ -2414,6 +2414,30 @@ try {
         param($s)
         $s.thumbs_visible -and -not $s.outline_visible
     }
+    # Entry with the outline already showing: the entries above start on tab 2, where
+    # a hide of the shared outline at entry is undone by the next tab switch.
+    & $uxProbe send-cmd 40031 | Out-Null
+    Wait-FsTabs -Count 2 -Active 0 -What "row 34: Ctrl+Tab to tab 1, windowed"
+    $null = Wait-WindowState -What "row 34: tab 1 windowed shows its outline" -Until {
+        param($s)
+        $s.present -and $s.has_caption -and $s.outline_visible -and -not $s.thumbs_visible
+    }
+    & $uxProbe send-cmd 40069 | Out-Null
+    $null = Wait-FullScreenEntered -What "row 34: enter on tab 1 keeps its outline" -Also {
+        param($s)
+        $s.outline_visible -and -not $s.thumbs_visible
+    }
+    & $uxProbe send-cmd 40069 | Out-Null
+    $null = Wait-FullScreenLeft -Window $fsBase.window -What "row 34: exit on tab 1 keeps its outline" -Also {
+        param($s)
+        $s.outline_visible -and -not $s.thumbs_visible
+    }
+    & $uxProbe send-cmd 40031 | Out-Null
+    Wait-FsTabs -Count 2 -Active 1 -What "row 34: Ctrl+Tab back to tab 2"
+    $null = Wait-WindowState -What "row 34: tab 2 windowed shows its thumbnails" -Until {
+        param($s)
+        $s.present -and $s.has_caption -and $s.thumbs_visible -and -not $s.outline_visible
+    }
     Write-Host "[OK] full screen row 34: each tab keeps its own pane through full screen (tab 1 outline, tab 2 thumbnails), no tab strip in full screen, strip back after"
 
     # Row 34 tail (Review Focus 1-2): a file forwarded from a second instance opens as a
