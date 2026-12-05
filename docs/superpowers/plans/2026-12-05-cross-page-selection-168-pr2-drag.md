@@ -170,8 +170,8 @@ row, which asserts zero builds.
     - `"GestureState mark_moved makes a still selection press a drag"`: `begin_select(Chars, 10, 10)`,
       `mark_moved()`, `CHECK(moved())`, `CHECK(release(Left) == ReleaseAction::CommitSelection)`.
     - `"GestureState mark_moved does nothing outside a selection"`: idle `mark_moved()`, then
-      `begin_select(Chars, 10, 10)`, `release(Left) == ClearSelection`; and `begin_pan(Middle, 0, 0)`,
-      `mark_moved()`, `CHECK_FALSE(moved())`.
+      `CHECK_FALSE(moved())` at once (`begin_select` resets the flag, so a later check could not
+      fail); and `begin_pan(Middle, 0, 0)`, `mark_moved()`, `CHECK_FALSE(moved())`.
     - `"GestureState extent_moved uses a 1 pt distance"`, with `SelEnd{3, {10, 10}}` as `before`:
       another page at the same point → true; `{3, {10.9f, 10}}` → false; `{3, {11.1f, 10}}` →
       true; `{3, {10.8f, 10.8f}}` (1.13 pt) → true; `{3, {10.7f, 10.7f}}` (0.99 pt) → false;
@@ -190,8 +190,9 @@ row, which asserts zero builds.
   `mark_moved` and `extent_moved`. The `SelectionRange` row compiles and passes at once: it pins
   PR 1's builder, which already behaves so. Record that, and leave it.
 
-- [ ] **Step 3: Implement** the three pieces. `extent_page_at` walks `visible()` and uses
-  `layout_.top(p)` and `layout_.bottom(p)` in document coordinates (`scroll_y_ + clamped y`).
+- [ ] **Step 3: Implement** the three pieces.   `extent_page_at` walks `visible()` and uses
+  `layout_.top(p)` and `layout_.top(p) + layout_.height(p)` in document coordinates
+  (`scroll_y_ + clamped y`); `StripLayout::bottom` is private.
   `extent_moved` compares squared distance with `kExtentMoveTolPt * kExtentMoveTolPt`.
 
 - [ ] **Step 4: Run** the whole binary (`test_strip_viewport.cpp`'s rows carry no tags). Expected:
@@ -313,7 +314,10 @@ to `[0, viewport_h()]`; `pt = page_point_at_dip(x_dip, y_clamped, strip_drawn_re
 `on_mouse_move` (Selecting): after `gesture.move`, store `drag.last_x_px/last_y_px`; in the strip
 call `strip_extend_to(x, y)` and return; the paged branch is unchanged (it maps `extent.pt` on the
 anchor page and calls `refresh_live_selection()`). `begin_selection` stores the press position the
-same way and puts its handle in `drag.handles[page]`.
+same way, puts its handle in `drag.handles[page]`, and calls `refresh_live_selection()` for
+**every** mode, so the anchor page has its span from the press (spec §3.4 Press: a text-less
+anchor page "starts the gesture with an empty span"). A Chars press's span is the degenerate
+`(pt, pt)` range: no quads, nothing painted, as today.
 
 - [ ] **Step 1: Write the failing tests.**
   - `test_document_view.cpp`, `"DocumentView sync_text_builds counts builds, not shares"`
@@ -329,6 +333,9 @@ same way and puts its handle in `drag.handles[page]`.
     - `Px line_start(Rig&, int page)`: 4 pt left of `Strip`'s hit quad, at its mid-line.
     - `Px line_end(Rig&, int page)`: 2 DIP inside the page's right edge, at the same mid-line.
     - `std::vector<int> span_pages(const TextSelection&)`: the keys of `spans`.
+    - `void require_usual_wheel()`: reads `SPI_GETWHEELSCROLLLINES` and `SKIP`s the row unless it
+      is 1-20 or `WHEEL_PAGESCROLL`. Every row that sends `Access::wheel` calls it first: at 0 the
+      wheel does nothing, and near 21 lines a still pointer can land in a gap.
 
     Rows, tag `[ui][canvas][selection]`, all on `kStrip1000` at zoom 0.4 with `strip1000_at(rig,
     0.4f, 3)` unless stated. `T(n)` is `"Strip page n of 1000."`; page index 3 holds `T(4)`:
@@ -345,9 +352,11 @@ same way and puts its handle in `drag.handles[page]`.
     4. `"PdfCanvas a strip drag back over one page boundary builds nothing"` (D8, A → B → C → B) —
        press `line_start(3)`, move to `line_end(4)`, then `line_end(5)`, record the counter, move
        back to `line_end(4)`: the counter is unchanged and `span_pages == {3, 4}`.
-    5. `"PdfCanvas a strip drag holds at most three text handles"` — zoom 0.2 (five pages on
-       screen), `strip1000_at(rig, 0.2f, 3)`; press mid-page on 3, then move mid-page onto 4, 5,
-       6, 7 in turn. After every move `drag_cache_size <= 3`; after the last, `== 3`.
+    5. `"PdfCanvas a strip drag holds at most three text handles"` — `strip1000_at(rig, 0.25f, 3)`
+       (0.25 is `set_zoom_pct`'s floor, `ZoomMath.hpp:23`; pages 3-6 are whole on screen and page
+       7 shows its top 18 DIP); press mid-page on 3, then move mid-page onto 4, 5 and 6, then to
+       y = `kHeight - 5` (page 7). After every move `drag_cache_size <= 3`; after the last, `== 3`
+       and `live_extent_page == 7`.
     6. `"PdfCanvas a strip drag maps a gap to the nearer page"` — press `line_start(3)`. Page 3's
        bottom `b` and page 4's top `t` from `strip_page_rect`. Move to y = `floor(b) + 2`:
        `live_extent_page == 3` and `live_extent.y == Approx(792)` (clamped to the page). Move to
@@ -378,7 +387,8 @@ same way and puts its handle in `drag.handles[page]`.
         `span_pages == {3}`. Release: `join_text == T(4)`.
     13. `"PdfCanvas a drag from a text-less page selects the next page's text"` (Review Focus 3) —
         `kMarker` at zoom 0.4, `strip_navigate(1)`; press 20 DIP inside page 1's top-left corner
-        (blank page): `REQUIRE(gesture_live)`, and the live span of 1 has no quads. Move to page 2,
+        (blank page): `REQUIRE(gesture_live)`, `live_selection(c).spans.count(1) == 1`, and
+        that span has no quads (the press made it; before Task 2 the press makes no entry). Move to page 2,
         2 DIP inside its right edge, 10 pt below `ZENITH`'s quad. Release:
         `join_text == "ZENITH"`, and `spans.at(1)` is empty.
     14. `"PdfCanvas a drag keeps its anchor text after the current page moves on"` (Review
@@ -429,8 +439,9 @@ git commit -m "feat(ui): a strip selection drag crosses pages through a three-ha
   with the whole `DragText` (end of gesture).
 - Produces (generator): `build(with_text: bool) -> bytes`; `main()` writes both
   `damaged-pages.pdf` (`with_text=False`, unchanged bytes) and `damaged-pages-text.pdf`. With text,
-  each good page's content stream also draws, after its fill, one line in black Helvetica 24 at
-  x = 40, 60 pt below the top: `Damaged fixture page <index + 1>.`; its resources gain
+  each good page's content stream also draws, after its fill, one line in black Helvetica 12 at
+  x = 40, 60 pt below the top: `Damaged fixture page <index + 1>.` (about 131 pt wide, so it fits
+  page 4's 300 pt); its resources gain
   `/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>`. Update the docstring.
 - Produces (rig): `inline constexpr const char* kDamagedText = "tests/fixtures/damaged-pages-text.pdf";`
   with a one-line comment: pages 0, 1, 4, 7 readable with text; 2, 3, 5, 6 fail.
@@ -440,10 +451,11 @@ git commit -m "feat(ui): a strip selection drag crosses pages through a three-ha
   `damaged-pages.pdf` must not appear (byte-identical, PR-R5); `damaged-pages-text.pdf` is new.
 
 - [ ] **Step 2: Write the failing tests** (same tag). Helper `void damaged_strip(Rig&)`:
-  `kDamagedText`, `set_zoom_pct(0.14f)`, `enter_strip()`;
+  `kDamagedText`, `set_zoom_pct(0.25f)` (the floor), `enter_strip()`;
   `REQUIRE(rig.canvas().layout() == LayoutKind::Strip)` — if the strip refuses this document,
-  stop and report — and REQUIRE page 7's rect ends above `kHeight`, so all eight pages are on
-  screen whatever size the unreadable pages stand in at. Positions: `corner_tl(p)` = 1 DIP inside page p's top-left; `corner_br(p)` =
+  stop and report — and `REQUIRE(current_page() == 0)`. Unreadable pages stand in at page 0's
+  size (`PageSizeFill.hpp:49`), so the tops are 8, 164.75, 272.75, 429.5, 586.25 and 794.25 DIP
+  for pages 0-5: pages 0-4 are whole on screen. REQUIRE page 4's rect ends above `kHeight`. Positions: `corner_tl(p)` = 1 DIP inside page p's top-left; `corner_br(p)` =
   1 DIP inside its bottom-right. `D(n)` is `"Damaged fixture page n."`.
   1. `"PdfCanvas a strip drag onto a page that cannot be read goes on"` — press `corner_tl(1)`,
      record the counter `c0`. Move to the middle of page 2, then four more moves inside page 2:
@@ -455,13 +467,15 @@ git commit -m "feat(ui): a strip selection drag crosses pages through a three-ha
      range), then to `corner_br(4)` again (they re-enter as interior; page 4 is still cached as
      the previous extent): still `c0 + 3`. Release: `join_text == D(2) + "\r\n" + D(5)`.
   3. `"PdfCanvas a strip drag does not retry a failed page it comes back to"` — press
-     `corner_tl(1)`, move to page 2 (fails), then `corner_br(4)`, then `corner_br(7)`, record the
-     counter, move back to the middle of page 2: the counter is unchanged and `gesture_live`.
+     `corner_tl(1)`, move to page 2 (fails), then `corner_br(4)`, then `corner_tl(0)` (the range
+     flips past the anchor: pages 2-4 leave it), record the counter, move back to the middle of
+     page 2: the counter is unchanged and `gesture_live`.
   4. `"PdfCanvas a strip press on a page that cannot be read starts nothing"` (R10) — press the
      middle of page 2: `CHECK_FALSE(gesture_live)`.
   5. `"PdfCanvas a new drag tries a page that failed in the last one again"` (Review Focus 5) —
-     drag `corner_tl(1)` → middle of 2 → release; record the counter; press `corner_tl(1)`, move
-     to the middle of 2: the counter grew by 1.
+     drag `corner_tl(1)` → middle of 2 → release; press `corner_tl(1)` again (page 1 is not the
+     current page, so this press builds it); record the counter; move to the middle of 2: the
+     counter grew by 1.
 
 - [ ] **Step 3: Run them.** Expected: rows 2 and 3 fail on the counter (a page re-entering the
   range is built again). Rows 1, 4 and 5 pass: a move within one page never rebuilds (the range
@@ -536,7 +550,7 @@ git commit -m "test(ui): a cross-page selection paints each shown page's part (#
 - Modify: `src/ui/PdfCanvas.hpp` (private `void strip_remap_live_selection();` beside
   `strip_after_change`, `:676`)
 - Modify: `src/ui/PdfCanvasStrip.cpp:561-588` (`strip_after_change` calls it last) and
-  `:675-692` (`strip_on_key`'s guard)
+  `:695-712` (`strip_on_key`'s guard)
 - Modify: `tests/unit/CanvasRig.hpp` (`static bool gesture_moved(const PdfCanvas&)`)
 - Modify: `CHANGELOG.md` (`## [Unreleased]`, a new `### Added` above `### Fixed`)
 - Test: `tests/unit/test_canvas_cross_page_selection.cpp`
@@ -643,10 +657,10 @@ git commit -m "feat(ui): the cross-page drag follows a scroll or zoom, and ignor
   | drop `mark_moved()` in the re-map | `PdfCanvasStrip.cpp` | Task 5 row 2 |
   | call `mark_moved()` unconditionally | `PdfCanvasStrip.cpp` | Task 5 rows 4 and 5 |
   | `kExtentMoveTolPt = 0.0f` | `SelectionDrag.hpp` | Task 5 row 5 (and Task 1's tolerance row) |
-  | drop D15's guard | `PdfCanvasStrip.cpp` | Task 5 rows 6 and 8 |
+  | drop D15's guard | `PdfCanvasStrip.cpp` | Task 5 row 6 |
   | D15's guard without `GetCapture() == hwnd_` | `PdfCanvasStrip.cpp` | Task 5 row 7 |
   | trim the cache to anchor and extent only | `PdfCanvas.cpp` | Task 2 row 4 |
-  | never insert into `drag.failed` | `PdfCanvas.cpp` | Task 3 rows 1, 2, 3 |
+  | never insert into `drag.failed` | `PdfCanvas.cpp` | Task 3 rows 2 and 3 |
   | swap the backward bracket in `span_ends` | `SelectionRange.cpp` | Task 2 row 2 |
   | `extent_page_at` over all pages (tie → earlier) | `StripViewport.hpp` | Task 1 viewport row, Task 2 row 8 |
   | `page_point_at_dip` with the view zoom in the strip | `PdfCanvas.cpp` | Task 2 row 9 |
