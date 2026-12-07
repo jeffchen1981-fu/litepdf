@@ -240,7 +240,9 @@ pass):
   passes, hence §5.5's rule).
 - `schedule_session_save()` removed from the helper → row 45 fails.
 - Spread fit computed from the full client width (`PdfCanvas::apply_viewport`'s dual branch passes
-  `cw_px` instead of `slot_px`) → row 43 fails.
+  `cw_px` instead of `slot_px`) → row 43 fails, unless an earlier spread row of the smoke fails
+  first: the mutant is in code those rows share, and the script stops at its first failure. Either
+  first failure catches it; the plan records which.
 
 ### 5.5 Full run
 
