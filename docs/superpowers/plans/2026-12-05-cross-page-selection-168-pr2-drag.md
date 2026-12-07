@@ -82,7 +82,8 @@ plan describes, the numbers are only pointers.
   clamps there, and "all pages, tie to the earlier" picks p-1, which is off screen. The plan picks
   among `visible()` pages only, which keeps the second promise and bounds the search to what is
   on screen. Spec D9 is amended to say so in the same commit as this ruling (plan gate, all three
-  Codex runs). Pinned by Task 1's viewport row and Task 2's "above the canvas" row.
+  Codex runs). The user accepted the amendment on 2026-12-07. Pinned by Task 1's viewport row and
+  Task 2's "above the canvas" row.
 - **PR-R2, `kExtentMoveTolPt` is a Euclidean distance**: "more than 1 pt away" means
   `dx² + dy² > 1`. Exactly 1 pt is not a move.
 - **PR-R3, the paint lookup is observed through a recorded list.** No overlay-count accessor
