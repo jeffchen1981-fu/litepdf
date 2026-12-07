@@ -940,6 +940,7 @@ Placement PdfCanvas::strip_drawn_rect(int page) const {
 }
 
 void PdfCanvas::strip_paint() {
+    impl_->painted_selection_pages.clear();
     create_render_target();
     if (!impl_->rt) {
         ValidateRect(hwnd_, nullptr);   // nothing to do; the next paint retries
@@ -1018,6 +1019,7 @@ void PdfCanvas::strip_paint() {
             }
             if (const litepdf::core::PageSpan* s = sel ? sel->span(page) : nullptr) {
                 paint_selection_quads(*s, 0.0f, 0.0f, pct);
+                if (!s->quads.empty()) impl_->painted_selection_pages.push_back(page);
             }
 
             impl_->rt->SetTransform(D2D1::Matrix3x2F::Identity());

@@ -646,3 +646,67 @@ TEST_CASE("PdfCanvas a new drag tries a page that failed in the last one again",
     move(rig, mid_page(rig, 2));
     CHECK(rig.view().sync_text_builds() == c0 + 1);
 }
+
+// ---------------------------------------------------------------------------
+// Task 4: paint by span across pages (PR-R3), and D14's carry to the paged layouts.
+
+namespace {
+
+// The committed three-page drag of the rows below: pages 3..5 from the strip.
+void drag_three_pages(Rig& rig) {
+    strip1000_at(rig, 0.4f, 3);
+    press(rig, line_start(rig, 3));
+    const Px to = line_end(rig, 5);
+    move(rig, to);
+    release(rig, to);
+}
+
+const std::string kThreePagesText = T(4) + "\r\n" + T(5) + "\r\n" + T(6);
+
+}  // namespace
+
+TEST_CASE("PdfCanvas a strip selection paints each visible page's part",
+          "[ui][canvas][selection]") {
+    Rig rig(kWidth, kHeight, Layout::Single, kStrip1000);
+    drag_three_pages(rig);
+
+    CHECK(Access::paint_selection_pages(rig.canvas()) == std::vector<int>{3, 4, 5});
+
+    // The viewport top is now page 4's bottom: pages 3 and 4 are off screen.
+    rig.canvas().strip_navigate(5);
+    CHECK(Access::paint_selection_pages(rig.canvas()) == std::vector<int>{5});
+}
+
+TEST_CASE("PdfCanvas a strip selection carried to single page paints the shown page",
+          "[ui][canvas][selection]") {
+    // D14, R7.
+    Rig rig(kWidth, kHeight, Layout::Single, kStrip1000);
+    drag_three_pages(rig);
+    rig.canvas().strip_navigate(4);
+
+    rig.view().set_continuous(false);
+    rig.canvas().switch_layout(LayoutKind::PagedSingle, true);
+    rig.kick(4);
+    rig.land_left();
+
+    REQUIRE(rig.view().current_page() == 4);
+    CHECK(Access::paint_selection_pages(rig.canvas()) == std::vector<int>{4});
+    CHECK(Access::selection_copy_text(rig.canvas()) == kThreePagesText);
+}
+
+TEST_CASE("PdfCanvas a strip selection carried to the spread paints nothing",
+          "[ui][canvas][selection]") {
+    // D14, R7: the spread never paints a selection.
+    Rig rig(kWidth, kHeight, Layout::Single, kStrip1000);
+    drag_three_pages(rig);
+    rig.canvas().strip_navigate(4);
+
+    rig.view().set_continuous(false);
+    rig.view().set_dual_page(true);
+    rig.canvas().switch_layout(LayoutKind::PagedSpread, true);
+    rig.kick(4);
+    rig.land_both();
+
+    CHECK(Access::paint_selection_pages(rig.canvas()).empty());
+    CHECK(Access::selection_copy_text(rig.canvas()) == kThreePagesText);
+}

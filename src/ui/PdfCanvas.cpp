@@ -2435,6 +2435,7 @@ void PdfCanvas::on_size(int w, int h) {
 }
 
 void PdfCanvas::on_paint() {
+    impl_->painted_selection_pages.clear();
     if (layout() == LayoutKind::Strip) {   // #55 (PdfCanvasStrip.cpp)
         strip_paint();
         return;
@@ -2639,6 +2640,7 @@ void PdfCanvas::on_paint() {
             const litepdf::core::TextSelection* sel = painted_selection();
             if (const litepdf::core::PageSpan* s = sel ? sel->span(pg) : nullptr) {
                 paint_selection_quads(*s, 0.0f, 0.0f, pct);
+                if (!s->quads.empty()) impl_->painted_selection_pages.push_back(pg);
             }
         }
         impl_->rt->SetTransform(D2D1::Matrix3x2F::Identity());

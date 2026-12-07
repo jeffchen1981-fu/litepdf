@@ -201,6 +201,9 @@ struct PdfCanvas::Impl {
     // #135: the hits the last paint drew -- overlay_hits() as of that paint --
     // so on_search_hits_changed can tell whether another paint would differ.
     std::vector<litepdf::core::SearchSession::Hit> painted_hits;
+    // #168 (PR-R3), test observability only: the pages whose selection span the
+    // last paint drew with at least one quad. Nothing reads it in production.
+    std::vector<int> painted_selection_pages;
 
     // (Phase 8 D7) chrome polarity. Default off (light); flipped on
     // Ctrl+Shift+I via the active view's set_invert_colors handler.

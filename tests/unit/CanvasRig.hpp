@@ -177,6 +177,13 @@ struct PdfCanvasTestAccess {
         return static_cast<int>(rt->GetMaximumBitmapSize());
     }
 
+    // Paint, then the pages whose selection span that paint drew with at least one
+    // quad (#168, PR-R3).
+    static std::vector<int> paint_selection_pages(PdfCanvas& c) {
+        SendMessageW(c.hwnd(), WM_PAINT, 0, 0);
+        return c.impl_->painted_selection_pages;
+    }
+
     // Paint, then read one pixel back from the render target as 0x00RRGGBB. Reads
     // the target and not the window, which is never shown.
     static std::uint32_t painted_pixel(PdfCanvas& c, int x, int y) {
@@ -230,7 +237,7 @@ inline constexpr const char* kPairs   = "tests/fixtures/spread-pairs.pdf";
 inline constexpr const char* kDamaged = "tests/fixtures/damaged-pages.pdf";
 // kDamaged with a line of text on each good page: pages 0, 1, 4, 7 readable with text; 2, 3, 5, 6 fail.
 inline constexpr const char* kDamagedText = "tests/fixtures/damaged-pages-text.pdf";
-inline constexpr const char* kLarge   ="tests/fixtures/large.pdf";
+inline constexpr const char* kLarge   = "tests/fixtures/large.pdf";
 // Pages of unequal widths, unlike kPairs, whose pages are all 420 pt wide.
 inline constexpr const char* kUnequal = "tests/fixtures/spread-unequal.pdf";
 
