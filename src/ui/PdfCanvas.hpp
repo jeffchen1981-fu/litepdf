@@ -578,7 +578,8 @@ private:
                                float ox, float oy, float pct);
 
     // Starts a selection gesture on `page`, drawn at `pl`: clears the committed
-    // selection, takes `text` as the drag's text, captures the mouse, and in
+    // selection, takes `text` as the anchor page's handle in the drag's cache
+    // (#168 D8), gives the anchor page its span, captures the mouse, and in
     // Word or Line mode selects at press time (spec §4.2). The caller has
     // checked that `text` is valid and no gesture is live. The paged press and
     // the strip's press on the page under the cursor (#55, spec 7.1) share it.
@@ -611,16 +612,49 @@ private:
     // destroyed (spec §3.3). Safe to re-enter from WM_CAPTURECHANGED.
     void cancel_gesture();
 
-    // Recompute the live selection's highlight from its RAW anchor and extent.
+    // Recompute the live selection's highlight from its RAW anchor and extent
+    // (#168 spec §3.4 move step 3): the anchor and extent pages, quads only,
+    // from the drag's cached handles. Interior spans are left as they are.
     void refresh_live_selection();
 
     // Materialise the live selection -- quads and text -- into the active view.
     void commit_live_selection();
 
+    // (#168) A copy of the live selection with its anchor and extent pages
+    // materialised with text from the drag's cache; builds nothing.
+    litepdf::core::TextSelection live_with_end_text() const;
+
+    // (#168) `page`'s text for the drag: a share of the cached handle, or
+    // view->text_for(page). Empty when the build fails.
+    litepdf::core::Document::TextPage acquire_text(int page);
+
+    // (#168) The drag's cached handle for `page`, or an empty one.
+    const litepdf::core::Document::TextPage& drag_handle(int page) const noexcept;
+
+    // (#168 spec §3.4 move step 2) Moves the live extent to (page, pt), RAW,
+    // and updates the range when the page changed: pages that left lose their
+    // span, pages that entered as interior get a full span with text, and the
+    // handle cache keeps only the anchor, the extent and the previous extent (D8).
+    void extend_live_selection(int page, litepdf::core::SelPoint pt);
+
+    // (#168) The strip's move steps 1-4 from client pixel (x, y): the pointer's y
+    // clamped to the viewport, the nearest visible page (D9), the point through
+    // that page's drawn rect at the layout zoom (D10), the range update, the
+    // refresh and the invalidate. No-op unless the strip is active and a
+    // selection is live.
+    void strip_extend_to(int x_px, int y_px);
+
     // Client pixels -> a clamped point on the page drawn at `page`, the page's
     // drawn rect in the view frame: the point is turned back into the page's
-    // local frame first (#53, spec 3.5).
+    // local frame first (#53, spec 3.5). Converts to DIPs and calls
+    // page_point_at_dip.
     litepdf::core::SelPoint page_point_at(int x_px, int y_px, const Placement& page) const;
+
+    // The same from canvas DIPs. The zoom is the strip layout's when the strip
+    // has one (#168 D10: what strip_drawn_rect is built at), else
+    // shown_page_pct(current page).
+    litepdf::core::SelPoint page_point_at_dip(float x_dip, float y_dip,
+                                              const Placement& page) const;
 
     // True when the painted content overflows the viewport on either axis --
     // when pan_by can move anything at all, except while bitmap_is_stale(),

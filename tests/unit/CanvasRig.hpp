@@ -158,6 +158,15 @@ struct PdfCanvasTestAccess {
         REQUIRE(c.impl_->live_selection.has_value());
         return c.impl_->live_selection->extent.page;
     }
+    // The live selection itself (#168 PR 2). REQUIREs one.
+    static const litepdf::core::TextSelection& live_selection(const PdfCanvas& c) {
+        REQUIRE(c.impl_->live_selection.has_value());
+        return *c.impl_->live_selection;
+    }
+    // The text handles the live drag holds (spec D8: at most three).
+    static std::size_t drag_cache_size(const PdfCanvas& c) {
+        return c.impl_->drag.handles.size();
+    }
 
     // The tallest bitmap this canvas's target takes. A GPU's limit is 16384; the
     // software target of a runner with no GPU takes 512 times that.
@@ -543,6 +552,31 @@ inline constexpr std::uint32_t kBlack  = 0x00000000u;
 // not the page, the chrome or the antialiased edge of either.
 inline bool is_dark(std::uint32_t px) {
     return ((px >> 16) & 0xFFu) < 0x40u && ((px >> 8) & 0xFFu) < 0x40u && (px & 0xFFu) < 0x40u;
+}
+
+namespace detail {
+inline WNDPROC g_silent_capture_prev = nullptr;
+inline LRESULT CALLBACK drop_capture_changed(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_CAPTURECHANGED) return 0;
+    return CallWindowProcW(g_silent_capture_prev, h, m, w, l);
+}
+}  // namespace detail
+
+// PR-R4: a stale gesture, as after a SetCapture that did not take. The canvas
+// loses the capture without hearing of it: its window procedure is swapped for
+// one that drops WM_CAPTURECHANGED around the ReleaseCapture, then restored. The
+// gesture stays live without the capture.
+inline void lose_capture_silently(PdfCanvas& c) {
+    REQUIRE(GetCapture() == c.hwnd());
+    detail::g_silent_capture_prev = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(
+        c.hwnd(), GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&detail::drop_capture_changed)));
+    REQUIRE(detail::g_silent_capture_prev != nullptr);
+    ReleaseCapture();
+    SetWindowLongPtrW(c.hwnd(), GWLP_WNDPROC,
+                      reinterpret_cast<LONG_PTR>(detail::g_silent_capture_prev));
+    detail::g_silent_capture_prev = nullptr;
+    REQUIRE(GetCapture() != c.hwnd());
+    REQUIRE(Access::gesture_live(c));
 }
 
 // The search hit on kMarker's word.

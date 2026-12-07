@@ -979,3 +979,24 @@ TEST_CASE("DocumentView rotation: a turn at custom zoom starts no render",
     REQUIRE(wait_settled());
     CHECK(view.renders_started() == baseline);
 }
+
+TEST_CASE("DocumentView sync_text_builds counts builds, not shares", "[core][view]") {
+    // #168 PR 2: the canvas rows assert how many pages a drag built.
+    InlineDispatcher disp;
+    Document doc;
+    REQUIRE_FALSE(doc.open("tests/fixtures/strip-1000.pdf").has_value());
+    DocumentView view(std::move(doc), disp);
+    REQUIRE(view.current_page() == 0);
+
+    const std::size_t start = view.sync_text_builds();
+    // Not the current page: built every time, never kept.
+    (void)view.text_for(5);
+    (void)view.text_for(5);
+    CHECK(view.sync_text_builds() == start + 2);
+    // The current page: built once, and the build fills the slot...
+    (void)view.text_for(0);
+    CHECK(view.sync_text_builds() == start + 3);
+    // ...so the next call is a share.
+    (void)view.text_for(0);
+    CHECK(view.sync_text_builds() == start + 3);
+}
