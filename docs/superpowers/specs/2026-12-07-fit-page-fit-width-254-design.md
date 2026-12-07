@@ -4,6 +4,11 @@ Status: designed in chat 2026-12-07 against `5df7a00` (origin/main). One Fable d
 (read-only, 4-field contract) checked every claim in §1 and §3 against the code and the registry;
 the controller re-verified its anchors that this spec relies on (the mnemonic collision, the
 Ctrl+Shift+0 hot key, README line 72). Scope approved by the user in chat.
+Spec gate (routine Full tier): round 1 (Opus) fixed in place — `apply_viewport` is defensive, not
+load-bearing, and its mutation is dropped (§3.2, §5.4); the rows get their own launch (§5.2); `cw`
+and `ch` are re-read after every layout change and resize; row 43 narrows to a margin and no longer
+claims to catch a dropped pair (the unit test does); row 45 polls instead of sleeping; Spread and
+Rotate kicks also refit the strip (§3.4).
 Issue: #254. Related: #54 (full screen detaches the menu), #53 (rotation), #55 (continuous strip),
 #48 (a grayed item eats its accelerator, `reference_litepdf_esc_accelerator_ownership`),
 v1.3.0 zoom spec (`project_zoom_pagenav_spec_shipped`).
@@ -79,13 +84,19 @@ void MainWindow::apply_fit_mode(litepdf::core::DocumentView::ZoomMode mode) {
 
 - `apply_fit_mode` is called only with FitWidth or FitPage. Custom is not a fit mode, and the
   function asserts against it in debug builds.
-- The explicit `apply_viewport()` matters in the strip: `strip_kick_actions(KickReason::Zoom)` has
-  `refit = false` (`src/ui/detail/EffectiveLayout.hpp:128-131`), so the strip kick does not refit. In
-  the paged layouts it is redundant with `kick_render`'s own `apply_viewport` (`MainWindow.cpp:401`,
-  `:420`) and harmless.
+- The explicit `apply_viewport()` is **defensive, not load-bearing**. `set_zoom_mode_fit_page()` and
+  `set_zoom_mode_fit_width()` already refit from the stored viewport (`DocumentView.cpp:446-454`),
+  and the stored viewport is current in every layout: the main window's `WM_SIZE` kicks a Layout
+  refit (`MainWindow.cpp:1649-1655`, `:360`), and Layout, Spread, TabSwitch, Restore and Rotate kicks
+  refit too. In the strip the Zoom kick itself does not refit (`strip_kick_actions(KickReason::Zoom)`
+  has `refit = false`, `src/ui/detail/EffectiveLayout.hpp:128-131`); in the paged layouts it is
+  redundant with `kick_render`'s own `apply_viewport` (`MainWindow.cpp:401`, `:420`). It stays
+  because `apply_viewport` is the canvas's one fit entry (D9) and costs one `GetClientRect`, so a
+  future path that leaves the stored viewport stale still gets a correct fit. No smoke row can guard
+  it: none can set up a stale stored viewport (§5.4).
 - A command repeated while its mode is already active still refits and re-kicks, as Ctrl+0 does
   today. It is not short-circuited: the refit is what recovers a view whose stored viewport is stale.
-- The comment at `MainWindow.cpp:2192-2196` ("The View menu ships no Fit Width / Fit Page items, so
+- The comment at `MainWindow.cpp:2193-2196` ("The View menu ships no Fit Width / Fit Page items, so
   this is the only mode control the user has") is removed with the old handler.
 
 ### 3.3 Resources and documentation
@@ -112,8 +123,8 @@ void MainWindow::apply_fit_mode(litepdf::core::DocumentView::ZoomMode mode) {
   alone in its slot.
 - **Continuous strip:** the whole strip has one zoom, fitted to the page that is current at the fit
   event, so that page's height fills the viewport. Scrolling onto a page of another size does not
-  refit: only Layout, TabSwitch and Restore kicks refit the strip (`EffectiveLayout.hpp:120-145`),
-  and no scroll path calls `apply_viewport`. A document with mixed page sizes can therefore show a
+  refit: only Layout, TabSwitch, Restore, Spread and Rotate kicks refit the strip
+  (`EffectiveLayout.hpp:120-170`), and no scroll path calls `apply_viewport`. A document with mixed page sizes can therefore show a
   page that does not fit until the next resize, tab switch or Fit Page. This is existing behaviour
   (#55, spec §4.3), recorded here, not changed.
 - **Rotation (#53):** the fit uses the turned size (`DocumentView.cpp:437-439`).
@@ -154,25 +165,33 @@ pixels: it proves the zoom, not the painting.
 
 ### 5.2 GUI smoke — `scripts/smoke-test.ps1`, rows 39-45
 
-The rows run in the continuous-strip launch on `large.pdf` (500 US Letter pages, 612 x 792 pt), the
-launch where `Get-StripExpectedHeight` and the strip, paged and spread rows already live, after its
-last row. The plan pins the exact insertion point. Every oracle waits through `Wait-UxProbeState`.
-`cw` and `ch` are the canvas client size in DIPs from `canvas-scroll` (`client_w * 96 / dpi`).
+The rows get **their own launch**, `Start-StripLaunch -Fixture $largeFixture -Step "fit modes"`
+(`large.pdf`, 500 US Letter pages, 612 x 792 pt), closed with `Stop-LitePDF` after row 45, placed
+after the last existing `large.pdf` strip launch so `Get-StripExpectedHeight` is defined. No
+existing launch ends in the state row 39 needs (one tab, strip, FitWidth): the row-1 launch closes
+its tab, "strip transitions" ends at a Custom zoom, and "continuous menu item" ends with no
+document. The plan pins the exact line. Every oracle waits through `Wait-UxProbeState` (row 45
+polls `session.json` the same way).
 
-**Precondition for rows 40-42:** the window must be height-bound for a Letter page,
-`ch / 792 < cw / 612`, or Fit Page and Fit Width give the same zoom and the rows prove nothing. CI's
-1024 x 768 window is. If a local window is not, the rows `resize` it narrower first (a shrink:
-CI can only shrink the window, `project_litepdf_full_screen_54`).
+`cw` and `ch` are the canvas client size in DIPs from `canvas-scroll` (`client_w * 96 / dpi`),
+**re-read after every layout change and every resize**, never carried across one: the strip canvas
+has `WS_VSCROLL` and the paged one does not, so the strip's `client_w` is a scroll bar narrower.
+
+**Precondition for rows 40-44:** the window must be height-bound for a Letter page with a margin,
+`cw/612 - ch/792 >= 0.03`, in both the strip and the paged layout, or Fit Page and Fit Width read
+within the ± 1 point tolerance of each other and the rows prove nothing. CI's 1024 x 768 window is
+(about 1.6 against 0.8). If a local window is not, row 39 `resize`s it shorter first (a negative
+height delta: a shrink, since CI can only shrink the window, `project_litepdf_full_screen_54`).
 
 | Row | Steps | Oracle |
 |---|---|---|
 | 39 | After open (strip, default FitWidth). `menu-state 40012 40070`. | 40012 found, checked, not grayed; 40070 found, not checked, not grayed. Fails if the item is missing or the check pass is not wired. |
-| 40 | Real Ctrl+\\ (`send-chord 0x11 0xDC`); on exit 2, `[SKIP]` and `send-cmd 40070`. Then `menu-state 40012 40070`. | Strip range `max + 1` = `Get-StripExpectedHeight(min(cw/612, ch/792))` ± 2, which by the precondition differs from the FitWidth range of row 2. 40070 checked, 40012 not. Fails if the handler does not refit the strip (the range stays at FitWidth: the Zoom kick alone does not refit, §3.2). |
+| 40 | Real Ctrl+\\ (`send-chord 0x11 0xDC`); on exit 2, `[SKIP]` and `send-cmd 40070`. Then `menu-state 40012 40070`. | Strip range `max + 1` = `Get-StripExpectedHeight(min(cw/612, ch/792))` ± 2, which by the precondition differs from the FitWidth range `Get-StripExpectedHeight(cw/612)`. 40070 checked, 40012 not. Fails if the command is not wired or does not set FitPage (the range stays at FitWidth), or the accelerator is missing (with real input). |
 | 41 | `send-cmd 40010` (Zoom In). `menu-state`. Then `send-cmd 40012`. `menu-state`. | After Zoom In: neither checked (Custom). After 40012: strip range back to the FitWidth value `Get-StripExpectedHeight(cw/612)` ± 2; 40012 checked, 40070 not. |
-| 42 | `send-cmd 40066` (Continuous Scroll off, paged single). `send-cmd 40070`. `zoom-readout`. | `text` = `round(100 * min(cw/612, ch/792))` + `%`, ± 1 point. Control: the same reading after `send-cmd 40012` is `round(100 * cw/612)%`, a different value by the precondition. |
-| 43 | Paged; `send-cmd 40062` (Two-Page Spread on); `resize` the window narrower until the half slot binds, `((cw - 8)/2)/612 < ch/792`; `send-cmd 40070`; `zoom-readout`. | `text` = `round(100 * min(((cw - 8)/2)/612, ch/792))%` ± 1. Fails if the fit ignores the pair or uses the full width (`min(cw/612, ch/792)`, the height-bound value, larger by the narrowing). Then spread off and the window back to its row-42 size (`place`). |
-| 44 | Paged single, Fit Page; `send-cmd 40067` (Rotate Clockwise); `zoom-readout`; `send-cmd 40068` back. | Turned: `round(100 * min(cw/792, ch/612))%` ± 1. Control: row 42's value. |
-| 45 | Wait 2.5 s (1500 ms debounce); read `session.json`, the active tab's `zoom_mode`. `send-cmd 40012`; wait 2.5 s; read again. Then `send-cmd 40066` (Continuous Scroll back on). | First `fit_page`, then `fit_width`. Fails if the helper drops `schedule_session_save`. |
+| 42 | `send-cmd 40066` (Continuous Scroll off, paged single); wait for the scroll bar to go; re-read `cw`, `ch`. `send-cmd 40070`. `zoom-readout`. Then `send-cmd 40012`; `zoom-readout`; `send-cmd 40070` again. | `text` = `round(100 * min(cw/612, ch/792))` + `%`, ± 1 point, with the paged `cw`. Control: after 40012 it reads `round(100 * cw/612)%`, a different value by the precondition. |
+| 43 | Paged; `send-cmd 40062` (Two-Page Spread on); `window-state` (`P`); `resize` the window narrower, re-reading `cw` and `ch` after each step, until `ch/792 - ((cw - 8)/2)/612 >= 0.03`; `send-cmd 40070`; `zoom-readout`. | `text` = `round(100 * ((cw - 8)/2)/612)%` ± 1 (slot-bound by the margin). Fails if the spread fit uses the full client width (it would read the height-bound `round(100 * ch/792)%`, at least 3 points higher). Then `send-cmd 40062` (spread off) and `place` `P.normal`. Whether the fit includes the pair page is not observable on `large.pdf` (every page is the same size); `test_document_view.cpp:243` covers it with Fit Page. |
+| 44 | Paged single, Fit Page; re-read `cw`, `ch`; `send-cmd 40067` (Rotate Clockwise); `zoom-readout`; `send-cmd 40068` back. | Turned: `round(100 * min(cw/792, ch/612))%` ± 1. Control: row 42's Fit Page value, different for a height-bound window. |
+| 45 | Poll `session.json` (100 ms step, 5 s deadline, as row 30 polls its stamp) until the active tab's `zoom_mode` is `fit_page`. `send-cmd 40012`; poll until it is `fit_width`. Then `send-cmd 40066` (Continuous Scroll back on). | Both polls end in time. Fails if the helper drops `schedule_session_save`: nothing else saves after the posted 40012, so the second poll times out on `fit_page`. |
 
 `send-chord` refuses (exit 2) when LitePDF is not in front, as in rows 28, 29 and 31. A skipped row
 40 proves nothing about the binding: §5.5 requires one run where it prints `[OK]`.
@@ -187,15 +206,16 @@ CI can only shrink the window, `project_litepdf_full_screen_54`).
 
 ### 5.4 Mutation
 
-- The handler skips `apply_viewport` → row 40 fails (strip range unchanged).
+- Not a mutation: the helper's `apply_viewport` call removed. The mode setters refit from a stored
+  viewport that is current in every reachable state, so no row fails, by design (§3.2).
 - `apply_fit_mode` ignores `mode` and always sets FitWidth → row 40 fails.
 - The Fit Page check uses `FitWidth` (copy-paste) → rows 39 and 40 fail.
 - Custom checks Fit Width (`zoom_mode() != FitPage`) → row 41 fails.
 - The accelerator entry removed → row 40 fails with real input (with `[SKIP]` it falls back and
   passes, hence §5.5's rule).
 - `schedule_session_save()` removed from the helper → row 45 fails.
-- Spread fit computed from the full client width (D9 reverted and the dual branch's refit removed) →
-  row 43 fails.
+- Spread fit computed from the full client width (`PdfCanvas::apply_viewport`'s dual branch passes
+  `cw_px` instead of `slot_px`) → row 43 fails.
 
 ### 5.5 Full run
 
