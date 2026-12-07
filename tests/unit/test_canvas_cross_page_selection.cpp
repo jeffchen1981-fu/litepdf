@@ -501,3 +501,148 @@ TEST_CASE("PdfCanvas copy during a stale cross-page drag is the live range and b
     move(rig, to);
     CHECK_FALSE(Access::gesture_live(rig.canvas()));
 }
+
+TEST_CASE("PdfCanvas a drag that flips back across the anchor drops the old side's interior page",
+          "[ui][canvas][selection]") {
+    // Review Focus 1, the other direction: backward to forward in one move.
+    Rig rig(kWidth, kHeight, Layout::Single, kStrip1000);
+    strip1000_at(rig, 0.25f, 3);
+    const auto r6 = Access::strip_page_rect(rig.canvas(), 6);
+    REQUIRE(r6.y + r6.h <= kHeight);
+
+    press(rig, line_end(rig, 5));
+    move(rig, line_start(rig, 3));
+    CHECK(span_pages(Access::live_selection(rig.canvas())) == std::vector<int>{3, 4, 5});
+    const Px to = line_end(rig, 6);
+    move(rig, to);
+
+    CHECK(span_pages(Access::live_selection(rig.canvas())) == std::vector<int>{5, 6});
+    release(rig, to);
+    // The anchor is at page 5's line end, so a forward drag takes nothing from page 5.
+    CHECK(join_text(committed(rig)) == T(7));
+}
+
+// ---------------------------------------------------------------------------
+// PR 2: the damaged pages (kDamagedText): pages 0, 1, 4, 7 read with text; 2, 3, 5, 6 do not.
+
+namespace {
+
+// At zoom 0.25 (the floor) the tops are 8, 164.75, 272.75, 429.5, 586.25 and 794.25
+// DIP for pages 0-5, so pages 0-4 are whole on screen.
+void damaged_strip(Rig& rig) {
+    rig.view().set_zoom_pct(0.25f);
+    rig.enter_strip();
+    REQUIRE(rig.canvas().layout() == LayoutKind::Strip);
+    REQUIRE(rig.view().current_page() == 0);
+    const auto r4 = Access::strip_page_rect(rig.canvas(), 4);
+    REQUIRE(r4.y + r4.h < kHeight);
+}
+
+// 1 DIP inside page `p`'s top-left / bottom-right corner.
+Px corner_tl(Rig& rig, int p) {
+    const auto r = Access::strip_page_rect(rig.canvas(), p);
+    return Px{static_cast<int>(r.x + 1.0), static_cast<int>(r.y + 1.0)};
+}
+Px corner_br(Rig& rig, int p) {
+    const auto r = Access::strip_page_rect(rig.canvas(), p);
+    return Px{static_cast<int>(r.x + r.w - 1.0), static_cast<int>(r.y + r.h - 1.0)};
+}
+
+std::string D(int n) { return "Damaged fixture page " + std::to_string(n) + "."; }
+
+}  // namespace
+
+TEST_CASE("PdfCanvas a strip drag onto a page that cannot be read goes on",
+          "[ui][canvas][selection]") {
+    Rig rig(kWidth, kHeight, Layout::Single, kDamagedText);
+    damaged_strip(rig);
+
+    press(rig, corner_tl(rig, 1));
+    const std::size_t c0 = rig.view().sync_text_builds();
+    move(rig, mid_page(rig, 2));
+    const Px in2 = mid_page(rig, 2);
+    for (int i = 1; i <= 4; ++i) move(rig, Px{in2.x + i, in2.y});
+    CHECK(rig.view().sync_text_builds() == c0 + 1);
+    CHECK(Access::gesture_live(rig.canvas()));
+    {
+        const TextSelection& live = Access::live_selection(rig.canvas());
+        REQUIRE(live.spans.count(2) == 1);
+        CHECK(live.spans.at(2).quads.empty());
+        CHECK(live.spans.at(2).text_utf8.empty());
+    }
+
+    const Px to = corner_br(rig, 4);
+    move(rig, to);
+    release(rig, to);
+    const TextSelection& sel = committed(rig);
+    CHECK(join_text(sel) == D(2) + "\r\n" + D(5));
+    REQUIRE(sel.spans.count(2) == 1);
+    REQUIRE(sel.spans.count(3) == 1);
+    CHECK(sel.spans.at(2).text_utf8.empty());
+    CHECK(sel.spans.at(3).text_utf8.empty());
+}
+
+TEST_CASE("PdfCanvas a strip drag across unreadable pages joins their neighbours",
+          "[ui][canvas][selection]") {
+    Rig rig(kWidth, kHeight, Layout::Single, kDamagedText);
+    damaged_strip(rig);
+
+    press(rig, corner_tl(rig, 1));
+    const std::size_t c0 = rig.view().sync_text_builds();
+    move(rig, corner_br(rig, 4));
+    CHECK(rig.view().sync_text_builds() == c0 + 3);   // pages 2, 3 and 4
+    const Px in4 = mid_page(rig, 4);
+    for (int i = 1; i <= 3; ++i) move(rig, Px{in4.x + i, in4.y});
+    CHECK(rig.view().sync_text_builds() == c0 + 3);
+
+    // Pages 2 and 3 leave the range, then re-enter as interior.
+    move(rig, mid_page(rig, 1));
+    const Px to = corner_br(rig, 4);
+    move(rig, to);
+    CHECK(rig.view().sync_text_builds() == c0 + 3);
+
+    release(rig, to);
+    CHECK(join_text(committed(rig)) == D(2) + "\r\n" + D(5));
+}
+
+TEST_CASE("PdfCanvas a strip drag does not retry a failed page it comes back to",
+          "[ui][canvas][selection]") {
+    Rig rig(kWidth, kHeight, Layout::Single, kDamagedText);
+    damaged_strip(rig);
+
+    press(rig, corner_tl(rig, 1));
+    move(rig, mid_page(rig, 2));
+    move(rig, corner_br(rig, 4));
+    move(rig, corner_tl(rig, 0));   // the range flips past the anchor: pages 2-4 leave it
+    const std::size_t c = rig.view().sync_text_builds();
+
+    move(rig, mid_page(rig, 2));
+    CHECK(rig.view().sync_text_builds() == c);
+    CHECK(Access::gesture_live(rig.canvas()));
+}
+
+TEST_CASE("PdfCanvas a strip press on a page that cannot be read starts nothing",
+          "[ui][canvas][selection]") {
+    // R10: PR 1's press rule.
+    Rig rig(kWidth, kHeight, Layout::Single, kDamagedText);
+    damaged_strip(rig);
+
+    press(rig, mid_page(rig, 2));
+    CHECK_FALSE(Access::gesture_live(rig.canvas()));
+}
+
+TEST_CASE("PdfCanvas a new drag tries a page that failed in the last one again",
+          "[ui][canvas][selection]") {
+    // Review Focus 5: the failed set dies with the gesture.
+    Rig rig(kWidth, kHeight, Layout::Single, kDamagedText);
+    damaged_strip(rig);
+
+    press(rig, corner_tl(rig, 1));
+    move(rig, mid_page(rig, 2));
+    release(rig, mid_page(rig, 2));
+
+    press(rig, corner_tl(rig, 1));
+    const std::size_t c0 = rig.view().sync_text_builds();
+    move(rig, mid_page(rig, 2));
+    CHECK(rig.view().sync_text_builds() == c0 + 1);
+}

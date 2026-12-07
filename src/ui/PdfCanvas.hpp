@@ -606,8 +606,8 @@ private:
     // Returns whether it ended one.
     bool cancel_stale_gesture();
 
-    // End any live gesture WITHOUT committing, drop its text handle and release
-    // the capture. Never dereferences impl_->view: set_view calls it before
+    // End any live gesture WITHOUT committing, drop its text handles (up to
+    // three) and release the capture. Never dereferences impl_->view: set_view calls it before
     // repointing, on the tab-close path where the outgoing view is already
     // destroyed (spec §3.3). Safe to re-enter from WM_CAPTURECHANGED.
     void cancel_gesture();

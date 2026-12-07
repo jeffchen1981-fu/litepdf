@@ -228,7 +228,9 @@ inline constexpr int kHeight = 850;
 
 inline constexpr const char* kPairs   = "tests/fixtures/spread-pairs.pdf";
 inline constexpr const char* kDamaged = "tests/fixtures/damaged-pages.pdf";
-inline constexpr const char* kLarge   = "tests/fixtures/large.pdf";
+// kDamaged with a line of text on each good page: pages 0, 1, 4, 7 readable with text; 2, 3, 5, 6 fail.
+inline constexpr const char* kDamagedText = "tests/fixtures/damaged-pages-text.pdf";
+inline constexpr const char* kLarge   ="tests/fixtures/large.pdf";
 // Pages of unequal widths, unlike kPairs, whose pages are all 420 pt wide.
 inline constexpr const char* kUnequal = "tests/fixtures/spread-unequal.pdf";
 

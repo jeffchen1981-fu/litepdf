@@ -920,7 +920,12 @@ litepdf::core::TextSelection PdfCanvas::live_with_end_text() const {
 litepdf::core::Document::TextPage PdfCanvas::acquire_text(int page) {
     const auto it = impl_->drag.handles.find(page);
     if (it != impl_->drag.handles.end()) return it->second.share();
-    return impl_->view->text_for(page);
+    // A page that failed to build in this drag is not tried again until the
+    // next one (spec D8): the gesture keeps going over it with an empty span.
+    if (impl_->drag.failed.count(page) != 0) return {};
+    auto t = impl_->view->text_for(page);
+    if (!t.valid()) impl_->drag.failed.insert(page);
+    return t;
 }
 
 const litepdf::core::Document::TextPage& PdfCanvas::drag_handle(int page) const noexcept {

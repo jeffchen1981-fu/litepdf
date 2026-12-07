@@ -178,7 +178,8 @@ struct PdfCanvas::Impl {
     struct DragText {
         // spec D8: anchor, extent and previous extent; at most three handles.
         std::map<int, litepdf::core::Document::TextPage> handles;
-        // spec D8: every page whose build failed in this gesture; never trimmed (Task 3).
+        // spec D8: every page whose build failed in this gesture; never trimmed,
+        // cleared only with the whole DragText.
         std::set<int> failed;
         int prev_extent = -1;
         // spec §3.4 last_pointer_px: the last press or move the drag received, client px.
