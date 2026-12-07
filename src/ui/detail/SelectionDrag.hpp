@@ -208,6 +208,12 @@ public:
         return ReleaseAction::CommitSelection;
     }
 
+    // A cross-page drag whose extent moved counts as a drag even when the pointer
+    // stayed inside the click rectangle (spec D11). Only a live selection takes it.
+    void mark_moved() noexcept {
+        if (gesture_ == Gesture::Selecting) moved_ = true;
+    }
+
     // Capture lost, a second button pressed, the page or layout changed, or the
     // view torn down. Ends WHATEVER is live without committing -- Panning included, or a
     // pan interrupted by another window would leave the canvas refusing every
@@ -237,6 +243,17 @@ private:
     int              last_x_   = 0;   // previous pan step (#58)
     int              last_y_   = 0;
 };
+
+// spec D11: how far the extent point may wander on one page before it counts as moved.
+inline constexpr float kExtentMoveTolPt = 1.0f;
+
+// Another page, or the same page with the point more than kExtentMoveTolPt away (PR-R2).
+inline bool extent_moved(const core::SelEnd& before, const core::SelEnd& after) noexcept {
+    if (before.page != after.page) return true;
+    const float dx = after.pt.x - before.pt.x;
+    const float dy = after.pt.y - before.pt.y;
+    return dx * dx + dy * dy > kExtentMoveTolPt * kExtentMoveTolPt;
+}
 
 // The canvas cursor (spec §4.5, §5). The move shape is the hand tool's; the
 // system has no grab hand (IDC_HAND is the hyperlink pointer).

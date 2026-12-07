@@ -202,3 +202,21 @@ TEST_CASE("StripViewport: no pages") {
     CHECK_FALSE(v.scroll_by(10));
     CHECK_FALSE(v.key(StripKey::End));
 }
+
+TEST_CASE("StripViewport: extent_page_at maps to the nearest visible page") {
+    auto v = make(sizes_b(), 200, 250);              // visible: pages 0..2
+    CHECK(v.extent_page_at(50)  == 0);               // inside page 0
+    CHECK(v.extent_page_at(110) == 0);               // gap: 2 below 0, 6 above 1
+    CHECK(v.extent_page_at(114) == 1);               // gap: 6 below 0, 2 above 1
+    CHECK(v.extent_page_at(112) == 0);               // gap midpoint: the earlier page
+    CHECK(v.extent_page_at(-30) == 0);               // above the canvas: clamped to 0
+    CHECK(v.extent_page_at(400) == 2);               // below: clamped to 250, never page 3
+    REQUIRE(v.scroll_to(108));                       // the top is page 1's anchor
+    CHECK(v.extent_page_at(-5) == 1);                // PR-R1: not page 0, off screen
+}
+
+TEST_CASE("StripViewport: extent_page_at has nothing without a layout") {
+    StripViewport v;
+    v.set_viewport(200, 250);
+    CHECK_FALSE(v.extent_page_at(50).has_value());
+}

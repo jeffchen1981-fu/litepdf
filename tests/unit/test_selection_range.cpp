@@ -330,3 +330,36 @@ TEST_CASE("SelectionRange a three-page forward range joins the pages in order",
     CHECK(join_text(sel)
           == "Strip page 4 of 1000.\r\nStrip page 5 of 1000.\r\nStrip page 6 of 1000.");
 }
+
+TEST_CASE("SelectionRange a text-less anchor page has no part of a cross-page range",
+          "[core][selection][range]") {
+    const Document doc = open_fixture(kSelection);
+    const auto blank = doc.text_page(kBlank);
+    const auto words = doc.text_page(kWords);
+    REQUIRE(blank.valid());
+    REQUIRE(words.valid());
+    SpanEnds e;
+
+    TextSelection forward;
+    forward.anchor = {kBlank, {100.0f, 100.0f}};
+    forward.extent = {kWords, center_of_word(doc, kWords, "beta")};
+    CHECK_FALSE(span_ends(forward, kBlank, blank, e));
+    REQUIRE(span_ends(forward, kWords, words, e));
+    check_point(e.a, full_range_of(words).first);
+    check_point(e.b, forward.extent.pt);
+    build_spans(doc, forward, true);
+    REQUIRE(forward.span(kBlank) != nullptr);
+    CHECK(forward.span(kBlank)->quads.empty());
+    CHECK(forward.span(kBlank)->text_utf8.empty());
+    const std::string words_text = forward.spans.at(kWords).text_utf8;
+    CHECK_FALSE(words_text.empty());
+    CHECK(join_text(forward) == words_text);
+
+    TextSelection backward;
+    backward.anchor = {kBlank, {100.0f, 100.0f}};
+    backward.extent = {kWideGap, center_of_word(doc, kWideGap, "RIGHTRUN")};
+    CHECK_FALSE(span_ends(backward, kBlank, blank, e));
+    build_spans(doc, backward, true);
+    CHECK(join_text(backward) == backward.spans.at(kWideGap).text_utf8);
+    CHECK_FALSE(join_text(backward).empty());
+}
