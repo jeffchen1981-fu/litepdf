@@ -16,7 +16,8 @@
 #   ux-probe.ps1 send-cmd <id> [count]                    - Post WM_COMMAND <id> to the main window <count> times (default 1), back to back
 #   ux-probe.ps1 canvas-scroll                            - JSON dump of the canvas scrollbar: present/vscroll/min/max/page/pos/client_w/client_h/dpi/wheel_lines
 #   ux-probe.ps1 page-box                                 - JSON dump of the status-bar page box: present/text
-#   ux-probe.ps1 page-box-go <n>                          - Type <n> into the page box and post VK_RETURN to it
+#   ux-probe.ps1 zoom-readout                             - JSON: present/text of the status bar's zoom readout
+#   ux-probe.ps1 page-box-go <n>                         - Type <n> into the page box and post VK_RETURN to it
 #   ux-probe.ps1 canvas-wheel <delta> [count]             - Post <count> WM_MOUSEWHEEL (default 1) of <delta> to the canvas centre
 #   ux-probe.ps1 canvas-key <vk_hex>                      - Post WM_KEYDOWN/UP <vk_hex> to the canvas (Home/End/PgUp/PgDn are canvas keys)
 #   ux-probe.ps1 menu-state <id> [id...]                  - JSON: for each command id, found/grayed/checked in the main menu (after WM_INITMENUPOPUP to its submenu)
@@ -46,6 +47,7 @@ Add-Type -Namespace W -Name U32 -MemberDefinition @"
 public static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
 [DllImport("user32.dll", SetLastError=true)]
 public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string name);
+[DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr parent, int id);
 [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
 [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
 [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
@@ -654,6 +656,24 @@ switch ($Action) {
     $focused = $false
     if ([W.U32]::GetGUIThreadInfo($uiThread, [ref]$gti)) { $focused = ($gti.hwndFocus -eq $edit) }
     $obj = [ordered]@{ present = $true; text = (Read-PageBoxText $edit); focused = [bool]$focused }
+    Write-Output ($obj | ConvertTo-Json -Compress)
+  }
+  'zoom-readout' {
+    # #254: the status bar's zoom readout, a STATIC child of the status bar with control
+    # id 3 (kIdZoom, src/ui/StatusBar.cpp). It reports the value the readout was set to,
+    # not pixels. A missing window, bar or control reports present=false with exit 0.
+    $h = Get-LitePdfHwnd
+    $zoom = [IntPtr]::Zero
+    if ($h -ne [IntPtr]::Zero) {
+      $sb = Find-ChildByClass $h 'msctls_statusbar32'
+      if ($sb -ne [IntPtr]::Zero) { $zoom = [W.U32]::GetDlgItem($sb, 3) }
+    }
+    if ($zoom -eq [IntPtr]::Zero) {
+      Write-Output '{"present":false,"text":""}'
+      exit 0
+    }
+    # Read-PageBoxText is plain WM_GETTEXT into a StringBuilder: no pointer into litepdf.
+    $obj = [ordered]@{ present = $true; text = (Read-PageBoxText $zoom) }
     Write-Output ($obj | ConvertTo-Json -Compress)
   }
   'window-state' {
