@@ -10,6 +10,7 @@
 #include "app/AppPaths.hpp"      // Phase 12: app_data_dir / session_file_under
 #include "app/AppRunGuard.hpp"   // Phase 12: abnormal-exit run marker
 #include "app/CrossTabSearch.hpp"
+#include "core/DocumentView.hpp"   // #254: DocumentView::ZoomMode in apply_fit_mode (MuPDF-free)
 #include "core/MruList.hpp"
 #include "core/SessionStore.hpp" // Phase 12: SessionState + save_session
 #include "core/ViewPrefs.hpp"    // #55: the continuous-scroll preference
@@ -25,7 +26,6 @@
 #include "ui/detail/PostCoalescer.hpp"
 
 namespace litepdf::app { class ThreadPoolDispatcher; }
-namespace litepdf::core { class DocumentView; }
 
 namespace litepdf::ui {
 
@@ -70,6 +70,9 @@ private:
     // Open a new tab for `path` asynchronously (one request -> one tab).
     void open_tab_async(std::filesystem::path path);
     void kick_render(int page, litepdf::ui::KickReason reason);  // recompute zoom, submit render, post to canvas
+    // #254: View > Fit Width / Fit Page. Sets the active tab's fit mode, refits
+    // through the canvas, re-renders and saves. Called only with a fit mode.
+    void apply_fit_mode(litepdf::core::DocumentView::ZoomMode mode);
 
     // #57: push the active view's live zoom percentage to the status bar.
     // No-op without a status bar or an active view (the empty state is

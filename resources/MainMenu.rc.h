@@ -7,7 +7,7 @@
 
 #define IDM_ZOOM_IN      40010
 #define IDM_ZOOM_OUT     40011
-#define IDM_ZOOM_RESET   40012
+#define IDM_ZOOM_FIT_WIDTH 40012   // Ctrl+0 (#254: was IDM_ZOOM_RESET, "Reset Zoom")
 
 #define IDM_VIEW_OUTLINE 40013
 
@@ -82,9 +82,10 @@
 // #54: full screen. The first id of the 40069-40070 reservation.
 #define IDM_VIEW_FULL_SCREEN 40069   // F11
 
-// Next free ID: 40070. Reserve 40070 for future Phase 8.x cleanups.
+// #254: fit page. The last id of the Phase 8.x reservation, which is now used up.
+#define IDM_ZOOM_FIT_PAGE    40070   // Ctrl+\ (#254)
 
-// #52: text selection. A fresh block, outside the Phase 8.x reservation (now 40070).
+// #52: text selection. A fresh block, outside the Phase 8.x reservation (40061-40070).
 #define IDM_EDIT_COPY        40071   // Ctrl+C
 #define IDM_EDIT_SELECT_ALL  40072   // Ctrl+A
 

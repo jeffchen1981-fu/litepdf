@@ -28,6 +28,7 @@
 #include <strsafe.h>   // Phase 12: StringCchPrintfW (bounded) for the restore prompt
 #include <stdlib.h>
 #include <algorithm>
+#include <cassert>
 #include <cwctype>
 #include <cwchar>
 #include <filesystem>
@@ -344,6 +345,23 @@ void MainWindow::open_tab_async(std::filesystem::path path) {
                              litepdf::core::Document::OpenError::Other), 0);
         }
     }).detach();
+}
+
+// #254: View > Fit Width / Fit Page. The mode setters already refit from the
+// stored viewport; apply_viewport() is the canvas's one fit entry (half slot and
+// pair page in a spread, full client otherwise) and stays as a defensive refit
+// for any path that leaves the stored viewport stale. A repeated command still
+// refits and re-kicks, as Ctrl+0 always did.
+void MainWindow::apply_fit_mode(litepdf::core::DocumentView::ZoomMode mode) {
+    using ZoomMode = litepdf::core::DocumentView::ZoomMode;
+    assert(mode != ZoomMode::Custom);   // Custom is not a fit mode
+    auto* view = active_view();
+    if (!view || !canvas_) return;
+    if (mode == ZoomMode::FitPage) view->set_zoom_mode_fit_page();
+    else                           view->set_zoom_mode_fit_width();
+    canvas_->apply_viewport();
+    kick_render(view->current_page(), litepdf::ui::KickReason::Zoom);
+    schedule_session_save();  // Phase 12: zoom mode changed
 }
 
 void MainWindow::kick_render(int page, litepdf::ui::KickReason reason) {
@@ -1889,6 +1907,17 @@ LRESULT MainWindow::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                     MF_BYCOMMAND | (v ? MF_ENABLED : MF_GRAYED);
                 EnableMenuItem(popup, IDM_VIEW_ROTATE_CW,  rotate_state);
                 EnableMenuItem(popup, IDM_VIEW_ROTATE_CCW, rotate_state);
+                // #254: the active tab's fit mode is checked; Custom, no tab or a
+                // failed tab checks neither. Never grayed (see the command arm).
+                using ZoomMode = litepdf::core::DocumentView::ZoomMode;
+                CheckMenuItem(popup, IDM_ZOOM_FIT_WIDTH,
+                              MF_BYCOMMAND
+                              | (v && v->zoom_mode() == ZoomMode::FitWidth
+                                     ? MF_CHECKED : MF_UNCHECKED));
+                CheckMenuItem(popup, IDM_ZOOM_FIT_PAGE,
+                              MF_BYCOMMAND
+                              | (v && v->zoom_mode() == ZoomMode::FitPage
+                                     ? MF_CHECKED : MF_UNCHECKED));
                 return 0;
             }
             // #52 Edit popup. TranslateAcceleratorW sends WM_INITMENUPOPUP
@@ -2188,23 +2217,15 @@ LRESULT MainWindow::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                         schedule_session_save();  // Phase 12: zoom changed
                     }
                     return 0;
-                case IDM_ZOOM_RESET: {
-                    if (auto* view = active_view(); view && canvas_) {
-                        // Ctrl+0 returns to the app default, which is FitWidth
-                        // again now that the wheel can reach the overflow.
-                        // The View menu ships no Fit Width / Fit Page items, so
-                        // this is the only mode control the user has.
-                        view->set_zoom_mode_fit_width();
-                        RECT rc; GetClientRect(canvas_->hwnd(), &rc);
-                        UINT dpi = GetDpiForWindow(hwnd);
-                        view->set_viewport(static_cast<float>(rc.right - rc.left),
-                                           static_cast<float>(rc.bottom - rc.top),
-                                           static_cast<float>(dpi));
-                        kick_render(view->current_page(), litepdf::ui::KickReason::Zoom);
-                        schedule_session_save();  // Phase 12: zoom mode changed
-                    }
+                // #254: View > Fit Width (Ctrl+0, the app default) and Fit Page
+                // (Ctrl+\). Neither is ever grayed: a grayed item swallows its
+                // accelerator, and the helper's null guard is the no-document case.
+                case IDM_ZOOM_FIT_WIDTH:
+                    apply_fit_mode(litepdf::core::DocumentView::ZoomMode::FitWidth);
                     return 0;
-                }
+                case IDM_ZOOM_FIT_PAGE:
+                    apply_fit_mode(litepdf::core::DocumentView::ZoomMode::FitPage);
+                    return 0;
                 // #52: Ctrl+C / Ctrl+A and the Edit menu. An edit control that
                 // holds the keyboard gets the key back as the message it would
                 // have handled. Anywhere else -- the canvas, the outline, the
@@ -2942,7 +2963,8 @@ int MainWindow::run(HINSTANCE hInstance, int nCmdShow,
         nullptr, menu_, hInstance, this);
     if (!hwnd_) return 1;
 
-    // Accelerators: Ctrl+O for Open; Ctrl+= / Ctrl+- / Ctrl+0 for zoom;
+    // Accelerators: Ctrl+O for Open; Ctrl+= / Ctrl+- for zoom; Ctrl+0 (Fit
+    // Width) and Ctrl+\ (Fit Page, #254) for the fit modes;
     // F5 toggles the outline pane; F4 reserved for the Phase 7 thumbnail
     // pane (registered now so the accelerator slot is taken — handler
     // lands in Phase 7 Task 8). Phase 5 adds tab management:
@@ -2957,7 +2979,8 @@ int MainWindow::run(HINSTANCE hInstance, int nCmdShow,
         { FCONTROL | FVIRTKEY, 'A',          IDM_EDIT_SELECT_ALL },
         { FCONTROL | FVIRTKEY, VK_OEM_PLUS,  IDM_ZOOM_IN       },  // Ctrl+=
         { FCONTROL | FVIRTKEY, VK_OEM_MINUS, IDM_ZOOM_OUT      },  // Ctrl+-
-        { FCONTROL | FVIRTKEY, '0',          IDM_ZOOM_RESET    },
+        { FCONTROL | FVIRTKEY, '0',          IDM_ZOOM_FIT_WIDTH },
+        { FCONTROL | FVIRTKEY, VK_OEM_5,     IDM_ZOOM_FIT_PAGE  },  // Ctrl+\ (#254)
         { FCONTROL | FVIRTKEY, 'G',          IDM_VIEW_GOTO_PAGE },  // #48
         { FVIRTKEY,            VK_F4,        IDM_VIEW_THUMBS   },
         { FVIRTKEY,            VK_F5,        IDM_VIEW_OUTLINE  },
