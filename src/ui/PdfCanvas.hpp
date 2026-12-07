@@ -709,6 +709,15 @@ private:
     // strip is shown and has a layout.
     void strip_after_change();
 
+    // (#168 spec D11) The last statement of strip_after_change: a live selection
+    // drag that holds the capture re-maps its extent from the last pointer
+    // position, as a move to that pixel would, so a wheel, key or zoom that moves
+    // the pages under a still pointer carries the selection along. The gesture
+    // counts as moved when the extent moved (extent_moved), so a press, a scroll
+    // and a release with no motion commit. A stale drag is left to
+    // cancel_stale_gesture.
+    void strip_remap_live_selection();
+
     // The strip's current-page setter: DocumentView::set_current_page, and the
     // page-change observer only when the page changed (spec 4.6) -- without
     // change_current_page's cancel_gesture (spec 3.4). Returns whether it changed.

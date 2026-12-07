@@ -710,3 +710,230 @@ TEST_CASE("PdfCanvas a strip selection carried to the spread paints nothing",
     CHECK(Access::paint_selection_pages(rig.canvas()).empty());
     CHECK(Access::selection_copy_text(rig.canvas()) == kThreePagesText);
 }
+
+// ---------------------------------------------------------------------------
+// Task 5: a strip change mid-drag re-maps the extent from the last pointer
+// position (D11), and Home and End do nothing during a live drag (D15).
+
+namespace {
+
+// The strip page whose layout rect holds client pixel row `y`. REQUIREs one.
+int page_under(Rig& rig, int y) {
+    const int n = Access::strip_layout(rig.canvas()).page_count();
+    for (int p = 0; p < n; ++p) {
+        const auto r = Access::strip_page_rect(rig.canvas(), p);
+        if (y >= r.y && y < r.y + r.h) return p;
+    }
+    FAIL("no strip page under y = " << y);
+    return -1;
+}
+
+// The live extent is where the pointer at `at` maps on page `q` now.
+void check_extent_at(Rig& rig, int q, Px at) {
+    CHECK(Access::live_extent_page(rig.canvas()) == q);
+    const auto want = Access::strip_page_point_at(rig.canvas(), q, at.x, at.y);
+    const auto got  = Access::live_extent(rig.canvas());
+    CHECK(got.x == Approx(want.x).margin(0.05));
+    CHECK(got.y == Approx(want.y).margin(0.05));
+}
+
+}  // namespace
+
+TEST_CASE("PdfCanvas a wheel mid-drag extends the selection without a move",
+          "[ui][canvas][selection]") {
+    // D11 / F1.
+    require_usual_wheel();
+    Rig rig(kWidth, kHeight, Layout::Single, kStrip1000);
+    strip1000_at(rig, 0.4f, 3);
+
+    const Px from = line_start(rig, 3);
+    press(rig, from);
+    const auto r4 = Access::strip_page_rect(rig.canvas(), 4);
+    const Px at{from.x, static_cast<int>(r4.y + r4.h) - 4};
+    move(rig, at);
+    REQUIRE(Access::live_extent_page(rig.canvas()) == 4);
+
+    const double before = Access::strip_scroll_y(rig.canvas());
+    Access::wheel(rig.canvas(), -120);
+    REQUIRE(Access::strip_scroll_y(rig.canvas()) > before);
+
+    const int q = page_under(rig, at.y);
+    CHECK(q >= 5);
+    check_extent_at(rig, q, at);
+    const std::vector<int> pages = span_pages(Access::live_selection(rig.canvas()));
+    std::vector<int> want;
+    for (int p = 3; p <= q; ++p) want.push_back(p);
+    CHECK(pages == want);
+}
+
+TEST_CASE("PdfCanvas press wheel and release with no motion commits the pages scrolled across",
+          "[ui][canvas][selection]") {
+    require_usual_wheel();
+    Rig rig(kWidth, kHeight, Layout::Single, kStrip1000);
+    strip1000_at(rig, 0.4f, 3);
+
+    const auto r4 = Access::strip_page_rect(rig.canvas(), 4);
+    const Px at{static_cast<int>(r4.x + r4.w * 0.5), static_cast<int>(r4.y + r4.h) - 4};
+    press(rig, at);
+    // At least 48 DIP even at one line a notch: past page 5's line.
+    for (int i = 0; i < 3; ++i) Access::wheel(rig.canvas(), -120);
+    release(rig, at);
+
+    const auto& sel = rig.view().selection();
+    REQUIRE(sel.has_value());
+    CHECK(sel->anchor.page == 4);
+    CHECK(sel->extent.page >= 5);
+    CHECK_FALSE(join_text(*sel).empty());
+}
+
+TEST_CASE("PdfCanvas a zoom mid-drag re-maps the extent through the new layout",
+          "[ui][canvas][selection]") {
+    Rig rig(kWidth, kHeight, Layout::Single, kStrip1000);
+    strip1000_at(rig, 0.4f, 3);
+
+    press(rig, line_start(rig, 3));
+    const Px at = line_end(rig, 4);
+    move(rig, at);
+
+    rig.view().set_zoom_pct(0.5f);
+    // MainWindow's zoom kick: the strip relayouts and ends in strip_after_change.
+    rig.strip_kick(KickReason::Zoom);
+    REQUIRE(Access::strip_layout(rig.canvas()).zoom_pct() == Approx(0.5));
+
+    const int q = page_under(rig, at.y);
+    check_extent_at(rig, q, at);
+
+    release(rig, at);
+    CHECK(rig.view().selection().has_value());
+}
+
+TEST_CASE("PdfCanvas an input that moves nothing leaves a still press a click",
+          "[ui][canvas][selection]") {
+    require_usual_wheel();
+    Rig rig(kWidth, kHeight, Layout::Single, kStrip1000);
+    strip1000_at(rig, 0.4f, 0);
+    REQUIRE(Access::strip_scroll_y(rig.canvas()) == 0.0);
+
+    const Px at = line_start(rig, 0);
+    press(rig, at);
+    const auto pressed = Access::live_extent(rig.canvas());
+    Access::wheel(rig.canvas(), 120);   // up, at the top: nothing moves
+
+    const auto now = Access::live_extent(rig.canvas());
+    CHECK(now.x == pressed.x);
+    CHECK(now.y == pressed.y);
+    CHECK(Access::live_extent_page(rig.canvas()) == 0);
+    CHECK_FALSE(Access::gesture_moved(rig.canvas()));
+
+    release(rig, at);
+    CHECK_FALSE(rig.view().selection().has_value());
+}
+
+TEST_CASE("PdfCanvas a rotated page's landing bitmap does not make a still press a drag",
+          "[ui][canvas][selection]") {
+    // D11's tolerance: the landing moves page 0's drawn rect from its layout rect
+    // to the bitmap's natural extent, 0.72 DIP at zoom 1.0, and at 270 degrees the
+    // local x is measured up from the drawn rect's bottom. A turn alone does not
+    // make the bitmap stale (the view turns it with a transform), so the press
+    // comes before page 0's first landing: no bitmap yet, the layout rect.
+    Rig rig(kWidth, kHeight, Layout::Single, kMarker);
+    rig.view().set_zoom_pct(1.0f);
+    rig.enter_strip();
+    rig.rotate(false);   // 270 degrees, page 0 not landed
+
+    const auto r = Access::strip_page_rect(rig.canvas(), 0);
+    REQUIRE_FALSE(Access::strip_slot_fresh(rig.canvas(), 0));
+    {
+        const auto d = Access::strip_drawn_rect(rig.canvas(), 0);
+        REQUIRE(d.w == static_cast<float>(r.w));
+        REQUIRE(d.h == static_cast<float>(r.h));
+    }
+    const int x0 = static_cast<int>(r.x) + 200;
+    const int y0 = static_cast<int>(r.y + 596.0) - 100;
+    Access::left_down(rig.canvas(), x0, y0);
+    REQUIRE(Access::gesture_live(rig.canvas()));
+    const auto pressed = Access::live_anchor(rig.canvas());
+
+    rig.land_strip(0);   // drawn rect: layout -> natural
+    REQUIRE(Access::strip_drawn_rect(rig.canvas(), 0).h == 596.0f);
+    Access::key(rig.canvas(), VK_LEFT);   // the page fits: a strip change that moves nothing
+
+    const auto now = Access::live_extent(rig.canvas());
+    CHECK(Access::live_extent_page(rig.canvas()) == 0);
+    const double dx = static_cast<double>(now.x) - pressed.x;
+    const double dy = static_cast<double>(now.y) - pressed.y;
+    const double d  = std::sqrt(dx * dx + dy * dy);
+    CHECK(d > 0.3);   // non-vacuous: the re-map did move the extent
+    CHECK(d <= 1.0);
+    CHECK_FALSE(Access::gesture_moved(rig.canvas()));
+
+    Access::left_up(rig.canvas(), x0, y0);
+    CHECK_FALSE(rig.view().selection().has_value());
+}
+
+TEST_CASE("PdfCanvas End and Home do nothing during a strip selection drag",
+          "[ui][canvas][selection]") {
+    // D15.
+    Rig rig(kWidth, kHeight, Layout::Single, kStrip1000);
+    strip1000_at(rig, 0.4f, 3);
+
+    press(rig, line_start(rig, 3));
+    const Px at = line_end(rig, 4);
+    move(rig, at);
+    const double scroll = Access::strip_scroll_y(rig.canvas());
+    const int    cur    = rig.view().current_page();
+    const int    ext    = Access::live_extent_page(rig.canvas());
+
+    for (const WPARAM vk : {static_cast<WPARAM>(VK_END), static_cast<WPARAM>(VK_HOME)}) {
+        Access::key(rig.canvas(), vk);
+        CHECK(Access::strip_scroll_y(rig.canvas()) == scroll);
+        CHECK(rig.view().current_page() == cur);
+        CHECK(Access::live_extent_page(rig.canvas()) == ext);
+    }
+
+    release(rig, at);
+    Access::key(rig.canvas(), VK_END);
+    CHECK(Access::strip_scroll_y(rig.canvas()) > scroll);
+    CHECK(rig.view().current_page() == 999);
+}
+
+TEST_CASE("PdfCanvas End scrolls during a stale selection drag", "[ui][canvas][selection]") {
+    // D15's capture condition: a drag that lost the capture is not live input.
+    Rig rig(kWidth, kHeight, Layout::Single, kStrip1000);
+    strip1000_at(rig, 0.4f, 3);
+
+    press(rig, line_start(rig, 3));
+    move(rig, line_end(rig, 4));
+    lose_capture_silently(rig.canvas());
+
+    const double scroll = Access::strip_scroll_y(rig.canvas());
+    Access::key(rig.canvas(), VK_END);
+    CHECK(Access::strip_scroll_y(rig.canvas()) > scroll);
+}
+
+TEST_CASE("PdfCanvas fifty wheel notches mid-drag add a viewport of pages at a time",
+          "[ui][canvas][selection]") {
+    // D15, R1: each re-map steps the extent by what one scroll brought on screen.
+    require_usual_wheel();
+    Rig rig(kWidth, kHeight, Layout::Single, kStrip1000);
+    strip1000_at(rig, 0.4f, 3);
+
+    press(rig, line_start(rig, 3));
+    move(rig, line_end(rig, 4));
+
+    RECT rc{};
+    REQUIRE(GetClientRect(rig.canvas().hwnd(), &rc));
+    const double viewport_h = static_cast<double>(rc.bottom - rc.top);
+    const int max_step = static_cast<int>(std::ceil(viewport_h / (316.8 + 8.0))) + 1;
+    CHECK(max_step == 4);
+
+    int prev = Access::live_extent_page(rig.canvas());
+    for (int i = 0; i < 50; ++i) {
+        Access::wheel(rig.canvas(), -120);
+        const int now = Access::live_extent_page(rig.canvas());
+        CHECK(now - prev <= max_step);
+        prev = now;
+    }
+    CHECK(Access::gesture_live(rig.canvas()));
+    CHECK(Access::live_extent_page(rig.canvas()) >= 6);
+}

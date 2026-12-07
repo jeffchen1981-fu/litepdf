@@ -88,6 +88,9 @@ struct PdfCanvasTestAccess {
     static bool gesture_live(const PdfCanvas& c) {
         return c.impl_->gesture.gesture() != Gesture::None;
     }
+    // Whether the live gesture counts as moved: past the click rectangle, or its
+    // extent moved by a strip re-map (#168 D11).
+    static bool gesture_moved(const PdfCanvas& c) { return c.impl_->gesture.moved(); }
 
     // A plain left press at client pixel (x, y). Without the capture,
     // cancel_stale_gesture ends the drag on the first move, so a press that began

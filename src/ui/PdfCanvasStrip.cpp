@@ -582,6 +582,18 @@ void PdfCanvas::strip_after_change() {
     // refresh_cursor acts only when the pointer is over the canvas or the
     // canvas holds the capture.
     refresh_cursor();
+    // #168 spec D11: last, once the layout, scroll and current page are final.
+    strip_remap_live_selection();
+}
+
+void PdfCanvas::strip_remap_live_selection() {
+    // spec D11: only a live drag that holds the capture; a stale one is left to
+    // cancel_stale_gesture.
+    if (impl_->gesture.gesture() != Gesture::Selecting || !impl_->live_selection
+        || !hwnd_ || GetCapture() != hwnd_) return;
+    const litepdf::core::SelEnd before = impl_->live_selection->extent;
+    strip_extend_to(impl_->drag.last_x_px, impl_->drag.last_y_px);
+    if (extent_moved(before, impl_->live_selection->extent)) impl_->gesture.mark_moved();
 }
 
 void PdfCanvas::strip_update_scrollbar() {
@@ -705,6 +717,13 @@ LRESULT PdfCanvas::strip_on_key(WPARAM key) {
         case VK_LEFT:  k = StripKey::Left;     break;
         case VK_RIGHT: k = StripKey::Right;    break;
         default:       return 0;
+    }
+    // #168 spec D15: Home and End would carry a live drag's extent to the
+    // document's ends in one step, so they do nothing while a selection drag
+    // holds the capture. A stale drag scrolls as usual.
+    if ((key == VK_HOME || key == VK_END)
+        && impl_->gesture.gesture() == Gesture::Selecting && GetCapture() == hwnd_) {
+        return 0;
     }
     impl_->strip_view.key(k);
     strip_after_change();
