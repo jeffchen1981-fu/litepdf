@@ -486,6 +486,12 @@ git commit -m "feat(ui): a strip selection drag crosses pages through a three-ha
      drag `corner_tl(1)` → middle of 2 → release; press `corner_tl(1)` again (page 1 is not the
      current page, so this press builds it); record the counter; move to the middle of 2: the
      counter grew by 1.
+  6. Added at execution (Task 2 review: Review Focus 1's "or back" was unpinned), on
+     `kStrip1000`: `"PdfCanvas a drag that flips back across the anchor drops the old side's
+     interior page"` — `strip1000_at(rig, 0.25f, 3)`; press `line_end(5)`, move to
+     `line_start(3)` (`span_pages == {3, 4, 5}`), then in one move to `line_end(6)`:
+     `span_pages == {5, 6}`. Release: `join_text == T(7)` (the anchor at page 5's line end gives
+     page 5 nothing going forward). Control: an erase loop that clears only `p > hi` fails it.
 
 - [ ] **Step 3: Run them.** Expected: rows 2 and 3 fail on the counter (a page re-entering the
   range is built again). Rows 1, 4 and 5 pass: a move within one page never rebuilds (the range
@@ -612,8 +618,9 @@ git commit -m "test(ui): a cross-page selection paints each shown page's part (#
      empty.
   3. `"PdfCanvas a zoom mid-drag re-maps the extent through the new layout"` — press
      `line_start(3)`, move to `line_end(4)`. `rig.view().set_zoom_pct(0.5f)`;
-     `rig.canvas().resubmit_current_page()` (the strip branch relayouts and ends in
-     `strip_after_change`). With `q` the page now under the pointer (as in row 1):
+     `Access::resubmit(c)` (a `CanvasRigAccess` seam over the private
+     `resubmit_current_page()`, the Ctrl+wheel path D11 names; its strip branch relayouts and
+     ends in `strip_after_change`). With `q` the page now under the pointer (as in row 1):
      `live_extent_page == q` and `live_extent == strip_page_point_at(c, q, x, y)` within 0.05 pt.
      Release at the same pixel: `selection()` has a value.
   4. `"PdfCanvas an input that moves nothing leaves a still press a click"` — `strip1000_at(rig,
@@ -621,10 +628,13 @@ git commit -m "test(ui): a cross-page selection paints each shown page's part (#
      at the top); `live_extent` equals the press point exactly, `CHECK_FALSE(gesture_moved)`;
      release at the same pixel: `CHECK_FALSE(selection().has_value())`.
   5. `"PdfCanvas a rotated page's landing bitmap does not make a still press a drag"` (D11
-     tolerance) — `kMarker` via `land_marker_strip`'s steps (zoom 1.0, `enter_strip`, land page
-     0), then `rig.rotate(false)` (270°; the bitmap is now stale, so page 0 is drawn through its
-     layout rect). Press as `test_canvas_rotation.cpp:551-555` does (`x0 = r.x + 200`,
-     `y0 = r.y + 596 - 100`). `rig.land_strip(0)` (drawn rect: layout → natural, 0.72 DIP).
+     tolerance) — `kMarker` at zoom 1.0, `enter_strip`, `rig.rotate(false)` (270°), and page 0
+     NOT landed yet, so it is drawn through its layout rect: `REQUIRE_FALSE(strip_slot_fresh(0))`
+     and the drawn rect equals the layout rect. (A turn alone does not stale a landed bitmap: the
+     view turns it with a D2D transform, #53. Measured at execution; the first draft landed page 0
+     before the turn and the extent never moved.) Press as `test_canvas_rotation.cpp:551-555`
+     does (`x0 = r.x + 200`, `y0 = r.y + 596 - 100`). `rig.land_strip(0)` (drawn rect: layout →
+     natural, 0.72 DIP).
      `Access::key(c, VK_LEFT)` (the page fits: a no-move `strip_after_change`). The extent moved
      by more than 0.3 pt and at most 1 pt from the press point (non-vacuous), and
      `CHECK_FALSE(gesture_moved)`. Release at the same pixel: no selection.
@@ -633,15 +643,18 @@ git commit -m "test(ui): a cross-page selection paints each shown page's part (#
      `live_extent_page`. `Access::key(c, VK_END)`: all three unchanged. The same for `VK_HOME`.
      Release, then `VK_END`: `strip_scroll_y` grew and `current_page() == 999`.
   7. `"PdfCanvas End scrolls during a stale selection drag"` (D15, capture condition) — press,
-     move, `lose_capture_silently(c)`; `VK_END`: `strip_scroll_y` grew.
+     move, `lose_capture_silently(c)`; `VK_END`: `strip_scroll_y` grew, and the live extent page
+     and point are unchanged (the re-map's capture clause; added at the task review).
   8. `"PdfCanvas fifty wheel notches mid-drag add a viewport of pages at a time"` (D15, R1) —
      press `line_start(3)`, move to `line_end(4)`; 50 × `Access::wheel(c, -120)`. After each, the
      extent page grew by at most `ceil(viewport_h / (316.8 + 8)) + 1` (= 4) over the previous one;
      at the end, the gesture is live and `extent.page >= 6`.
 
 - [ ] **Step 2: Run them.** Expected: rows 1, 2, 3 and 6 fail (no re-map; End scrolls and a later
-  re-map would extend), rows 4, 5 and 7 pass, row 8 fails (the extent never moves). Record which.
-  Row 4, 5 and 7's controls are the mutants in Step 6.
+  re-map would extend), rows 4 and 7 pass, row 5 fails on its own non-vacuity check (with no
+  re-map nothing moves the extent, so `d > 0.3` cannot hold), row 8 fails (the extent never
+  moves). Record which. Row 4 and 7's controls, and row 5's `gesture_moved` half, are the
+  mutants in Step 6.
 
 - [ ] **Step 3: Implement** `strip_remap_live_selection`, its call, and the D15 guard. Add the
   CHANGELOG entry.
