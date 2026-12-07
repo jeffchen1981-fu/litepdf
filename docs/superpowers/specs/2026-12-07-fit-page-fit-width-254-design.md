@@ -90,7 +90,9 @@ void MainWindow::apply_fit_mode(litepdf::core::DocumentView::ZoomMode mode) {
 ```
 
 - `apply_fit_mode` is declared private in `src/ui/MainWindow.hpp`, beside `kick_render`
-  (`MainWindow.hpp:66-72`). `MainWindow.cpp` has no `ZoomMode` alias at file scope (the existing
+  (`MainWindow.hpp:66-72`). The header includes `core/DocumentView.hpp` (MuPDF-free) in place of
+  its forward declaration of `DocumentView` (`:28`): a nested enum cannot be named through a forward
+  declaration (plan gate, Opus). `MainWindow.cpp` has no `ZoomMode` alias at file scope (the existing
   code spells `litepdf::core::DocumentView::ZoomMode` in full, `:1167-1170`), hence the local one.
 - It is called only with FitWidth or FitPage; the `assert` documents that in debug builds. Release
   builds take the `else` arm for Custom, which no caller passes.
