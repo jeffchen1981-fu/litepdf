@@ -57,6 +57,9 @@ struct PdfCanvasTestAccess {
     }
     static void pan_by(PdfCanvas& c, float dx, float dy) { c.pan_by(dx, dy); }
     static void wheel(PdfCanvas& c, int delta) { c.on_wheel_scroll(delta); }
+    // The Ctrl+wheel zoom's relayout: in the strip, relayout at the view's zoom,
+    // then strip_after_change (#168 spec D11).
+    static void resubmit(PdfCanvas& c) { c.resubmit_current_page(); }
     static void hwheel(PdfCanvas& c, int delta) {
         c.on_hwheel_scroll(delta, HWheelSource::Tilt);
     }

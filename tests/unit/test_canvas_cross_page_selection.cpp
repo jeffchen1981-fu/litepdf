@@ -796,8 +796,8 @@ TEST_CASE("PdfCanvas a zoom mid-drag re-maps the extent through the new layout",
     move(rig, at);
 
     rig.view().set_zoom_pct(0.5f);
-    // MainWindow's zoom kick: the strip relayouts and ends in strip_after_change.
-    rig.strip_kick(KickReason::Zoom);
+    // The Ctrl+wheel relayout: the strip relayouts and ends in strip_after_change.
+    Access::resubmit(rig.canvas());
     REQUIRE(Access::strip_layout(rig.canvas()).zoom_pct() == Approx(0.5));
 
     const int q = page_under(rig, at.y);
@@ -907,8 +907,16 @@ TEST_CASE("PdfCanvas End scrolls during a stale selection drag", "[ui][canvas][s
     lose_capture_silently(rig.canvas());
 
     const double scroll = Access::strip_scroll_y(rig.canvas());
+    const int    ext    = Access::live_extent_page(rig.canvas());
+    const auto   ext_pt = Access::live_extent(rig.canvas());
     Access::key(rig.canvas(), VK_END);
     CHECK(Access::strip_scroll_y(rig.canvas()) > scroll);
+    // D11: the re-map leaves a drag without the capture alone; the next move
+    // cancels it.
+    CHECK(Access::live_extent_page(rig.canvas()) == ext);
+    const auto now = Access::live_extent(rig.canvas());
+    CHECK(now.x == ext_pt.x);
+    CHECK(now.y == ext_pt.y);
 }
 
 TEST_CASE("PdfCanvas fifty wheel notches mid-drag add a viewport of pages at a time",
