@@ -414,7 +414,7 @@ TEST_CASE("PdfCanvas rotation: drag-select on the turned page copies the line",
 
     const auto& sel = rig.view().selection();
     REQUIRE(sel.has_value());
-    CHECK(sel->text_utf8 == kLineText);
+    CHECK(join_text(*sel) == kLineText);
 }
 
 TEST_CASE("PdfCanvas rotation: a selection survives the turn", "[canvas][rotation]") {
@@ -423,19 +423,23 @@ TEST_CASE("PdfCanvas rotation: a selection survives the turn", "[canvas][rotatio
     drag_select(rig, 0, kLineStartX, kLineEndX, kLineMidY);
     REQUIRE(rig.view().selection().has_value());
     const litepdf::core::TextSelection before = *rig.view().selection();
-    REQUIRE(before.text_utf8 == kLineText);
-    REQUIRE_FALSE(before.quads.empty());
+    REQUIRE(join_text(before) == kLineText);
+    const litepdf::core::PageSpan* before_span = before.span(before.anchor.page);
+    REQUIRE(before_span != nullptr);
+    REQUIRE_FALSE(before_span->quads.empty());
 
     turn(rig, true);
 
     const auto& after = rig.view().selection();
     REQUIRE(after.has_value());
-    CHECK(after->text_utf8 == before.text_utf8);
-    CHECK(after->page == before.page);
-    CHECK(after->quads.size() == before.quads.size());
+    CHECK(join_text(*after) == join_text(before));
+    CHECK(after->anchor.page == before.anchor.page);
+    const litepdf::core::PageSpan* after_span = after->span(after->anchor.page);
+    REQUIRE(after_span != nullptr);
+    CHECK(after_span->quads.size() == before_span->quads.size());
 
     // Just inside the first quad's top edge, half way along: above the glyphs.
-    const auto& q = before.quads[0];
+    const auto& q = before_span->quads[0];
     const auto pl = Access::placement(rig.canvas());
     const Px at = turned(pl, 1, (q.ul_x + q.ur_x) * 0.5f, q.ul_y + 1.0f);
     const std::uint32_t selected = pixel_at(rig.canvas(), at);

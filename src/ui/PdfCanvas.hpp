@@ -387,6 +387,11 @@ public:
 private:
     friend struct PdfCanvasTestAccess;   // tests/unit/CanvasRig.hpp
 
+    // The text Edit > Copy puts on the clipboard (#168, spec §3.4): a live
+    // drag's, else the active view's committed selection, else "". Apart from
+    // the clipboard, so tests can assert it without touching the user's.
+    std::string selection_copy_text() const;
+
     static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
     static void register_class_once(HINSTANCE hInstance);
     LRESULT handle_message(HWND, UINT, WPARAM, LPARAM);
@@ -564,15 +569,17 @@ private:
     // The selection on_paint draws, or null.
     const litepdf::core::TextSelection* painted_selection() const noexcept;
 
-    // Fills `sel`'s quads with the selection brush. (ox, oy) is the page's
-    // top-left in the target's current frame in DIPs -- (0, 0) under a page's
-    // turn (#53) -- and `pct` the DIPs per PDF point; draws nothing
-    // without the brush. Paged on_paint and the strip (#55) both call it.
-    void paint_selection_quads(const litepdf::core::TextSelection& sel,
+    // Fills one page's span of the selection (#168) with the selection brush.
+    // (ox, oy) is the page's top-left in the target's current frame in DIPs --
+    // (0, 0) under a page's turn (#53) -- and `pct` the DIPs per PDF point;
+    // draws nothing without the brush. Paged on_paint and the strip (#55) both
+    // call it, each with the span of the page it paints.
+    void paint_selection_quads(const litepdf::core::PageSpan& span,
                                float ox, float oy, float pct);
 
     // Starts a selection gesture on `page`, drawn at `pl`: clears the committed
-    // selection, takes `text` as the drag's text, captures the mouse, and in
+    // selection, takes `text` as the anchor page's handle in the drag's cache
+    // (#168 D8), gives the anchor page its span, captures the mouse, and in
     // Word or Line mode selects at press time (spec §4.2). The caller has
     // checked that `text` is valid and no gesture is live. The paged press and
     // the strip's press on the page under the cursor (#55, spec 7.1) share it.
@@ -599,22 +606,55 @@ private:
     // Returns whether it ended one.
     bool cancel_stale_gesture();
 
-    // End any live gesture WITHOUT committing, drop its text handle and release
-    // the capture. Never dereferences impl_->view: set_view calls it before
+    // End any live gesture WITHOUT committing, drop its text handles (up to
+    // three) and release the capture. Never dereferences impl_->view: set_view calls it before
     // repointing, on the tab-close path where the outgoing view is already
     // destroyed (spec §3.3). Safe to re-enter from WM_CAPTURECHANGED.
     void cancel_gesture();
 
-    // Recompute the live selection's highlight from its RAW anchor and extent.
+    // Recompute the live selection's highlight from its RAW anchor and extent
+    // (#168 spec §3.4 move step 3): the anchor and extent pages, quads only,
+    // from the drag's cached handles. Interior spans are left as they are.
     void refresh_live_selection();
 
     // Materialise the live selection -- quads and text -- into the active view.
     void commit_live_selection();
 
+    // (#168) A copy of the live selection with its anchor and extent pages
+    // materialised with text from the drag's cache; builds nothing.
+    litepdf::core::TextSelection live_with_end_text() const;
+
+    // (#168) `page`'s text for the drag: a share of the cached handle, or
+    // view->text_for(page). Empty when the build fails.
+    litepdf::core::Document::TextPage acquire_text(int page);
+
+    // (#168) The drag's cached handle for `page`, or an empty one.
+    const litepdf::core::Document::TextPage& drag_handle(int page) const noexcept;
+
+    // (#168 spec §3.4 move step 2) Moves the live extent to (page, pt), RAW,
+    // and updates the range when the page changed: pages that left lose their
+    // span, pages that entered as interior get a full span with text, and the
+    // handle cache keeps only the anchor, the extent and the previous extent (D8).
+    void extend_live_selection(int page, litepdf::core::SelPoint pt);
+
+    // (#168) The strip's move steps 1-4 from client pixel (x, y): the pointer's y
+    // clamped to the viewport, the nearest visible page (D9), the point through
+    // that page's drawn rect at the layout zoom (D10), the range update, the
+    // refresh and the invalidate. No-op unless the strip is active and a
+    // selection is live.
+    void strip_extend_to(int x_px, int y_px);
+
     // Client pixels -> a clamped point on the page drawn at `page`, the page's
     // drawn rect in the view frame: the point is turned back into the page's
-    // local frame first (#53, spec 3.5).
+    // local frame first (#53, spec 3.5). Converts to DIPs and calls
+    // page_point_at_dip.
     litepdf::core::SelPoint page_point_at(int x_px, int y_px, const Placement& page) const;
+
+    // The same from canvas DIPs. The zoom is the strip layout's when the strip
+    // has one (#168 D10: what strip_drawn_rect is built at), else
+    // shown_page_pct(current page).
+    litepdf::core::SelPoint page_point_at_dip(float x_dip, float y_dip,
+                                              const Placement& page) const;
 
     // True when the painted content overflows the viewport on either axis --
     // when pan_by can move anything at all, except while bitmap_is_stale(),
@@ -668,6 +708,15 @@ private:
     // strip_update_scrollbar and strip_reschedule return at once unless the
     // strip is shown and has a layout.
     void strip_after_change();
+
+    // (#168 spec D11) The last statement of strip_after_change: a live selection
+    // drag that holds the capture re-maps its extent from the last pointer
+    // position, as a move to that pixel would, so a wheel, key or zoom that moves
+    // the pages under a still pointer carries the selection along. The gesture
+    // counts as moved when the extent moved (extent_moved), so a press, a scroll
+    // and a release with no motion commit. A stale drag is left to
+    // cancel_stale_gesture.
+    void strip_remap_live_selection();
 
     // The strip's current-page setter: DocumentView::set_current_page, and the
     // page-change observer only when the page changed (spec 4.6) -- without

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """
 Generate tests/fixtures/damaged-pages.pdf: eight pages, some of which cannot be
-looked up, for the code that sizes and pairs pages.
+looked up, for the code that sizes and pairs pages. Also generates
+tests/fixtures/damaged-pages-text.pdf, the same pages with one line of text on
+each good page, for the code that selects text across pages (#168).
 
   Page | Spread | Size (pt)
   idx  | slot   |
@@ -23,6 +25,10 @@ damaged in this way, because opening a document looks page 0 up and fails there
 (#119).
 
 Every good page is a solid colour, so a screen capture shows which one landed.
+In the text variant each good page also draws, after its fill, the line
+"Damaged fixture page <index + 1>." in black Helvetica 12 at x = 40, 60 pt below
+the top (about 131 pt wide, so it fits page 4's 300 pt). damaged-pages.pdf stays
+byte-identical: existing tests pin its pages and colours.
 
 Written by hand with no PDF library, like generate-page-size-fixture.py: the
 bytes depend on nothing but this file.
@@ -44,11 +50,11 @@ PAGES = [
 ]
 
 
-def build():
+def build(with_text=False):
     bodies = {}
     kids = []
     number = 3
-    for page in PAGES:
+    for index, page in enumerate(PAGES):
         kids.append(number)
         if page is None:
             bodies[number] = (
@@ -59,9 +65,19 @@ def build():
             continue
         width, height, colour = page
         stream = f"{colour} rg 0 0 {width} {height} re f\n".encode("ascii")
+        resources = "<< >>"
+        if with_text:
+            stream += (
+                f"BT 0 g /F1 12 Tf 40 {height - 60} Td "
+                f"(Damaged fixture page {index + 1}.) Tj ET\n"
+            ).encode("ascii")
+            resources = (
+                "<< /Font << /F1 << /Type /Font /Subtype /Type1 "
+                "/BaseFont /Helvetica >> >> >>"
+            )
         bodies[number] = (
             f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] "
-            f"/Resources << >> /Contents {number + 1} 0 R >>"
+            f"/Resources {resources} /Contents {number + 1} 0 R >>"
         ).encode("ascii")
         bodies[number + 1] = (
             f"<< /Length {len(stream)} >>\nstream\n".encode("ascii")
@@ -94,10 +110,11 @@ def build():
 
 def main():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    path = os.path.join(root, "tests", "fixtures", "damaged-pages.pdf")
-    with open(path, "wb") as f:
-        f.write(build())
-    print(f"wrote {path}")
+    for name, with_text in (("damaged-pages.pdf", False), ("damaged-pages-text.pdf", True)):
+        path = os.path.join(root, "tests", "fixtures", name)
+        with open(path, "wb") as f:
+            f.write(build(with_text))
+        print(f"wrote {path}")
 
 
 if __name__ == "__main__":

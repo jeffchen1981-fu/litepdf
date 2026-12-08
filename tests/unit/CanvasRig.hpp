@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -56,6 +57,9 @@ struct PdfCanvasTestAccess {
     }
     static void pan_by(PdfCanvas& c, float dx, float dy) { c.pan_by(dx, dy); }
     static void wheel(PdfCanvas& c, int delta) { c.on_wheel_scroll(delta); }
+    // The Ctrl+wheel zoom's relayout: in the strip, relayout at the view's zoom,
+    // then strip_after_change (#168 spec D11).
+    static void resubmit(PdfCanvas& c) { c.resubmit_current_page(); }
     static void hwheel(PdfCanvas& c, int delta) {
         c.on_hwheel_scroll(delta, HWheelSource::Tilt);
     }
@@ -87,6 +91,9 @@ struct PdfCanvasTestAccess {
     static bool gesture_live(const PdfCanvas& c) {
         return c.impl_->gesture.gesture() != Gesture::None;
     }
+    // Whether the live gesture counts as moved: past the click rectangle, or its
+    // extent moved by a strip re-map (#168 D11).
+    static bool gesture_moved(const PdfCanvas& c) { return c.impl_->gesture.moved(); }
 
     // A plain left press at client pixel (x, y). Without the capture,
     // cancel_stale_gesture ends the drag on the first move, so a press that began
@@ -97,6 +104,10 @@ struct PdfCanvasTestAccess {
     }
     static void mouse_move(PdfCanvas& c, int x, int y) { c.on_mouse_move(x, y); }
     static void left_up(PdfCanvas& c, int x, int y) { c.on_left_button_up(x, y); }
+    // A press whose message is WM_LBUTTONDBLCLK (#168).
+    static void left_double(PdfCanvas& c, int x, int y) { c.on_left_button_down(true, x, y); }
+    // The text Edit > Copy would put on the clipboard, without touching it (#168).
+    static std::string selection_copy_text(const PdfCanvas& c) { return c.selection_copy_text(); }
 
     // The painted extent and its origin, in canvas DIPs. REQUIREs there is one.
     static PdfCanvas::ContentBox content_extent(const PdfCanvas& c) {
@@ -137,11 +148,30 @@ struct PdfCanvasTestAccess {
     // The live selection's two raw points. REQUIREs a live selection.
     static litepdf::core::SelPoint live_anchor(const PdfCanvas& c) {
         REQUIRE(c.impl_->live_selection.has_value());
-        return c.impl_->live_selection->anchor;
+        return c.impl_->live_selection->anchor.pt;
     }
     static litepdf::core::SelPoint live_extent(const PdfCanvas& c) {
         REQUIRE(c.impl_->live_selection.has_value());
-        return c.impl_->live_selection->extent;
+        return c.impl_->live_selection->extent.pt;
+    }
+    // The pages the live selection's two ends are on (#168). REQUIRE a live
+    // selection.
+    static int live_anchor_page(const PdfCanvas& c) {
+        REQUIRE(c.impl_->live_selection.has_value());
+        return c.impl_->live_selection->anchor.page;
+    }
+    static int live_extent_page(const PdfCanvas& c) {
+        REQUIRE(c.impl_->live_selection.has_value());
+        return c.impl_->live_selection->extent.page;
+    }
+    // The live selection itself (#168 PR 2). REQUIREs one.
+    static const litepdf::core::TextSelection& live_selection(const PdfCanvas& c) {
+        REQUIRE(c.impl_->live_selection.has_value());
+        return *c.impl_->live_selection;
+    }
+    // The text handles the live drag holds (spec D8: at most three).
+    static std::size_t drag_cache_size(const PdfCanvas& c) {
+        return c.impl_->drag.handles.size();
     }
 
     // The tallest bitmap this canvas's target takes. A GPU's limit is 16384; the
@@ -151,6 +181,13 @@ struct PdfCanvasTestAccess {
         ID2D1HwndRenderTarget* const rt = c.impl_->rt.Get();
         REQUIRE(rt != nullptr);
         return static_cast<int>(rt->GetMaximumBitmapSize());
+    }
+
+    // Paint, then the pages whose selection span that paint drew with at least one
+    // quad (#168, PR-R3).
+    static std::vector<int> paint_selection_pages(PdfCanvas& c) {
+        SendMessageW(c.hwnd(), WM_PAINT, 0, 0);
+        return c.impl_->painted_selection_pages;
     }
 
     // Paint, then read one pixel back from the render target as 0x00RRGGBB. Reads
@@ -204,6 +241,8 @@ inline constexpr int kHeight = 850;
 
 inline constexpr const char* kPairs   = "tests/fixtures/spread-pairs.pdf";
 inline constexpr const char* kDamaged = "tests/fixtures/damaged-pages.pdf";
+// kDamaged with a line of text on each good page: pages 0, 1, 4, 7 readable with text; 2, 3, 5, 6 fail.
+inline constexpr const char* kDamagedText = "tests/fixtures/damaged-pages-text.pdf";
 inline constexpr const char* kLarge   = "tests/fixtures/large.pdf";
 // Pages of unequal widths, unlike kPairs, whose pages are all 420 pt wide.
 inline constexpr const char* kUnequal = "tests/fixtures/spread-unequal.pdf";
@@ -528,6 +567,31 @@ inline constexpr std::uint32_t kBlack  = 0x00000000u;
 // not the page, the chrome or the antialiased edge of either.
 inline bool is_dark(std::uint32_t px) {
     return ((px >> 16) & 0xFFu) < 0x40u && ((px >> 8) & 0xFFu) < 0x40u && (px & 0xFFu) < 0x40u;
+}
+
+namespace detail {
+inline WNDPROC g_silent_capture_prev = nullptr;
+inline LRESULT CALLBACK drop_capture_changed(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_CAPTURECHANGED) return 0;
+    return CallWindowProcW(g_silent_capture_prev, h, m, w, l);
+}
+}  // namespace detail
+
+// PR-R4: a stale gesture, as after a SetCapture that did not take. The canvas
+// loses the capture without hearing of it: its window procedure is swapped for
+// one that drops WM_CAPTURECHANGED around the ReleaseCapture, then restored. The
+// gesture stays live without the capture.
+inline void lose_capture_silently(PdfCanvas& c) {
+    REQUIRE(GetCapture() == c.hwnd());
+    detail::g_silent_capture_prev = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(
+        c.hwnd(), GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&detail::drop_capture_changed)));
+    REQUIRE(detail::g_silent_capture_prev != nullptr);
+    ReleaseCapture();
+    SetWindowLongPtrW(c.hwnd(), GWLP_WNDPROC,
+                      reinterpret_cast<LONG_PTR>(detail::g_silent_capture_prev));
+    detail::g_silent_capture_prev = nullptr;
+    REQUIRE(GetCapture() != c.hwnd());
+    REQUIRE(Access::gesture_live(c));
 }
 
 // The search hit on kMarker's word.

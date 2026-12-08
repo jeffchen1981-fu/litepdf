@@ -332,6 +332,11 @@ public:
     // when the build fails; callers must tolerate that.
     [[nodiscard]] Document::TextPage text_for(int page);
 
+    // (#168) text_for calls that reached Document::text_page -- a build,
+    // successful or not -- counted just before the call. A share of the
+    // slot does not count. UI thread only; test observability.
+    [[nodiscard]] std::size_t sync_text_builds() const noexcept;
+
     // The page whose text a queued P0 may still build, -1 for none. Read by
     // the continuous strip's text request (#55, spec 5.2) and by the tests.
     [[nodiscard]] int pending_text_page() const noexcept;

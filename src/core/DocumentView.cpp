@@ -160,6 +160,8 @@ struct DocumentView::Impl {
     // same object. Every write is a relaxed store on the UI thread; the
     // worker reads it with a relaxed load (spec §3.5).
     std::shared_ptr<std::atomic<int>> text_wanted;
+    // (#168) text_for calls that reached Document::text_page. UI thread only.
+    std::size_t sync_text_builds = 0;
 
     // Declared LAST so it destructs FIRST — see order contract above.
     // The SearchSession holds non-owning refs to `doc` and to the
@@ -699,6 +701,7 @@ void DocumentView::offer_text(Document::TextPage t) {
 Document::TextPage DocumentView::text_for(int page) {
     // Shares, never moves out: the slot keeps its handle for the next press.
     if (has_text_for(page)) return impl_->text_slot.share();
+    ++impl_->sync_text_builds;
     Document::TextPage built = impl_->doc.text_page(static_cast<std::size_t>(page));
     // The slot holds only the current page's, and it is empty here: a full
     // slot always holds the current page, which has_text_for just ruled out.
@@ -708,6 +711,10 @@ Document::TextPage DocumentView::text_for(int page) {
         return impl_->text_slot.share();
     }
     return built;
+}
+
+std::size_t DocumentView::sync_text_builds() const noexcept {
+    return impl_->sync_text_builds;
 }
 
 int DocumentView::pending_text_page() const noexcept {
