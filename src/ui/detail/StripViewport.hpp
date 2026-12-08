@@ -228,6 +228,27 @@ public:
         return std::nullopt;
     }
 
+    // spec D9 + PR-R1: viewport-relative y, clamped to [0, viewport_h()], mapped to the
+    // nearest page of visible() by vertical distance (0 inside [top, bottom]); on a tie,
+    // the earlier page. Nullopt with no layout or nothing visible.
+    std::optional<int> extent_page_at(double y) const {
+        const StripRange v = visible();
+        if (!has_layout() || v.empty()) return std::nullopt;
+        const double doc_y = scroll_y_ + std::clamp(y, 0.0, vp_h_);
+        std::optional<int> best;
+        double best_dist = 0;
+        for (int p = v.first; p <= v.last; ++p) {
+            const double top = layout_.top(p);
+            const double bottom = top + layout_.height(p);
+            const double dist = doc_y < top ? top - doc_y : (doc_y > bottom ? doc_y - bottom : 0.0);
+            if (!best || dist < best_dist) {
+                best = p;
+                best_dist = dist;
+            }
+        }
+        return best;
+    }
+
     // spec 7.4: the pages a background tab keeps. V capped at the L1 count `cap`,
     // largest visible area first, the current page first (visible_by_area's order).
     std::vector<int> retained_for_background(std::size_t cap) const {

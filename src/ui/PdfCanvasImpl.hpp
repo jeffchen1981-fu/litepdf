@@ -24,6 +24,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <vector>
 
 namespace litepdf::ui {
@@ -171,10 +172,20 @@ struct PdfCanvas::Impl {
     // truth for "is a drag in progress" -- there is no separate flag (spec §4.2).
     GestureState                  gesture;
     ClickCounter                  clicks;
-    // The page's text, held only while a selection gesture is live.
-    // Escrow-backed, so it stays safe to drop even if closing the tab destroys
-    // its Document mid-drag (spec §3.3).
-    litepdf::core::Document::TextPage drag_text;
+    // #168: what a selection gesture holds, only while it is live. The text
+    // handles are escrow-backed, so they stay safe to drop even if closing the
+    // tab destroys their Document mid-drag (text-selection spec §3.3).
+    struct DragText {
+        // spec D8: anchor, extent and previous extent; at most three handles.
+        std::map<int, litepdf::core::Document::TextPage> handles;
+        // spec D8: every page whose build failed in this gesture; never trimmed,
+        // cleared only with the whole DragText.
+        std::set<int> failed;
+        // spec §3.4 last_pointer_px: the last press or move the drag received, client px.
+        int last_x_px = 0;
+        int last_y_px = 0;
+    };
+    DragText drag;
     // The selection being dragged out. Painted INSTEAD of the view's committed
     // selection while a gesture is live, and simply discarded on cancel --
     // which is what leaves a double click's committed word intact when a
@@ -189,6 +200,9 @@ struct PdfCanvas::Impl {
     // #135: the hits the last paint drew -- overlay_hits() as of that paint --
     // so on_search_hits_changed can tell whether another paint would differ.
     std::vector<litepdf::core::SearchSession::Hit> painted_hits;
+    // #168 (PR-R3), test observability only: the pages whose selection span the
+    // last paint drew with at least one quad. Nothing reads it in production.
+    std::vector<int> painted_selection_pages;
 
     // (Phase 8 D7) chrome polarity. Default off (light); flipped on
     // Ctrl+Shift+I via the active view's set_invert_colors handler.

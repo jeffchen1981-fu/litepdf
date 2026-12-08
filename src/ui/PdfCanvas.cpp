@@ -44,14 +44,14 @@ namespace {
 constexpr wchar_t kCanvasClassName[] = L"LitePDFPdfCanvas";
 std::once_flag g_class_registered;
 
-// #168: the anchor page's part of `sel`, from that page's handle, through the
-// range builder (span_ends, then materialize_span); an empty span when the page
-// has no part (D3). Every PR 1 selection is on one page, the anchor's.
-litepdf::core::PageSpan anchor_page_span(const litepdf::core::TextSelection& sel,
-                                         const litepdf::core::Document::TextPage& text,
-                                         bool with_text) {
+// #168: `page`'s part of `sel`, from that page's handle, through the range
+// builder (span_ends, then materialize_span); an empty span when the page has no
+// part (D3), or no text where its part needs the page's own range.
+litepdf::core::PageSpan page_span(const litepdf::core::TextSelection& sel, int page,
+                                  const litepdf::core::Document::TextPage& text,
+                                  bool with_text) {
     litepdf::core::SpanEnds ends;
-    if (!litepdf::core::span_ends(sel, sel.anchor.page, text, ends)) return {};
+    if (!litepdf::core::span_ends(sel, page, text, ends)) return {};
     return litepdf::core::materialize_span(text, ends, sel.mode, with_text);
 }
 
@@ -679,8 +679,9 @@ bool PdfCanvas::shown_page_height(int page, float& out) const {
 float PdfCanvas::shown_page_pct(int page) const {
     if (!impl_ || !impl_->view) return 1.0f;
     const float pct = impl_->view->zoom_pct();
-    // The strip places its pages from its own layout (a press there comes
-    // through page_point_at too), whatever a paged slot may still hold.
+    // The strip places its pages from its own layout, whatever a paged slot
+    // may still hold. (A strip press or drag maps at the layout's own zoom
+    // instead, #168 D10.)
     if (layout() == LayoutKind::Strip) return pct;
     ID2D1Bitmap* const bm = hwnd_ ? shown_bitmap(page) : nullptr;
     if (!bm) return pct;
@@ -811,7 +812,7 @@ void PdfCanvas::select_all() {
     sel.anchor = {page, first};
     sel.extent = {page, last};
     sel.mode   = litepdf::core::SelectMode::Chars;
-    sel.spans[page] = anchor_page_span(sel, text, true);
+    sel.spans[page] = page_span(sel, page, text, true);
     impl_->view->set_selection(std::move(sel));
     if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -825,11 +826,10 @@ std::string PdfCanvas::selection_copy_text() const {
     // the capture, TranslateAcceleratorW sends no WM_COMMAND even for an enabled
     // item (live-probed 2026-09-23).
     if (has_live_selection()) {
-        // The live drag holds quads only (spec §3.4): materialise its page with
-        // text into a copy.
-        litepdf::core::TextSelection sel = *impl_->live_selection;
-        sel.spans[sel.anchor.page] = anchor_page_span(sel, impl_->drag_text, true);
-        return litepdf::core::join_text(sel);
+        // The live drag's end pages hold quads only (spec §3.4): materialise
+        // them with text, from the cache, into a copy. Interior spans already
+        // hold their text, so this builds nothing (R1).
+        return litepdf::core::join_text(live_with_end_text());
     }
     if (const auto& sel = impl_->view->selection()) return litepdf::core::join_text(*sel);
     return {};
@@ -843,25 +843,36 @@ void PdfCanvas::copy_selection_to_clipboard() const {
 }
 
 bool PdfCanvas::has_live_selection() const noexcept {
-    return impl_ && impl_->live_selection && impl_->drag_text.valid();
+    return impl_ && impl_->live_selection &&
+           drag_handle(impl_->live_selection->anchor.page).valid();
 }
 
 litepdf::core::SelPoint PdfCanvas::page_point_at(int x_px, int y_px,
                                                  const Placement& page) const {
+    const float dpi = static_cast<float>(GetDpiForWindow(hwnd_));
+    return page_point_at_dip(client_px_to_dip(static_cast<float>(x_px), dpi),
+                             client_px_to_dip(static_cast<float>(y_px), dpi), page);
+}
+
+litepdf::core::SelPoint PdfCanvas::page_point_at_dip(float x_dip, float y_dip,
+                                                     const Placement& page) const {
     using litepdf::core::ViewPoint;
     using litepdf::core::ViewRect;
-    const float dpi = static_cast<float>(GetDpiForWindow(hwnd_));
     // (#53, spec 3.5) Back through the page's turn into its local frame, where
     // the page's top-left is (0, 0) and the clamp runs on the unturned extent.
     const litepdf::core::Rotation rot = view_rotation();
     const ViewPoint local = litepdf::core::view_to_local(
-        ViewPoint{client_px_to_dip(static_cast<float>(x_px), dpi),
-                  client_px_to_dip(static_cast<float>(y_px), dpi)},
-        rot, ViewRect{page.x, page.y, page.w, page.h});
+        ViewPoint{x_dip, y_dip}, rot, ViewRect{page.x, page.y, page.w, page.h});
     const litepdf::core::ViewSize u = litepdf::core::view_size(page.w, page.h, rot);
-    return canvas_dip_to_page_point(local.x, local.y, Placement{0.0f, 0.0f, u.w, u.h},
-                                    impl_->view ? shown_page_pct(impl_->view->current_page())
-                                                : 1.0f);
+    // #168 D10: in the strip, the zoom its layout -- and so strip_drawn_rect --
+    // was built at, never a view zoom whose relayout has not run yet.
+    float pct = 1.0f;
+    if (layout() == LayoutKind::Strip && impl_->strip_view.has_layout()) {
+        pct = static_cast<float>(impl_->strip_view.layout().zoom_pct());
+    } else if (impl_->view) {
+        pct = shown_page_pct(impl_->view->current_page());
+    }
+    return canvas_dip_to_page_point(local.x, local.y, Placement{0.0f, 0.0f, u.w, u.h}, pct);
 }
 
 void PdfCanvas::cancel_gesture() {
@@ -870,7 +881,7 @@ void PdfCanvas::cancel_gesture() {
     // through WM_CAPTURECHANGED, which must find nothing left to cancel.
     if (impl_->gesture.abort() == Gesture::None) return;
     impl_->live_selection.reset();
-    impl_->drag_text = litepdf::core::Document::TextPage{};
+    impl_->drag = Impl::DragText{};
     if (hwnd_ && GetCapture() == hwnd_) ReleaseCapture();
     if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -889,16 +900,100 @@ bool PdfCanvas::cancel_stale_gesture() {
 }
 
 void PdfCanvas::refresh_live_selection() {
-    if (!impl_->live_selection || !impl_->drag_text.valid()) return;
+    if (!has_live_selection()) return;
     auto& sel = *impl_->live_selection;
-    // Quads only: a move needs nothing more (spec §3.4).
-    sel.spans[sel.anchor.page] = anchor_page_span(sel, impl_->drag_text, false);
+    // Quads only: a move needs nothing more (spec §3.4 step 3). Interior spans
+    // were materialised with text as they entered and do not change.
+    const int a = sel.anchor.page, e = sel.extent.page;
+    sel.spans[a] = page_span(sel, a, drag_handle(a), false);
+    if (e != a) sel.spans[e] = page_span(sel, e, drag_handle(e), false);
+}
+
+litepdf::core::TextSelection PdfCanvas::live_with_end_text() const {
+    litepdf::core::TextSelection sel = *impl_->live_selection;
+    const int a = sel.anchor.page, e = sel.extent.page;
+    sel.spans[a] = page_span(sel, a, drag_handle(a), true);
+    if (e != a) sel.spans[e] = page_span(sel, e, drag_handle(e), true);
+    return sel;
+}
+
+litepdf::core::Document::TextPage PdfCanvas::acquire_text(int page) {
+    const auto it = impl_->drag.handles.find(page);
+    if (it != impl_->drag.handles.end()) return it->second.share();
+    // A page that failed to build in this drag is not tried again until the
+    // next one (spec D8): the gesture keeps going over it with an empty span.
+    if (impl_->drag.failed.count(page) != 0) return {};
+    auto t = impl_->view->text_for(page);
+    if (!t.valid()) impl_->drag.failed.insert(page);
+    return t;
+}
+
+const litepdf::core::Document::TextPage& PdfCanvas::drag_handle(int page) const noexcept {
+    static const litepdf::core::Document::TextPage empty;
+    const auto it = impl_->drag.handles.find(page);
+    return it != impl_->drag.handles.end() ? it->second : empty;
+}
+
+void PdfCanvas::extend_live_selection(int page, litepdf::core::SelPoint pt) {
+    auto& sel = *impl_->live_selection;
+    auto& d   = impl_->drag;
+    const int a = sel.anchor.page, old_e = sel.extent.page;
+    sel.extent.pt = pt;                                // RAW (D1)
+    if (page == old_e) return;
+    const int old_lo = sel.lo_page(), old_hi = sel.hi_page();
+    sel.extent.page = page;
+    const int lo = sel.lo_page(), hi = sel.hi_page();
+    // Pages that left [lo, hi] lose their entry.
+    for (int p = old_lo; p <= old_hi; ++p) {
+        if (p < lo || p > hi) sel.spans.erase(p);
+    }
+    // Trim to anchor, extent and previous extent (old_e, D8) BEFORE acquiring, so the
+    // cache never holds a fourth handle, even for a moment.
+    for (auto it = d.handles.begin(); it != d.handles.end();) {
+        const int k = it->first;
+        it = (k == a || k == page || k == old_e) ? std::next(it) : d.handles.erase(it);
+    }
+    // The new extent keeps a handle: cached, or built now (a shrink rebuilds a
+    // dropped one, R8).
+    if (d.handles.find(page) == d.handles.end()) {
+        if (auto t = acquire_text(page); t.valid()) d.handles.emplace(page, std::move(t));
+    }
+    // The old extent, now interior: a full span with text from its handle.
+    if (old_e > lo && old_e < hi) {
+        sel.spans[old_e] = page_span(sel, old_e, drag_handle(old_e), true);
+    }
+    // Pages entering as interior: built, materialised with text, the handle
+    // dropped at once.
+    for (int p = lo + 1; p < hi; ++p) {
+        if (p >= old_lo && p <= old_hi) continue;      // already in range
+        const auto t = acquire_text(p);
+        sel.spans[p] = page_span(sel, p, t, true);
+    }
+}
+
+void PdfCanvas::strip_extend_to(int x_px, int y_px) {
+    if (!strip_active() || !impl_->live_selection) return;
+    const float dpi   = static_cast<float>(GetDpiForWindow(hwnd_));
+    const float x_dip = client_px_to_dip(static_cast<float>(x_px), dpi);
+    const float y_dip = client_px_to_dip(static_cast<float>(y_px), dpi);
+    // D9: the nearest page on screen to the pointer's y clamped to the viewport,
+    // so a gap never freezes the extent and a pointer past the canvas edge
+    // selects to the edge of what is on screen.
+    const std::optional<int> page = impl_->strip_view.extent_page_at(y_dip);
+    if (!page) return;
+    const float y_clamped =
+        std::clamp(y_dip, 0.0f, static_cast<float>(impl_->strip_view.viewport_h()));
+    // (#53) Through that page's drawn rect, as the press was; RAW (spec §2).
+    const litepdf::core::SelPoint pt =
+        page_point_at_dip(x_dip, y_clamped, strip_drawn_rect(*page));
+    extend_live_selection(*page, pt);
+    refresh_live_selection();
+    InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
 void PdfCanvas::commit_live_selection() {
-    if (!impl_->view || !impl_->live_selection || !impl_->drag_text.valid()) return;
-    litepdf::core::TextSelection sel = *impl_->live_selection;
-    sel.spans[sel.anchor.page] = anchor_page_span(sel, impl_->drag_text, true);
+    if (!impl_->view || !has_live_selection()) return;
+    litepdf::core::TextSelection sel = live_with_end_text();
     if (litepdf::core::join_text(sel).empty()) {
         // Nothing under the gesture. Keeping an empty selection would enable
         // Copy for nothing.
@@ -984,13 +1079,19 @@ void PdfCanvas::begin_selection(int page, const Placement& pl,
     const litepdf::core::SelPoint pt = page_point_at(x_px, y_px, pl);
     impl_->view->clear_selection();
     impl_->gesture.begin_select(mode, x_px, y_px);
-    impl_->drag_text = std::move(text);
+    impl_->drag.handles[page] = std::move(text);
+    impl_->drag.last_x_px = x_px;
+    impl_->drag.last_y_px = y_px;
 
     litepdf::core::TextSelection live;
     live.anchor = {page, pt};
     live.extent = {page, pt};
     live.mode   = mode;
     impl_->live_selection = std::move(live);
+    // The anchor page has its span from the press, in every mode (spec §3.4
+    // Press): a Chars press's is the degenerate (pt, pt) range, with no quads,
+    // and a text-less page's is empty.
+    refresh_live_selection();
     SetCapture(hwnd_);
     // No WM_SETCURSOR arrives while this window holds the capture, so a drag
     // started in the margin would otherwise keep the arrow throughout.
@@ -1001,7 +1102,6 @@ void PdfCanvas::begin_selection(int page, const Placement& pl,
         // never crosses the drag threshold, so waiting for the release would
         // leave nothing to tell "select this word" from "click to clear"
         // (spec §4.2). A following drag extends it in the same mode.
-        refresh_live_selection();
         commit_live_selection();
     }
     InvalidateRect(hwnd_, nullptr, FALSE);
@@ -1027,18 +1127,18 @@ void PdfCanvas::on_mouse_move(int x_px, int y_px) {
     }
     if (impl_->gesture.gesture() != Gesture::Selecting || !impl_->live_selection) return;
     impl_->gesture.move(x_px, y_px, pointer_metrics(hwnd_));
-    Placement pl;
+    impl_->drag.last_x_px = x_px;
+    impl_->drag.last_y_px = y_px;
     if (layout() == LayoutKind::Strip) {
-        // #55, spec 7.1: the START page's placement, recomputed on every move,
-        // so after a scroll or zoom mid-drag the pointer maps into where that
-        // page is now, and canvas_dip_to_page_point clamps it to that page
-        // whatever page is under the pointer.
-        if (!strip_active()) return;
-        // (#53) Through that page's drawn rect, as the press was.
-        pl = strip_drawn_rect(impl_->live_selection->anchor.page);
-    } else if (!own_bitmap() || !single_page_placement(pl)) {
+        // #168: the extent goes to the nearest page on screen (D9), placed from
+        // where that page is now, so after a scroll or zoom mid-drag the pointer
+        // maps into the page as it is drawn.
+        strip_extend_to(x_px, y_px);
         return;
     }
+    // Paged single page: the anchor page, the only one shown.
+    Placement pl;
+    if (!own_bitmap() || !single_page_placement(pl)) return;
     // RAW: the pointer position, never a snapped one (spec §2).
     impl_->live_selection->extent.pt = page_point_at(x_px, y_px, pl);
     refresh_live_selection();
@@ -1073,7 +1173,7 @@ void PdfCanvas::on_left_button_up(int x_px, int y_px) {
             break;   // a space pan: applied as the pointer moved, nothing to commit
     }
     impl_->live_selection.reset();
-    impl_->drag_text = litepdf::core::Document::TextPage{};
+    impl_->drag = Impl::DragText{};
     if (GetCapture() == hwnd_) ReleaseCapture();
     InvalidateRect(hwnd_, nullptr, FALSE);
     refresh_cursor();   // do not wait for a WM_SETCURSOR that may only come with the next pointer move
@@ -2334,6 +2434,7 @@ void PdfCanvas::on_size(int w, int h) {
 }
 
 void PdfCanvas::on_paint() {
+    impl_->painted_selection_pages.clear();
     if (layout() == LayoutKind::Strip) {   // #55 (PdfCanvasStrip.cpp)
         strip_paint();
         return;
@@ -2538,6 +2639,7 @@ void PdfCanvas::on_paint() {
             const litepdf::core::TextSelection* sel = painted_selection();
             if (const litepdf::core::PageSpan* s = sel ? sel->span(pg) : nullptr) {
                 paint_selection_quads(*s, 0.0f, 0.0f, pct);
+                if (!s->quads.empty()) impl_->painted_selection_pages.push_back(pg);
             }
         }
         impl_->rt->SetTransform(D2D1::Matrix3x2F::Identity());

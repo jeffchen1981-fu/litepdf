@@ -420,3 +420,34 @@ TEST_CASE("SelectionDrag cursor precedence for selection and panning", "[ui][cur
     REQUIRE(canvas_cursor(Gesture::Selecting, true,  true,  false) == C::IBeam);
     REQUIRE(canvas_cursor(Gesture::Selecting, false, false, false) == C::IBeam);
 }
+
+TEST_CASE("GestureState mark_moved makes a still selection press a drag", "[ui][selection]") {
+    GestureState g;
+    REQUIRE(g.begin_select(SelectMode::Chars, 10, 10));
+    g.mark_moved();
+    CHECK(g.moved());
+    CHECK(g.release(MouseButton::Left) == ReleaseAction::CommitSelection);
+}
+
+TEST_CASE("GestureState mark_moved does nothing outside a selection", "[ui][selection]") {
+    GestureState idle;
+    idle.mark_moved();
+    CHECK_FALSE(idle.moved());
+
+    GestureState pan;
+    REQUIRE(pan.begin_pan(MouseButton::Middle, 0, 0));
+    pan.mark_moved();
+    CHECK_FALSE(pan.moved());
+}
+
+TEST_CASE("GestureState extent_moved uses a 1 pt distance", "[ui][selection]") {
+    using litepdf::core::SelEnd;
+    using litepdf::ui::extent_moved;
+    const SelEnd before{3, {10.0f, 10.0f}};
+    CHECK(extent_moved(before, SelEnd{4, {10.0f, 10.0f}}));
+    CHECK_FALSE(extent_moved(before, SelEnd{3, {10.9f, 10.0f}}));
+    CHECK(extent_moved(before, SelEnd{3, {11.1f, 10.0f}}));
+    CHECK(extent_moved(before, SelEnd{3, {10.8f, 10.8f}}));
+    CHECK_FALSE(extent_moved(before, SelEnd{3, {10.7f, 10.7f}}));
+    CHECK_FALSE(extent_moved(before, SelEnd{3, {11.0f, 10.0f}}));
+}
