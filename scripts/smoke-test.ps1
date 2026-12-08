@@ -2226,8 +2226,26 @@ try {
         }
         $null = Wait-FitReadout -Pct $slotPct -What "fit modes row 43 (Fit Page refit after the resize)"
         Wait-FitMenu -Width $false -Page $true -What "fit modes row 43 (Fit Page kept through the resize)"
+        # Fit Page in the spread must move the view: leave the mode first, or the readout
+        # is already $slotPct and the command could do nothing. Two Zoom In steps land at
+        # least two presets up, 25 points or more above the fit (the presets climb by 0.25
+        # or more); one step could land within a point of it.
+        if ($slotPct -ge 600) { throw "precondition: the spread fit $slotPct% leaves no two Zoom In presets above it" }
+        & $uxProbe send-cmd 40010 | Out-Null   # IDM_ZOOM_IN
+        & $uxProbe send-cmd 40010 | Out-Null
+        Wait-FitMenu -Width $false -Page $false -What "fit modes row 43 (Zoom In, spread)"
+        $fmAway = $slotPct
+        $raw = Wait-UxProbeState -Probe zoom-readout -Until {
+            param($s) $s.present -and $s.text -match '^\d+%$' -and [int]$s.text.TrimEnd('%') -ge $fmAway + 20
+        }
+        $s = $null
+        try { $s = $raw | ConvertFrom-Json -ErrorAction Stop } catch { }
+        if ($null -eq $s -or -not $s.present -or $s.text -notmatch '^\d+%$' -or [int]$s.text.TrimEnd('%') -lt $slotPct + 20) {
+            throw "fit modes row 43 (Zoom In, spread): expected the zoom readout 20 or more points above $slotPct%: $raw"
+        }
         & $uxProbe send-cmd 40070 | Out-Null
         $null = Wait-FitReadout -Pct $slotPct -What "fit modes row 43 (Fit Page, spread)"
+        Wait-FitMenu -Width $false -Page $true -What "fit modes row 43 (Fit Page, spread)"
         & $uxProbe send-cmd 40062 | Out-Null   # spread off
         & $uxProbe place $P.normal.l $P.normal.t ($P.normal.r - $P.normal.l) ($P.normal.b - $P.normal.t) | Out-Null
         Write-Host "[OK] fit modes row 43: spread Fit Page fits the half slot ($slotPct%) and survives a resize"
@@ -2302,10 +2320,16 @@ try {
         $procStrip.Refresh()
         if ($procStrip.HasExited) { throw "fit modes row 45 tail: litepdf.exe exited after the fit commands with no document (exit code $($procStrip.ExitCode))" }
         Write-Host "[OK] fit modes row 45 tail: with no document both items stay enabled and unchecked"
+        Stop-LitePDF -Process $procStrip -Step "fit modes"
     } finally {
+        # The process first: it holds the copy open (the #54 block's order). Nothing
+        # here may throw over a failing row's message.
+        if ($null -ne $procStrip -and -not $procStrip.HasExited) {
+            Stop-Process -Id $procStrip.Id -Force -ErrorAction SilentlyContinue
+            [void]$procStrip.WaitForExit(5000)
+        }
         Remove-Item -LiteralPath $fmDir -Recurse -Force -ErrorAction SilentlyContinue
     }
-    Stop-LitePDF -Process $procStrip -Step "fit modes"
 } finally {
     if ($null -ne $procStrip -and -not $procStrip.HasExited) {
         Stop-Process -Id $procStrip.Id -Force -ErrorAction SilentlyContinue
