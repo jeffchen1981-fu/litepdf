@@ -947,9 +947,8 @@ void PdfCanvas::extend_live_selection(int page, litepdf::core::SelPoint pt) {
     for (int p = old_lo; p <= old_hi; ++p) {
         if (p < lo || p > hi) sel.spans.erase(p);
     }
-    // Trim to anchor, extent and previous extent (D8) BEFORE acquiring, so the
+    // Trim to anchor, extent and previous extent (old_e, D8) BEFORE acquiring, so the
     // cache never holds a fourth handle, even for a moment.
-    d.prev_extent = old_e;
     for (auto it = d.handles.begin(); it != d.handles.end();) {
         const int k = it->first;
         it = (k == a || k == page || k == old_e) ? std::next(it) : d.handles.erase(it);

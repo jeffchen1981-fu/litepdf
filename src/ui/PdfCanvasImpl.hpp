@@ -181,7 +181,6 @@ struct PdfCanvas::Impl {
         // spec D8: every page whose build failed in this gesture; never trimmed,
         // cleared only with the whole DragText.
         std::set<int> failed;
-        int prev_extent = -1;
         // spec §3.4 last_pointer_px: the last press or move the drag received, client px.
         int last_x_px = 0;
         int last_y_px = 0;

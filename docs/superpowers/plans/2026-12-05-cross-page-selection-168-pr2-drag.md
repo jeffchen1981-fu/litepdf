@@ -249,6 +249,9 @@ git commit -m "feat(ui): nearest visible page, extent tolerance and mark_moved f
   DragText drag;
   ```
   `cancel_gesture` and `on_left_button_up` reset it with `impl_->drag = DragText{};`.
+  Execution finding (PR gate): `prev_extent` was dropped. The trim's local `old_e` is the
+  previous extent by construction (the update returns early on an unchanged extent page), so the
+  field was written and never read; spec §3.4's gesture state never listed it.
 - Produces (`PdfCanvas`, private):
   - `litepdf::core::SelPoint page_point_at_dip(float x_dip, float y_dip, const Placement& page) const;`
     `page_point_at(int, int, const Placement&)` converts and calls it. The zoom: in the strip with
