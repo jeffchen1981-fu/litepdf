@@ -17,6 +17,7 @@
 #include "ui/password_retry.hpp"  // Phase 8 Task 1
 #include "printing/PrintJob.hpp"  // Phase 8.5 Task 10
 #include "ui/ThumbnailPane.hpp"  // Phase 7 Task 8: F4 toggle uses ThumbnailPane methods.
+#include "ui/detail/FullScreenMath.hpp"  // #54: session placement in full screen
 #include "ui/detail/MakeDocumentView.hpp"  // #229: one render worker for FB2
 #include "ui/detail/OpenErrorMessage.hpp"  // #184: unconvertible-path text
 #include "ui/detail/SplitterMath.hpp"  // #93: results panel height clamp
@@ -78,6 +79,11 @@ constexpr UINT WM_USER_SEARCH_UPDATE = WM_USER + 10;
 // PostMessage-marshals to this message on the UI thread so the docked
 // ResultsPanel can ListView_SetItemCountEx without cross-thread UI calls.
 constexpr UINT WM_USER_CROSS_TAB_UPDATE = WM_USER + 11;
+// #54 D10: the full-screen geometry guard. Posted (never sent, so WM_SIZE is not
+// re-entered) on every WM_SIZE (not minimized), WM_MOVE, WM_DPICHANGED and
+// WM_DISPLAYCHANGE while in full screen; no coalescing, every one runs the same
+// idempotent refit_full_screen(). + 17 and + 18 are ThumbnailPane's.
+constexpr UINT WM_USER_FULL_SCREEN_REFIT = WM_USER + 19;
 
 // Phase 8 Task 1: bundle handed across the worker→UI thread boundary
 // when Document::open returns NeedsPassword. The worker posts a heap
@@ -508,9 +514,9 @@ void MainWindow::on_layout() {
         status_bar_->set_bounds(sb);
     }
 
-    // Tab strip: only when there's at least one tab.
-    const int tab_h = (tabs_ && tabs_->count() > 0)
-        ? tabs_->strip_height(dpi) : 0;
+    // Tab strip: only when there's at least one tab, and never in full screen
+    // (#54 D4: this pass re-shows the strip whenever tab_h > 0).
+    const int tab_h = tab_strip_height(dpi);
     if (tabs_) {
         tabs_->set_visible(tab_h > 0);
         if (tab_h > 0) {
@@ -639,8 +645,7 @@ int MainWindow::clamp_results_panel_height(int h) const {
     // The strip the canvas and the panel share -- the same terms on_layout
     // subtracts: status bar, tab strip, splitter.
     const int status_h   = status_bar_ ? status_bar_->height_px() : 0;
-    const int tab_h      = (tabs_ && tabs_->count() > 0)
-                           ? tabs_->strip_height(dpi) : 0;
+    const int tab_h      = tab_strip_height(dpi);
     const int splitter_h = MulDiv(4, static_cast<int>(dpi), 96);
     const int avail_h    = static_cast<int>(rc.bottom - rc.top)
                            - status_h - tab_h - splitter_h;
@@ -703,6 +708,115 @@ void MainWindow::set_status_bar_visible(bool visible) {
     if (auto* view = active_view()) kick_render(view->current_page(), litepdf::ui::KickReason::Layout);
 }
 
+int MainWindow::tab_strip_height(UINT dpi) const {
+    // #54 D4: 0 in full screen. TabManager::strip_height is never 0 while its
+    // HWND exists, so the flag has to be applied here, once, for both readers.
+    if (full_screen_) return 0;
+    return (tabs_ && tabs_->count() > 0) ? tabs_->strip_height(dpi) : 0;
+}
+
+void MainWindow::toggle_full_screen() {
+    if (full_screen_) {
+        exit_full_screen();
+    } else {
+        enter_full_screen();
+    }
+}
+
+void MainWindow::enter_full_screen() {
+    // #54, spec 3.3. The steps run in this order on purpose.
+    // 1. A posted command can arrive while minimized; entering there would set
+    //    the flag on a window the geometry guard never re-fits, so it is ignored.
+    if (full_screen_ || !hwnd_ || IsIconic(hwnd_)) return;
+    // 2. The placement to return to (normal rect and maximized state); on
+    //    failure stay windowed. length must be set before the call.
+    pre_full_screen_ = {};
+    pre_full_screen_.length = sizeof(pre_full_screen_);
+    if (!GetWindowPlacement(hwnd_, &pre_full_screen_)) return;
+    // 2a. The monitor the reader sees the window on, taken before step 3: a
+    //     window maximized on one monitor can have its normal rect on another,
+    //     and SW_RESTORE moves it there.
+    HMONITOR target = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+    // 3. Un-maximize first (D2), so the borderless window never carries
+    //    WS_MAXIMIZE. The flag is not set yet: this WM_SIZE is a windowed one,
+    //    and the save it arms fires after step 4 and writes the saved placement.
+    if (IsZoomed(hwnd_)) ShowWindow(hwnd_, SW_RESTORE);
+    // 3a. Restored on exit (D5).
+    status_bar_before_full_screen_ = status_bar_ && status_bar_->visible();
+    // 4. Before any call that lays out, so every on_layout pass sees it.
+    full_screen_ = true;
+    // 5.
+    set_status_bar_visible(false);
+    // 6. The menu stays in menu_; WM_DESTROY frees it if still detached (D12).
+    SetMenu(hwnd_, nullptr);
+    // 7. Drop the frame; WS_CLIPCHILDREN and WS_VISIBLE stay.
+    const LONG_PTR style = GetWindowLongPtrW(hwnd_, GWL_STYLE);
+    SetWindowLongPtrW(hwnd_, GWL_STYLE,
+                      style & ~static_cast<LONG_PTR>(WS_OVERLAPPEDWINDOW));
+    // 8. Cover the monitor from step 2a, taskbar included. HWND_TOP, not
+    //    HWND_TOPMOST: a topmost window would stay above other programs after
+    //    Alt+Tab.
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(target, &mi)) {
+        const RECT& m = mi.rcMonitor;
+        SetWindowPos(hwnd_, HWND_TOP, m.left, m.top,
+                     m.right - m.left, m.bottom - m.top,
+                     SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    } else {
+        // Still apply the style change; the window keeps its rect.
+        SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
+                     SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE |
+                     SWP_NOZORDER | SWP_NOOWNERZORDER);
+    }
+    // 9.
+    on_layout();
+    if (auto* view = active_view()) kick_render(view->current_page(), litepdf::ui::KickReason::Layout);
+}
+
+void MainWindow::exit_full_screen() {
+    // #54, spec 3.3: enter in reverse. The flag is cleared first, so every
+    // layout pass below shows the tab strip again.
+    if (!full_screen_) return;
+    full_screen_ = false;
+    const LONG_PTR style = GetWindowLongPtrW(hwnd_, GWL_STYLE);
+    SetWindowLongPtrW(hwnd_, GWL_STYLE,
+                      style | static_cast<LONG_PTR>(WS_OVERLAPPEDWINDOW));
+    SetMenu(hwnd_, menu_);
+    // Restores the normal rect and the maximized state together. A rect that
+    // would be completely off-screen is moved by the call itself; that is
+    // accepted as is. D10a: landing on a monitor at another scale sends
+    // WM_DPICHANGED from inside this call; placing_ makes it keep the restored
+    // rect instead of applying its DPI-scaled suggestion.
+    placing_ = true;
+    SetWindowPlacement(hwnd_, &pre_full_screen_);
+    placing_ = false;
+    SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
+                 SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE |
+                 SWP_NOZORDER | SWP_NOOWNERZORDER);
+    set_status_bar_visible(status_bar_before_full_screen_);
+    on_layout();
+    if (auto* view = active_view()) kick_render(view->current_page(), litepdf::ui::KickReason::Layout);
+    schedule_session_save();
+}
+
+void MainWindow::refit_full_screen() {
+    // #54 D10: the idempotent check every posted WM_USER_FULL_SCREEN_REFIT runs.
+    // It reads the state at the time it runs, so one left in the queue across an
+    // exit or a re-entry does nothing wrong. Iconic is skipped: a minimized
+    // window's parked rect (-32000, ...) never matches a monitor.
+    if (!full_screen_ || !hwnd_ || IsIconic(hwnd_)) return;
+    RECT wr{};
+    if (!GetWindowRect(hwnd_, &wr)) return;
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &mi)) return;
+    const RECT& m = mi.rcMonitor;
+    if (!detail::full_screen_needs_refit(wr, m, false)) return;
+    SetWindowPos(hwnd_, nullptr, m.left, m.top, m.right - m.left, m.bottom - m.top,
+                 SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
+}
+
 void MainWindow::on_goto_page() {
     // #48. This guard is required, not redundant. The GRAYED menu state stops
     // only the routes that pass WM_INITMENUPOPUP (the accelerator and the
@@ -711,6 +825,11 @@ void MainWindow::on_goto_page() {
     // check and the click. Keep it the same expression as the View arm's
     // EnableMenuItem for IDM_VIEW_GOTO_PAGE.
     if (!status_bar_ || !status_bar_->page_box_enabled()) return;
+    // #54 D6 (H4): leave full screen first. The box lives in the status bar, which
+    // full screen hides; showing the bar inside full screen would break D5's
+    // save/restore, and focusing an invisible box would let page_box_has_focus()
+    // claim the next ESC. After the guard, so a refused Ctrl+G stays full screen.
+    if (full_screen_) exit_full_screen();
     // The box lives in the status bar, so a hidden bar is shown first and
     // stays shown: there is no reliable hook to hide it again afterwards (the
     // box's WM_KILLFOCUS reverts text and tells no one), and the bar's
@@ -1016,8 +1135,13 @@ litepdf::core::SessionState MainWindow::capture_session() const {
     litepdf::core::SessionState s;
     s.version = litepdf::core::kSessionVersion;
 
-    WINDOWPLACEMENT wp{}; wp.length = sizeof(wp);
-    if (GetWindowPlacement(hwnd_, &wp)) {
+    WINDOWPLACEMENT live{}; live.length = sizeof(live);
+    if (GetWindowPlacement(hwnd_, &live)) {
+        // #54 D3: in full screen the live normal rect is the monitor; save the
+        // placement from before entry, or a crash restore would bring back a
+        // framed, monitor-sized window.
+        const WINDOWPLACEMENT& wp =
+            detail::session_placement(full_screen_, live, pre_full_screen_);
         s.window.flags = static_cast<int>(wp.flags);
         s.window.show  = static_cast<int>(wp.showCmd);
         s.window.x = wp.rcNormalPosition.left;
@@ -1535,8 +1659,28 @@ LRESULT MainWindow::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             // schedule_session_save() restoring_ guard + the WM_TIMER re-check
             // suppress the SetWindowPlacement-induced WM_SIZE during restore.
             if (w == SIZE_MAXIMIZED || w == SIZE_RESTORED) schedule_session_save();
+            // #54 D10: a size change in full screen re-fits to the monitor.
+            // Posted, not called, so this WM_SIZE is not re-entered. Not on
+            // SIZE_MINIMIZED: the parked rect never matches a monitor.
+            if (full_screen_ && w != SIZE_MINIMIZED) {
+                PostMessageW(hwnd, WM_USER_FULL_SCREEN_REFIT, 0, 0);
+            }
             return 0;
         }
+        case WM_MOVE:
+            // #54 D10: a move between two monitors at the same scale sends no
+            // WM_SIZE and no WM_DPICHANGED, so the guard listens here too.
+            if (full_screen_) PostMessageW(hwnd, WM_USER_FULL_SCREEN_REFIT, 0, 0);
+            return 0;
+        case WM_DISPLAYCHANGE:
+            // #54 D10: a resolution change leaves the borderless window at the
+            // old monitor size. This also reaches a minimized window; the
+            // refit itself skips iconic.
+            if (full_screen_) PostMessageW(hwnd, WM_USER_FULL_SCREEN_REFIT, 0, 0);
+            return 0;
+        case WM_USER_FULL_SCREEN_REFIT:
+            refit_full_screen();
+            return 0;
         case WM_EXITSIZEMOVE:
             // Phase 12: a drag-move or drag-resize just settled. Persist the
             // new window placement (debounced).
@@ -1547,12 +1691,21 @@ LRESULT MainWindow::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             return 0;
         case WM_DPICHANGED: {
             // LPARAM points to a suggested RECT in physical pixels for the new DPI.
-            auto* suggested = reinterpret_cast<const RECT*>(l);
-            SetWindowPos(hwnd, nullptr,
-                         suggested->left, suggested->top,
-                         suggested->right - suggested->left,
-                         suggested->bottom - suggested->top,
-                         SWP_NOZORDER | SWP_NOACTIVATE);
+            // #54 D10 / D10a: in full screen, and during exit's
+            // SetWindowPlacement, the suggested rect is not applied. Full
+            // screen re-fits to the monitor instead (posted, D10); the exit
+            // keeps the restored placement rather than a DPI-scaled one (D10a).
+            // The rest of this arm runs unchanged.
+            if (full_screen_ || placing_) {
+                if (full_screen_) PostMessageW(hwnd, WM_USER_FULL_SCREEN_REFIT, 0, 0);
+            } else {
+                auto* suggested = reinterpret_cast<const RECT*>(l);
+                SetWindowPos(hwnd, nullptr,
+                             suggested->left, suggested->top,
+                             suggested->right - suggested->left,
+                             suggested->bottom - suggested->top,
+                             SWP_NOZORDER | SWP_NOACTIVATE);
+            }
             // The canvas (child) receives WM_DPICHANGED_BEFOREPARENT /
             // WM_DPICHANGED_AFTERPARENT; it discards its render target and
             // lets the next paint rebuild at the new DPI. Also re-seed the
@@ -1849,6 +2002,11 @@ LRESULT MainWindow::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                 case IDM_VIEW_STATUS_BAR:
                     on_toggle_status_bar();
                     return 0;
+                case IDM_VIEW_FULL_SCREEN:
+                    // #54. No checkmark and never grayed (D9): the menu is
+                    // detached in full screen, and a grayed item would eat F11.
+                    toggle_full_screen();
+                    return 0;
                 case IDM_VIEW_GOTO_PAGE:
                     on_goto_page();
                     return 0;
@@ -2120,6 +2278,14 @@ LRESULT MainWindow::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                         on_find_close();
                         return 0;
                     }
+                    // #54 D8: full screen is the LAST claim on ESC, on purpose.
+                    // The page box, the results panel and the find bar each own
+                    // ESC while they are the active UI, so ESC closes them first,
+                    // as it always has; only a bare ESC leaves full screen.
+                    if (full_screen_) {
+                        exit_full_screen();
+                        return 0;
+                    }
                     return 0;
                 case IDM_CROSS_TAB_FIND:
                     on_cross_tab_find();
@@ -2380,6 +2546,13 @@ LRESULT MainWindow::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             if (w) on_clean_exit();
             return 0;
         case WM_DESTROY:
+            // #54 D12: a menu detached in full screen is not freed with the
+            // window. full_screen_ stays set, so on_clean_exit's save still
+            // writes the pre-full-screen placement (D3).
+            if (full_screen_ && menu_) {
+                DestroyMenu(menu_);
+                menu_ = nullptr;
+            }
             on_clean_exit();      // Phase 12: flush save + clear run marker
             PostQuitMessage(0);
             return 0;
@@ -2755,7 +2928,8 @@ int MainWindow::run(HINSTANCE hInstance, int nCmdShow,
     wc.lpszMenuName  = nullptr;  // attach per-instance via CreateWindowEx
     if (!RegisterClassExW(&wc)) return 1;
 
-    HMENU menu = LoadMenuW(hInstance, MAKEINTRESOURCEW(IDM_MAIN_MENU));
+    // Kept in menu_: full screen detaches it and attaches it again (#54).
+    menu_ = LoadMenuW(hInstance, MAKEINTRESOURCEW(IDM_MAIN_MENU));
 
     // WS_CLIPCHILDREN: belt-and-braces with WS_CLIPSIBLINGS on PdfCanvas.
     // Ensures the frame window's paint never touches any child HWND's
@@ -2765,7 +2939,7 @@ int MainWindow::run(HINSTANCE hInstance, int nCmdShow,
         0, kWindowClassName, title_base().c_str(),
         WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         CW_USEDEFAULT, CW_USEDEFAULT, 1024, 768,
-        nullptr, menu, hInstance, this);
+        nullptr, menu_, hInstance, this);
     if (!hwnd_) return 1;
 
     // Accelerators: Ctrl+O for Open; Ctrl+= / Ctrl+- / Ctrl+0 for zoom;
@@ -2787,6 +2961,7 @@ int MainWindow::run(HINSTANCE hInstance, int nCmdShow,
         { FCONTROL | FVIRTKEY, 'G',          IDM_VIEW_GOTO_PAGE },  // #48
         { FVIRTKEY,            VK_F4,        IDM_VIEW_THUMBS   },
         { FVIRTKEY,            VK_F5,        IDM_VIEW_OUTLINE  },
+        { FVIRTKEY,            VK_F11,       IDM_VIEW_FULL_SCREEN },  // #54
         // Phase 8: Tier 3 view-mode toggles. Modifier-consistent
         // Ctrl+Shift+_ pair so they read as a deliberate group; bare
         // Ctrl+D is reserved for a future "Duplicate Tab" affordance.

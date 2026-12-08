@@ -11,6 +11,7 @@ release has a matching `vX.Y.Z` git tag. Releases before 1.0.0 were tagged
 
 ### Added
 
+- View > Full Screen (F11) gives the whole monitor to the document; F11 or Esc returns to the window you had (#54).
 - In continuous scroll, a text selection can now run across pages: drag from a
   point on one page onto another, and the pages between are selected whole.
   Edit > Copy copies the pages' text in page order, one line break between

@@ -2092,6 +2092,481 @@ if (Test-Path $encryptedFixture) {
     Write-Host "[SKIP] encrypted.pdf not found at $encryptedFixture"
 }
 
+# Rows 29-38: full screen (#54, spec 5.3).
+# One launch, two tabs: bookmarks.pdf (the only fixture with /Outlines) and a copy of
+# it, since single-instance forwarding dedups by path and the same path twice is one
+# tab. Every row starts windowed at the baseline B (read in row 29) and ends there:
+# it enters and leaves full screen itself (IDM_VIEW_FULL_SCREEN, 40069), and each exit
+# waits for the caption, the menu and the window rect saved at that row's entry, so a
+# broken exit fails the row that exited. Rows 29 and 30 are one unit. Real input only
+# in row 29 (F11), with the command as its [SKIP] fallback; every other step posts a
+# command (memory rule 5), and every oracle waits. Rect comparisons are in screen
+# coordinates (window, monitor, canvas, a probe's rect); only window-state's normal
+# and session.json are work-area coordinates.
+$fsDir = Join-Path $env:TEMP ("litepdf-smoke-54-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $fsDir | Out-Null   # Copy-Item does not create the parent
+$procFs = $null
+try {
+    $fsCopy = Join-Path $fsDir "bookmarks-copy.pdf"
+    Copy-Item -LiteralPath $bookmarksFixture -Destination $fsCopy
+    $fsSession = Join-Path $env:LOCALAPPDATA 'LitePDF\session.json'
+
+    function Test-FsRect {
+        param($A, $Z)
+        return ($null -ne $A -and $null -ne $Z -and $A.l -eq $Z.l -and $A.t -eq $Z.t -and
+                $A.r -eq $Z.r -and $A.b -eq $Z.b)
+    }
+    function Format-FsRect {
+        param($R)
+        return "$($R.l),$($R.t),$($R.r),$($R.b)"
+    }
+    # Waits until window-state satisfies $Until (every one starts with $s.present) and
+    # returns the parsed reading; throws "${What}: <last reading>" otherwise. A process
+    # that exits ends the wait at once with its own message.
+    function Wait-WindowState {
+        param([scriptblock]$Until, [string]$What)
+        if ($procFs.HasExited) { throw "${What}: litepdf.exe exited (exit code $($procFs.ExitCode))" }
+        # A distinct name: the guard runs inside Wait-UxProbeState, whose own $Until
+        # would shadow this one.
+        $fsInnerUntil = $Until
+        $raw = Wait-UxProbeState -Probe window-state -Until {
+            param($s)
+            if ($procFs.HasExited) { return $true }
+            return (& $fsInnerUntil $s)
+        }
+        if ($procFs.HasExited) { throw "${What}: litepdf.exe exited (exit code $($procFs.ExitCode)); last window-state: $raw" }
+        $parsed = $null
+        try { $parsed = $raw | ConvertFrom-Json -ErrorAction Stop } catch { }
+        if ($null -eq $parsed) { throw "${What}: window-state probe failed: $raw" }
+        if (-not (& $Until $parsed)) { throw "${What}: $raw" }
+        return $parsed
+    }
+    # Full screen: no caption, no menu, window == monitor, tab strip and status bar
+    # hidden; plus $Also when given.
+    function Wait-FullScreenEntered {
+        param([string]$What, [scriptblock]$Also = $null)
+        $fsEnterAlso = $Also
+        return Wait-WindowState -What "$What, expected full screen (no caption, no menu, window == monitor, tab strip and status bar hidden)" -Until {
+            param($s)
+            $s.present -and -not $s.has_caption -and -not $s.has_menu -and
+                (Test-FsRect $s.window $s.monitor) -and -not $s.tab_strip_visible -and
+                -not $s.status_bar_visible -and ($null -eq $fsEnterAlso -or (& $fsEnterAlso $s))
+        }
+    }
+    # Windowed again at $Window (the rect saved at this row's entry), with the status bar
+    # and the tab strip as given; plus $Also when given.
+    function Wait-FullScreenLeft {
+        param($Window, [string]$What, [bool]$StatusBar = $true, [bool]$TabStrip = $true,
+              [scriptblock]$Also = $null)
+        $fsLeftWindow = $Window
+        $fsLeftBar = $StatusBar
+        $fsLeftStrip = $TabStrip
+        $fsLeftAlso = $Also
+        return Wait-WindowState -What "$What, expected windowed (caption, menu, window $(Format-FsRect $Window), status bar $StatusBar, tab strip $TabStrip)" -Until {
+            param($s)
+            $s.present -and $s.has_caption -and $s.has_menu -and
+                (Test-FsRect $s.window $fsLeftWindow) -and
+                ($s.status_bar_visible -eq $fsLeftBar) -and ($s.tab_strip_visible -eq $fsLeftStrip) -and
+                ($null -eq $fsLeftAlso -or (& $fsLeftAlso $s))
+        }
+    }
+    # Waits for tab-enum's count (and active index, unless -2); throws "${What}: ...".
+    function Wait-FsTabs {
+        param([int]$Count, [int]$Active = -2, [string]$What)
+        $fsTabCount = $Count
+        $fsTabActive = $Active
+        $raw = Wait-UxProbeState -Probe tab-enum -Until {
+            param($s)
+            $s.count -eq $fsTabCount -and ($fsTabActive -eq -2 -or $s.active -eq $fsTabActive)
+        }
+        if ($procFs.HasExited) { throw "${What}: litepdf.exe exited (exit code $($procFs.ExitCode))" }
+        $t = $null
+        try { $t = $raw | ConvertFrom-Json -ErrorAction Stop } catch { }
+        if ($null -eq $t -or $t.count -ne $Count -or ($Active -ne -2 -and $t.active -ne $Active)) {
+            throw "${What}: expected $Count tab(s), active index $Active (-2: any): $raw"
+        }
+    }
+    # session.json's window block (work-area coordinates), or $null when unreadable.
+    function Read-FsSessionWindow {
+        try {
+            return ((Get-Content -LiteralPath $fsSession -Raw -ErrorAction Stop) | ConvertFrom-Json -ErrorAction Stop).window
+        } catch { return $null }
+    }
+    # session.json's last write time in ticks, 0 when absent.
+    function Get-FsSessionStamp {
+        try { return (Get-Item -LiteralPath $fsSession -ErrorAction Stop).LastWriteTimeUtc.Ticks } catch { return 0 }
+    }
+    # True when a session window block holds the normal rect $N and show = 1.
+    function Test-FsSessionNormal {
+        param($W, $N)
+        return ($null -ne $W -and $W.x -eq $N.l -and $W.y -eq $N.t -and
+                $W.w -eq ($N.r - $N.l) -and $W.h -eq ($N.b - $N.t) -and $W.show -eq 1)
+    }
+    # MulDiv(a, dpi, 96) for positive values (round half up, as MulDiv does).
+    function Get-FsPx {
+        param([int]$Dip, [int]$Dpi)
+        return [int][Math]::Floor(($Dip * $Dpi + 48) / 96)
+    }
+
+    $procFs = Start-StripLaunch -Fixture $bookmarksFixture -Step "full screen"
+    Send-ForwardedFile -Path $fsCopy
+    Wait-FsTabs -Count 2 -What "full screen setup: bookmarks.pdf and its copy"
+
+    # Row 29: F11 enters full screen. Real input proves the accelerator; send-chord
+    # exits 2 when litepdf is not in front, and the row then enters by command, so row 30
+    # still starts in full screen (a skipped binding row is not a pass, spec 5.6).
+    $fsPre = Wait-WindowState -What "row 29 precondition: two tabs, windowed, normal, status bar and tab strip shown" -Until {
+        param($s)
+        $s.present -and $s.has_caption -and $s.has_menu -and $s.show -eq 1 -and
+            $s.status_bar_visible -and $s.tab_strip_visible
+    }
+    # Shrink, never grow: CI starts the window at 1024x768 on a screen about that size,
+    # and SetWindowPos caps a framed window at the max track size (screen + frame), so
+    # a +40/+30 grow lands short there. An in-process & call binds a negative first
+    # argument as a number (row 12's resize -100 0); only powershell -File misreads it.
+    & $uxProbe resize -40 -30 | Out-Null
+    $fsBase = Wait-WindowState -What "row 29: resize -40 -30 (the baseline B)" -Until {
+        param($s)
+        $s.present -and $s.has_caption -and $s.show -eq 1 -and
+            ($s.window.r - $s.window.l) -eq ($fsPre.window.r - $fsPre.window.l - 40) -and
+            ($s.window.b - $s.window.t) -eq ($fsPre.window.b - $fsPre.window.t - 30)
+    }
+    # Let the resize's debounced session save (1.5 s) land, so the next save row 30 sees
+    # is one made in full screen.
+    Start-Sleep -Milliseconds 2000
+    $fsStamp = Get-FsSessionStamp
+    $global:LASTEXITCODE = 0
+    $chordOut = & $uxProbe send-chord 0x7A 2>&1 | Out-String   # VK_F11
+    $chordExit = $global:LASTEXITCODE
+    $fsHow = "F11"
+    if ($chordExit -eq 2) {
+        Write-Host "[SKIP] full screen row 29: litepdf is not the foreground window; F11 not tested, entering by command"
+        & $uxProbe send-cmd 40069 | Out-Null   # IDM_VIEW_FULL_SCREEN
+        $fsHow = "IDM_VIEW_FULL_SCREEN"
+    } elseif ($chordExit -ne 0) {
+        throw "row 29: send-chord F11 failed (exit $chordExit): $chordOut"
+    }
+    $null = Wait-FullScreenEntered -What "row 29: after $fsHow" -Also {
+        param($s)
+        Test-FsRect $s.canvas $s.window
+    }
+    Write-Host "[OK] full screen row 29: $fsHow leaves the caption and the menu, window == monitor, canvas == window, no tab strip, no status bar (B: window $(Format-FsRect $fsBase.window), normal $(Format-FsRect $fsBase.normal))"
+
+    # Row 30: a session save in full screen records the pre-full-screen placement (D3),
+    # not the monitor rect. Wait for a save made after the entry (the entry's WM_SIZE arms
+    # the 1.5 s debounce), then read it; then exit.
+    $fsDeadline = (Get-Date).AddSeconds(5)
+    while ((Get-Date) -lt $fsDeadline -and (Get-FsSessionStamp) -eq $fsStamp) { Start-Sleep -Milliseconds 100 }
+    if ((Get-FsSessionStamp) -eq $fsStamp) { throw "row 30: no session save within 5 s of entering full screen ($fsSession)" }
+    Start-Sleep -Milliseconds 200   # the file is replaced by a rename; let it settle
+    $fsSw = Read-FsSessionWindow
+    if (-not (Test-FsSessionNormal $fsSw $fsBase.normal)) {
+        throw "row 30: session.json saved in full screen holds window $($fsSw | ConvertTo-Json -Compress), expected B.normal $(Format-FsRect $fsBase.normal) as x/y/w/h and show 1"
+    }
+    & $uxProbe send-cmd 40069 | Out-Null
+    $null = Wait-FullScreenLeft -Window $fsBase.window -What "row 30: exit"
+    Write-Host "[OK] full screen row 30: the full-screen save holds B.normal (x $($fsSw.x), y $($fsSw.y), $($fsSw.w) x $($fsSw.h), show 1); exit restores window $(Format-FsRect $fsBase.window), status bar and tab strip"
+
+    # Row 31: ESC closes the find bar first, then leaves full screen (D8: the full-screen
+    # branch is last in the IDM_FIND_CLOSE arm). Each ESC is real input (ESC reaches only
+    # that arm through the accelerator); send-chord exit 2 prints [SKIP] and the row posts
+    # IDM_FIND_CLOSE (40047) instead, so the state after the row is the same either way.
+    $fsEscReal = $true
+    function Send-FsEscape {
+        param([string]$Step)
+        $global:LASTEXITCODE = 0
+        $out = & $uxProbe send-chord 0x1B 2>&1 | Out-String   # VK_ESCAPE
+        $code = $global:LASTEXITCODE
+        if ($code -eq 2) {
+            Write-Host "[SKIP] full screen row 31: litepdf is not the foreground window; ESC not tested at $Step, sending IDM_FIND_CLOSE"
+            $script:fsEscReal = $false
+            & $uxProbe send-cmd 40047 | Out-Null   # IDM_FIND_CLOSE
+        } elseif ($code -ne 0) {
+            throw "row 31: send-chord ESC failed at $Step (exit $code): $out"
+        }
+    }
+    & $uxProbe send-cmd 40069 | Out-Null
+    $null = Wait-FullScreenEntered -What "row 31: enter"
+    & $uxProbe find-open | Out-Null
+    $fsFb = $null
+    $fsFbRaw = Wait-UxProbeState -Probe find-bar-state -Until { param($s) $s.present -and $s.visible }
+    try { $fsFb = $fsFbRaw | ConvertFrom-Json -ErrorAction Stop } catch { }
+    $fsWin = (Wait-WindowState -What "row 31: window-state with the find bar open" -Until { param($s) $s.present }).window
+    if ($null -eq $fsFb -or -not $fsFb.present -or -not $fsFb.visible) {
+        throw "row 31: the find bar is not visible after find-open in full screen: $fsFbRaw"
+    }
+    if ($fsFb.rect.left -lt $fsWin.l -or $fsFb.rect.top -lt $fsWin.t -or
+        $fsFb.rect.right -gt $fsWin.r -or $fsFb.rect.bottom -gt $fsWin.b) {
+        throw "row 31: the find bar rect $($fsFb.rect | ConvertTo-Json -Compress) is not inside the window $(Format-FsRect $fsWin) in full screen"
+    }
+    Send-FsEscape -Step "the first ESC"
+    $fsFbRaw = Wait-UxProbeState -Probe find-bar-state -Until { param($s) -not $s.visible }
+    try { $fsFb = $fsFbRaw | ConvertFrom-Json -ErrorAction Stop } catch { $fsFb = $null }
+    if ($null -eq $fsFb -or $fsFb.visible) { throw "row 31: the first ESC did not close the find bar: $fsFbRaw" }
+    $null = Wait-FullScreenEntered -What "row 31: after the first ESC, still full screen (the find bar took it)"
+    Send-FsEscape -Step "the second ESC"
+    $null = Wait-FullScreenLeft -Window $fsBase.window -What "row 31: after the second ESC" -Also {
+        param($s)
+        Test-FsRect $s.normal $fsBase.normal
+    }
+    $fsHow31 = "real ESC"
+    if (-not $fsEscReal) { $fsHow31 = "IDM_FIND_CLOSE (ESC skipped)" }
+    Write-Host "[OK] full screen row 31: $fsHow31 closes the find bar (rect inside the full-screen window) and stays full screen; the second leaves it, restoring B (window $(Format-FsRect $fsBase.window), normal $(Format-FsRect $fsBase.normal), status bar, tab strip)"
+
+    # Row 35: Ctrl+G in full screen leaves full screen first (D6, H4), so the page box
+    # is focused in a windowed window with the status bar shown. IDM_VIEW_GOTO_PAGE = 40065.
+    & $uxProbe send-cmd 40069 | Out-Null
+    $null = Wait-FullScreenEntered -What "row 35: enter"
+    & $uxProbe send-cmd 40065 | Out-Null
+    $null = Wait-FullScreenLeft -Window $fsBase.window -What "row 35: after Ctrl+G's command"
+    $fsPbRaw = Wait-UxProbeState -Probe page-box -Until { param($s) $s.present -and $s.focused }
+    $fsPb = $null
+    try { $fsPb = $fsPbRaw | ConvertFrom-Json -ErrorAction Stop } catch { }
+    if ($null -eq $fsPb -or -not $fsPb.present -or -not $fsPb.focused) {
+        throw "row 35: the page box is not focused after Ctrl+G's command in full screen: $fsPbRaw"
+    }
+    Write-Host "[OK] full screen row 35: Ctrl+G's command in full screen exits to windowed B (caption, menu, status bar shown) and focuses the page box"
+
+    # Row 32: a maximized window is un-maximized on entry (D2) and maximized again on
+    # exit. Control: the maximized window stops at the work area, so it differs from the
+    # monitor; where the work area is the whole monitor the row cannot tell them apart.
+    & $uxProbe maximize | Out-Null
+    $fsMax = Wait-WindowState -What "row 32: maximize" -Until {
+        param($s)
+        $s.present -and $s.has_caption -and $s.show -eq 3
+    }
+    if (Test-FsRect $fsMax.window $fsMax.monitor) {
+        Write-Host "[SKIP] full screen row 32: the maximized window equals the monitor (work area == monitor, e.g. an auto-hide taskbar)"
+    } else {
+        & $uxProbe send-cmd 40069 | Out-Null
+        $null = Wait-FullScreenEntered -What "row 32: enter from maximized" -Also {
+            param($s)
+            $s.show -eq 1
+        }
+        & $uxProbe send-cmd 40069 | Out-Null
+        $null = Wait-FullScreenLeft -Window $fsMax.window -What "row 32: exit to maximized" -Also {
+            param($s)
+            $s.show -eq 3
+        }
+        Write-Host "[OK] full screen row 32: entry from maximized shows 1 at the monitor; exit is maximized again at $(Format-FsRect $fsMax.window)"
+    }
+    $fsN = $fsBase.normal
+    & $uxProbe place $fsN.l $fsN.t ($fsN.r - $fsN.l) ($fsN.b - $fsN.t) | Out-Null
+    $null = Wait-WindowState -What "row 32: place B.normal" -Until {
+        param($s)
+        $s.present -and $s.has_caption -and $s.show -eq 1 -and
+            (Test-FsRect $s.normal $fsBase.normal) -and (Test-FsRect $s.window $fsBase.window)
+    }
+
+    # Row 33: a status bar hidden before entry stays hidden after exit (D5). Row 30's exit
+    # is the control: there it was on and came back.
+    & $uxProbe send-cmd 40064 | Out-Null   # IDM_VIEW_STATUS_BAR
+    $null = Wait-WindowState -What "row 33: Status Bar off, windowed" -Until {
+        param($s)
+        $s.present -and $s.has_caption -and -not $s.status_bar_visible
+    }
+    & $uxProbe send-cmd 40069 | Out-Null
+    $null = Wait-FullScreenEntered -What "row 33: enter with the status bar off"
+    & $uxProbe send-cmd 40069 | Out-Null
+    $null = Wait-FullScreenLeft -Window $fsBase.window -StatusBar $false -What "row 33: exit with the status bar off before entry"
+    & $uxProbe send-cmd 40064 | Out-Null
+    $null = Wait-WindowState -What "row 33: Status Bar back on" -Until {
+        param($s)
+        $s.present -and $s.has_caption -and $s.status_bar_visible
+    }
+    Write-Host "[OK] full screen row 33: a status bar hidden before entry is still hidden after exit"
+
+    # Row 34: the side panes are per tab and full screen leaves them alone (H2): the
+    # outline on tab 1 (F5), the thumbnails on tab 2 (F4; the two are exclusive per tab).
+    & $uxProbe send-cmd 40033 | Out-Null   # IDM_TAB_GOTO_1
+    Wait-FsTabs -Count 2 -Active 0 -What "row 34: tab 1 active"
+    & $uxProbe send-cmd 40013 | Out-Null   # IDM_VIEW_OUTLINE (F5)
+    $null = Wait-WindowState -What "row 34: F5 on tab 1" -Until {
+        param($s)
+        $s.present -and $s.has_caption -and $s.outline_visible -and -not $s.thumbs_visible
+    }
+    & $uxProbe send-cmd 40031 | Out-Null   # IDM_TAB_NEXT (Ctrl+Tab)
+    Wait-FsTabs -Count 2 -Active 1 -What "row 34: tab 2 active"
+    $null = Wait-WindowState -What "row 34: tab 2 before F4 shows no pane" -Until {
+        param($s)
+        $s.present -and $s.has_caption -and -not $s.outline_visible -and -not $s.thumbs_visible
+    }
+    & $uxProbe send-cmd 40060 | Out-Null   # IDM_VIEW_THUMBS (F4)
+    $null = Wait-WindowState -What "row 34: F4 on tab 2" -Until {
+        param($s)
+        $s.present -and $s.has_caption -and $s.thumbs_visible -and -not $s.outline_visible
+    }
+    & $uxProbe send-cmd 40069 | Out-Null
+    $null = Wait-FullScreenEntered -What "row 34: enter on tab 2" -Also {
+        param($s)
+        $s.thumbs_visible -and -not $s.outline_visible
+    }
+    & $uxProbe send-cmd 40031 | Out-Null
+    Wait-FsTabs -Count 2 -Active 0 -What "row 34: Ctrl+Tab in full screen to tab 1"
+    $null = Wait-FullScreenEntered -What "row 34: tab 1 in full screen" -Also {
+        param($s)
+        $s.outline_visible -and -not $s.thumbs_visible
+    }
+    & $uxProbe send-cmd 40031 | Out-Null
+    Wait-FsTabs -Count 2 -Active 1 -What "row 34: Ctrl+Tab in full screen to tab 2"
+    $null = Wait-FullScreenEntered -What "row 34: tab 2 in full screen" -Also {
+        param($s)
+        $s.thumbs_visible -and -not $s.outline_visible
+    }
+    & $uxProbe send-cmd 40069 | Out-Null
+    $null = Wait-FullScreenLeft -Window $fsBase.window -What "row 34: exit on tab 2" -Also {
+        param($s)
+        $s.thumbs_visible -and -not $s.outline_visible
+    }
+    # Entry with the outline already showing: the entries above start on tab 2, where
+    # a hide of the shared outline at entry is undone by the next tab switch.
+    & $uxProbe send-cmd 40031 | Out-Null
+    Wait-FsTabs -Count 2 -Active 0 -What "row 34: Ctrl+Tab to tab 1, windowed"
+    $null = Wait-WindowState -What "row 34: tab 1 windowed shows its outline" -Until {
+        param($s)
+        $s.present -and $s.has_caption -and $s.outline_visible -and -not $s.thumbs_visible
+    }
+    & $uxProbe send-cmd 40069 | Out-Null
+    $null = Wait-FullScreenEntered -What "row 34: enter on tab 1 keeps its outline" -Also {
+        param($s)
+        $s.outline_visible -and -not $s.thumbs_visible
+    }
+    & $uxProbe send-cmd 40069 | Out-Null
+    $null = Wait-FullScreenLeft -Window $fsBase.window -What "row 34: exit on tab 1 keeps its outline" -Also {
+        param($s)
+        $s.outline_visible -and -not $s.thumbs_visible
+    }
+    & $uxProbe send-cmd 40031 | Out-Null
+    Wait-FsTabs -Count 2 -Active 1 -What "row 34: Ctrl+Tab back to tab 2"
+    $null = Wait-WindowState -What "row 34: tab 2 windowed shows its thumbnails" -Until {
+        param($s)
+        $s.present -and $s.has_caption -and $s.thumbs_visible -and -not $s.outline_visible
+    }
+    Write-Host "[OK] full screen row 34: each tab keeps its own pane through full screen (tab 1 outline, tab 2 thumbnails), no tab strip in full screen, strip back after"
+
+    # Row 34 tail (Review Focus 1-2): a file forwarded from a second instance opens as a
+    # tab and stays in full screen with no strip (D11); closing every tab leaves a blank
+    # full-screen window; the exit restores B. Then the two bookmark tabs are reopened for
+    # the rows after it.
+    & $uxProbe send-cmd 40069 | Out-Null
+    $null = Wait-FullScreenEntered -What "row 34 tail: enter"
+    Send-ForwardedFile -Path $fixture
+    Wait-FsTabs -Count 3 -What "row 34 tail: simple.pdf forwarded in full screen"
+    $null = Wait-FullScreenEntered -What "row 34 tail: after the forwarded open"
+    foreach ($fsLeftTabs in @(2, 1, 0)) {
+        & $uxProbe send-cmd 40030 | Out-Null   # IDM_TAB_CLOSE (Ctrl+W)
+        Wait-FsTabs -Count $fsLeftTabs -What "row 34 tail: Ctrl+W in full screen"
+    }
+    $null = Wait-FullScreenEntered -What "row 34 tail: every tab closed"
+    & $uxProbe send-cmd 40069 | Out-Null
+    $null = Wait-FullScreenLeft -Window $fsBase.window -TabStrip $false -What "row 34 tail: exit with no tab"
+    Write-Host "[OK] full screen row 34 tail: a forwarded file opens in full screen (3 tabs, no strip); closing every tab stays in full screen; exit restores B"
+    Send-ForwardedFile -Path $bookmarksFixture
+    Wait-FsTabs -Count 1 -What "row 34 tail: bookmarks.pdf reopened"
+    Send-ForwardedFile -Path $fsCopy
+    Wait-FsTabs -Count 2 -What "row 34 tail: the copy reopened"
+
+    # Row 36: dragged to the top in full screen, the results panel stops 100 DIP of canvas
+    # plus the splitter below the client top, which is the window top here; its bottom is
+    # the client bottom. One tab strip lower means clamp_results_panel_height still
+    # subtracts the hidden strip (D4).
+    & $uxProbe send-cmd 40069 | Out-Null
+    $fsEntered = Wait-FullScreenEntered -What "row 36: enter"
+    & $uxProbe send-cmd 40046 | Out-Null   # IDM_TOGGLE_RESULTS (F6)
+    $rpRaw = Wait-UxProbeState -Probe results-panel-state -Until { param($s) $s.present -and $s.visible }
+    $rp = $null
+    try { $rp = $rpRaw | ConvertFrom-Json -ErrorAction Stop } catch { }
+    if ($null -eq $rp -or -not $rp.visible) { throw "row 36: the results panel is not shown after F6 in full screen: $rpRaw" }
+    $fsCs = Read-UxProbeJson -Probe canvas-scroll
+    if ($null -eq $fsCs -or $fsCs.dpi -le 0) { throw "row 36: canvas-scroll reported no dpi: $($fsCs | ConvertTo-Json -Compress)" }
+    $fsWantTop = $fsEntered.window.t + (Get-FsPx -Dip 100 -Dpi $fsCs.dpi) + (Get-FsPx -Dip 4 -Dpi $fsCs.dpi)
+    $fsWantBottom = $fsEntered.window.b
+    & $uxProbe splitter-drag 0 | Out-Null
+    $rpRaw = Wait-UxProbeState -Probe results-panel-state -Until {
+        param($s)
+        $s.present -and $s.visible -and $s.rect.top -eq $fsWantTop -and $s.rect.bottom -eq $fsWantBottom
+    }
+    $rp = $null
+    try { $rp = $rpRaw | ConvertFrom-Json -ErrorAction Stop } catch { }
+    if ($null -eq $rp -or -not $rp.visible -or $rp.rect.top -ne $fsWantTop -or $rp.rect.bottom -ne $fsWantBottom) {
+        throw "row 36: after splitter-drag 0 in full screen the results panel should span top $fsWantTop (window top $($fsEntered.window.t) + 100 DIP + splitter at dpi $($fsCs.dpi)) to bottom $fsWantBottom (screen): $rpRaw"
+    }
+    $null = Wait-FullScreenEntered -What "row 36: after the drag"
+    & $uxProbe send-cmd 40069 | Out-Null
+    $null = Wait-FullScreenLeft -Window $fsBase.window -What "row 36: exit with the results panel shown"
+    & $uxProbe send-cmd 40046 | Out-Null
+    $rpRaw = Wait-UxProbeState -Probe results-panel-state -Until { param($s) $s.present -and -not $s.visible }
+    $rp = $null
+    try { $rp = $rpRaw | ConvertFrom-Json -ErrorAction Stop } catch { }
+    if ($null -eq $rp -or $rp.visible) { throw "row 36: F6 did not hide the results panel after the exit: $rpRaw" }
+    Write-Host "[OK] full screen row 36: the results panel dragged to the top stops at $fsWantTop (window top + 100 DIP + splitter), bottom $fsWantBottom; exit restores B"
+
+    # Row 37: a pure move in full screen is re-fitted to the monitor (D10 on WM_MOVE: a
+    # move sends no WM_SIZE and no WM_DPICHANGED). Control first, windowed: the same move
+    # shifts the window by 100, so the probe's move does take effect. The exit returns to
+    # P, the placement saved at this entry, not B.
+    & $uxProbe move 100 0 | Out-Null   # positive deltas only (memory rule 19)
+    $fsP = Wait-WindowState -What "row 37 control: move 100 0, windowed" -Until {
+        param($s)
+        $s.present -and $s.has_caption -and $s.show -eq 1 -and
+            $s.window.l -eq ($fsBase.window.l + 100) -and $s.window.t -eq $fsBase.window.t -and
+            $s.window.r -eq ($fsBase.window.r + 100) -and $s.window.b -eq $fsBase.window.b
+    }
+    & $uxProbe send-cmd 40069 | Out-Null
+    $null = Wait-FullScreenEntered -What "row 37: enter at P"
+    & $uxProbe move 100 0 | Out-Null
+    $null = Wait-FullScreenEntered -What "row 37: move 100 0 in full screen, expected re-fitted to the monitor (D10 WM_MOVE)"
+    & $uxProbe send-cmd 40069 | Out-Null
+    $null = Wait-FullScreenLeft -Window $fsP.window -What "row 37: exit to P"
+    & $uxProbe place $fsN.l $fsN.t ($fsN.r - $fsN.l) ($fsN.b - $fsN.t) | Out-Null
+    $null = Wait-WindowState -What "row 37: place B.normal" -Until {
+        param($s)
+        $s.present -and $s.has_caption -and $s.show -eq 1 -and
+            (Test-FsRect $s.normal $fsBase.normal) -and (Test-FsRect $s.window $fsBase.window)
+    }
+    Write-Host "[OK] full screen row 37: a windowed move 100 0 shifts the window to $(Format-FsRect $fsP.window); in full screen the same move is re-fitted to the monitor; exit returns to P; place restores B"
+
+    # Row 38: the full-screen command is ignored while minimized (spec 3.3 step 1). The
+    # posts run in order, so 40069 is handled while the window is still iconic and the
+    # restore comes after it. Entering there would leave a borderless window without a
+    # menu after the restore.
+    & $uxProbe sys-command F020 | Out-Null   # SC_MINIMIZE
+    $null = Wait-WindowState -What "row 38: minimized" -Until {
+        param($s)
+        $s.present -and $s.show -eq 2
+    }
+    & $uxProbe send-cmd 40069 | Out-Null
+    & $uxProbe sys-command F120 | Out-Null   # SC_RESTORE
+    $null = Wait-FullScreenLeft -Window $fsBase.window -What "row 38: restored after the full-screen command while minimized" -Also {
+        param($s)
+        $s.show -eq 1
+    }
+    Write-Host "[OK] full screen row 38: the full-screen command while minimized is ignored; the restore shows the caption and the menu at B"
+
+    # Row 30b (last: it closes the app). WM_CLOSE in full screen: on_clean_exit's save
+    # still sees full screen and writes the pre-full-screen placement (D3, D12).
+    & $uxProbe send-cmd 40069 | Out-Null
+    $null = Wait-FullScreenEntered -What "row 30b: enter"
+    $fsStamp = Get-FsSessionStamp
+    & $uxProbe close | Out-Null
+    if (-not $procFs.WaitForExit(5000)) { throw "row 30b: litepdf.exe did not exit within 5 s of WM_CLOSE in full screen" }
+    if ($procFs.ExitCode -ne 0) { throw "row 30b: litepdf.exe exited with code $($procFs.ExitCode) after WM_CLOSE in full screen, expected 0" }
+    if ((Get-FsSessionStamp) -eq $fsStamp) { throw "row 30b: session.json was not saved after entering full screen ($fsSession)" }
+    $fsSw = Read-FsSessionWindow
+    if (-not (Test-FsSessionNormal $fsSw $fsBase.normal)) {
+        throw "row 30b: session.json saved on WM_CLOSE in full screen holds window $($fsSw | ConvertTo-Json -Compress), expected B.normal $(Format-FsRect $fsBase.normal) as x/y/w/h and show 1"
+    }
+    Write-Host "[OK] full screen row 30b: WM_CLOSE in full screen exits 0 and saves B.normal (x $($fsSw.x), y $($fsSw.y), $($fsSw.w) x $($fsSw.h), show 1)"
+} finally {
+    # The process first: it holds the copy open. Nothing here may throw over a
+    # failing row's message.
+    if ($null -ne $procFs -and -not $procFs.HasExited) {
+        Stop-Process -Id $procFs.Id -Force -ErrorAction SilentlyContinue
+        [void]$procFs.WaitForExit(5000)
+    }
+    Remove-Item -Recurse -Force $fsDir -ErrorAction SilentlyContinue
+}
+
 # #156: fail if any litepdf instance crashed during the run, including one that
 # crashed after its step's checks had passed.
 $crashDumpsChecked = $true
