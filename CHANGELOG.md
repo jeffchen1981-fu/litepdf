@@ -12,6 +12,7 @@ release has a matching `vX.Y.Z` git tag. Releases before 1.0.0 were tagged
 ### Added
 
 - View > Full Screen (F11) gives the whole monitor to the document; F11 or Esc returns to the window you had (#54).
+- View > Fit Page (Ctrl+\\) and Fit Width (Ctrl+0, formerly Reset Zoom), with a check mark on the active mode (#254).
 
 ### Fixed
 

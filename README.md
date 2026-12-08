@@ -41,7 +41,7 @@ Open and read PDFs, ePub, CBZ, and XPS via MuPDF. Multi-tab interface, per-tab i
 - **Continuous scroll** — pages in one vertical strip with a scroll bar, on by default (v1.6.0; CBZ joined the strip in v1.7.0, FB2 in v1.9.0, XPS in v1.10.0, OpenXPS (.oxps) since #246); View → Continuous Scroll switches back to one page at a time and is remembered. Two-page spread still shows two pages at a time.
 - **Print** — standard `PrintDlgEx` with page range, copies, scale modes (fit / actual / custom %), auto-rotate, and mid-job cancel (Ctrl+P, Phase 8.5)
 - **CJK rendering** — Chinese / Japanese / Korean text renders from your installed Windows fonts (no bundled CJK font), keeping `litepdf.exe` ~7 MB (v1.2.0)
-- **Zoom** — Zoom In / Out / Reset actually change what you see, at the right resolution on high-DPI displays (Ctrl+= / Ctrl+- / Ctrl+0, v1.3.0)
+- **Zoom** — Zoom In / Out, Fit Width and Fit Page actually change what you see, at the right resolution on high-DPI displays; the View menu checks the fit mode in use (Ctrl+= / Ctrl+- / Ctrl+0 / Ctrl+\\, v1.3.0; Fit Page since #254)
 - **Rotate view** — turn the pages a quarter turn at a time, per tab and in every layout; printing and thumbnails stay upright, and the turn is not remembered (Ctrl+Shift+= / Ctrl+Shift+-, v1.9.0)
 - **Mouse-wheel scrolling** — scrolls within a page and turns the page at the edge, honouring your system's lines-per-notch setting; Ctrl+wheel zooms (v1.3.0). Shift+wheel, a tilt wheel or a sideways touchpad swipe scrolls a zoomed-in page left and right (v1.4.0). In continuous scroll the wheel moves through the pages without turning them
 - **Page indicator** — status bar showing the current page and page count, with a box you can type a page into (v1.3.0). It also shows the current zoom percentage, and View → Status Bar hides it (v1.4.0). Ctrl+G (View → Go to Page) puts the cursor in the box, showing the bar if it is hidden (v1.5.0)
@@ -69,7 +69,8 @@ Open and read PDFs, ePub, CBZ, and XPS via MuPDF. Multi-tab interface, per-tab i
 | Ctrl+Shift+I       | Invert colors (per tab)             |
 | Ctrl+Shift+D       | Two-page spread (per tab)           |
 | Ctrl+= / Ctrl+-    | Zoom in / out                       |
-| Ctrl+0             | Reset zoom                          |
+| Ctrl+0             | Fit width                           |
+| Ctrl+\             | Fit page                            |
 | Ctrl+Shift+= / Ctrl+Shift+- | Rotate the view clockwise / counterclockwise (per tab) |
 | Ctrl+G             | Go to page (focus the page box)     |
 | PgDn / PgUp        | Next / previous page (or pair in spread mode); most of a screen down / up in continuous scroll |
