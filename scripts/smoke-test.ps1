@@ -1996,6 +1996,340 @@ try {
         Write-Host "[OK] view rotation: Ctrl+Shift+= turns the strip's range to $($cs.max + 1) DIPs"
     }
     Stop-LitePDF -Process $procStrip -Step "rotate accelerator"
+    Start-Sleep -Milliseconds 500
+
+    # Rows 39-45: View > Fit Page (40070, Ctrl+\) and Fit Width (40012, Ctrl+0) (#254,
+    # spec 5.2). One launch: large.pdf (500 US Letter pages, 612 x 792 pt) in the strip.
+    # cw and ch are the canvas client size in DIPs, re-read after every layout change and
+    # resize: the strip canvas has a scroll bar and the paged one does not. Every read
+    # after a posted command polls. The rows need a height-bound window with a margin,
+    # cw/612 - ch/792 >= 0.03, or Fit Page and Fit Width read the same.
+    $procStrip = Start-StripLaunch -Fixture $largeFixture -Step "fit modes"
+    $fmDir = Join-Path $env:TEMP ("litepdf-smoke-254-" + [guid]::NewGuid())
+    New-Item -ItemType Directory -Path $fmDir | Out-Null   # Copy-Item does not create the parent
+    try {
+        $fmSession = Join-Path $env:LOCALAPPDATA 'LitePDF\session.json'
+        # One canvas-scroll reading as { cw, ch, dpi, raw } in DIPs; throws on a bad read.
+        function Get-FitGeometry {
+            param([string]$What)
+            $raw = Wait-UxProbeState -Probe canvas-scroll -Until { param($s) $s.present -and $s.dpi -gt 0 -and $s.client_w -gt 0 }
+            $s = $null
+            try { $s = $raw | ConvertFrom-Json -ErrorAction Stop } catch { }
+            if ($null -eq $s -or -not $s.present -or $s.dpi -le 0) { throw "${What}: canvas-scroll probe failed: $raw" }
+            return [pscustomobject]@{
+                cw = $s.client_w * 96.0 / $s.dpi; ch = $s.client_h * 96.0 / $s.dpi
+                dpi = [int]$s.dpi; cwPx = [int]$s.client_w; chPx = [int]$s.client_h; raw = $raw
+            }
+        }
+        # Polls canvas-scroll until the client size differs from $Before's (a resize landed),
+        # then until two readings 200 ms apart agree; returns the settled geometry.
+        function Wait-FitResized {
+            param($Before, [string]$What)
+            $fmBeforeW = $Before.cwPx; $fmBeforeH = $Before.chPx
+            $raw = Wait-UxProbeState -Probe canvas-scroll -Until {
+                param($s) $s.present -and ($s.client_w -ne $fmBeforeW -or $s.client_h -ne $fmBeforeH)
+            }
+            $g = Get-FitGeometry -What $What
+            if ($g.cwPx -eq $fmBeforeW -and $g.chPx -eq $fmBeforeH) { throw "${What}: the canvas size did not change: $raw" }
+            return (Wait-FitSettled -What $What)
+        }
+        # Two equal canvas sizes 200 ms apart (5 s); returns the geometry.
+        function Wait-FitSettled {
+            param([string]$What)
+            $deadline = (Get-Date).AddSeconds(5)
+            $g = Get-FitGeometry -What $What
+            while ((Get-Date) -lt $deadline) {
+                Start-Sleep -Milliseconds 200
+                $g2 = Get-FitGeometry -What $What
+                if ($g2.cwPx -eq $g.cwPx -and $g2.chPx -eq $g.chPx) { return $g2 }
+                $g = $g2
+            }
+            throw "${What}: the canvas size did not settle: $($g.raw)"
+        }
+        # Polls menu-state until Fit Width (40012) and Fit Page (40070) are both found, not
+        # grayed, and checked as given; throws with the last reading.
+        function Wait-FitMenu {
+            param([bool]$Width, [bool]$Page, [string]$What)
+            $deadline = (Get-Date).AddSeconds(5)
+            $ms = $null
+            while ((Get-Date) -lt $deadline) {
+                Start-Sleep -Milliseconds 100
+                $ms = Read-MenuState -Ids @("40012", "40070")
+                if ($null -ne $ms -and $ms.items.'40012'.found -and $ms.items.'40070'.found -and
+                    -not $ms.items.'40012'.grayed -and -not $ms.items.'40070'.grayed -and
+                    [bool]$ms.items.'40012'.checked -eq $Width -and [bool]$ms.items.'40070'.checked -eq $Page) {
+                    return
+                }
+            }
+            throw "${What}: expected Fit Width (40012) checked=$Width and Fit Page (40070) checked=$Page, both present and enabled: $($ms | ConvertTo-Json -Compress -Depth 5)"
+        }
+        # Polls the status bar's zoom readout until it is within 1 point of $Pct %.
+        function Wait-FitReadout {
+            param([int]$Pct, [string]$What)
+            $fmPct = $Pct
+            $raw = Wait-UxProbeState -Probe zoom-readout -Until {
+                param($s) $s.present -and $s.text -match '^\d+%$' -and [Math]::Abs([int]$s.text.TrimEnd('%') - $fmPct) -le 1
+            }
+            $s = $null
+            try { $s = $raw | ConvertFrom-Json -ErrorAction Stop } catch { }
+            if ($null -eq $s -or -not $s.present -or $s.text -notmatch '^\d+%$' -or
+                [Math]::Abs([int]$s.text.TrimEnd('%') - $Pct) -gt 1) {
+                throw "${What}: expected the zoom readout at $Pct% (+/- 1): $raw"
+            }
+            return [int]$s.text.TrimEnd('%')
+        }
+        # Polls canvas-scroll until the strip's range is the one at zoom $Zoom (+/- 2 DIPs).
+        function Wait-FitStrip {
+            param([double]$Zoom, [string]$What)
+            $fmExpected = Get-StripExpectedHeight -Zoom $Zoom
+            $raw = Wait-UxProbeState -Probe canvas-scroll -Until {
+                param($s) $s.present -and $s.vscroll -and [Math]::Abs(($s.max + 1) - $fmExpected) -le 2
+            }
+            $s = $null
+            try { $s = $raw | ConvertFrom-Json -ErrorAction Stop } catch { }
+            if ($null -eq $s -or -not $s.vscroll -or [Math]::Abs(($s.max + 1) - $fmExpected) -gt 2) {
+                throw "${What}: expected the strip range $fmExpected (+/- 2) at zoom $Zoom : $raw"
+            }
+        }
+        # session.json's active tab zoom_mode, $null when unreadable.
+        function Read-FitSessionZoom {
+            try {
+                $j = (Get-Content -LiteralPath $fmSession -Raw -ErrorAction Stop) | ConvertFrom-Json -ErrorAction Stop
+                return $j.tabs[$j.active].zoom_mode
+            } catch { return $null }
+        }
+        # session.json's last write time in ticks, 0 when absent.
+        function Get-FitSessionStamp {
+            try { return (Get-Item -LiteralPath $fmSession -ErrorAction Stop).LastWriteTimeUtc.Ticks } catch { return 0 }
+        }
+        function Wait-FitSessionZoom {
+            param([string]$Mode, [string]$What)
+            $deadline = (Get-Date).AddSeconds(5)
+            $z = Read-FitSessionZoom
+            while ((Get-Date) -lt $deadline -and $z -ne $Mode) {
+                Start-Sleep -Milliseconds 100
+                $z = Read-FitSessionZoom
+            }
+            if ($z -ne $Mode) { throw "${What}: session.json's active tab zoom_mode is '$z', expected '$Mode'" }
+        }
+        # Ctrl+\ through real input; falls back to the posted command when litepdf is not
+        # in front (send-chord exit 2). Returns $true when the real key was sent.
+        function Send-FitPageKey {
+            param([string]$What)
+            $global:LASTEXITCODE = 0
+            $out = & $uxProbe send-chord 0x11 0xDC 2>&1 | Out-String   # Ctrl, VK_OEM_5
+            $code = $global:LASTEXITCODE
+            if ($code -eq 2) {
+                Write-Host "[SKIP] ${What}: litepdf is not the foreground window; posting 40070 instead"
+                & $uxProbe send-cmd 40070 | Out-Null
+                return $false
+            }
+            if ($code -ne 0) { throw "${What}: send-chord failed (exit $code): $out" }
+            return $true
+        }
+
+        # Row 39: the open strip is Fit Width; both items are there, Fit Width checked.
+        $g = Get-FitGeometry -What "fit modes row 39"
+        if ($g.cw / 612.0 - $g.ch / 792.0 -lt 0.03) {
+            # Shrink the window's height until it is height-bound with the margin (a negative
+            # delta: CI can only shrink the window).
+            $needCh = 792.0 * ($g.cw / 612.0 - 0.03)
+            $dhPx = [int][Math]::Ceiling(($g.ch - $needCh) * $g.dpi / 96.0) + 2
+            & $uxProbe resize 0 (-$dhPx) | Out-Null
+            $g = Wait-FitResized -Before $g -What "fit modes row 39 resize"
+            if ($g.cw / 612.0 - $g.ch / 792.0 -lt 0.03) {
+                throw "precondition: fit modes need cw/612 - ch/792 >= 0.03 after a resize: $($g.raw)"
+            }
+        }
+        Wait-FitMenu -Width $true -Page $false -What "fit modes row 39 (open)"
+        Write-Host "[OK] fit modes row 39: Fit Width checked at open, Fit Page present and unchecked"
+
+        # Row 40: Ctrl+\ selects Fit Page; the strip re-lays out at min(cw/612, ch/792).
+        $fitW = $g.cw / 612.0
+        $fitP = [Math]::Min($g.cw / 612.0, $g.ch / 792.0)
+        if ([Math]::Abs((Get-StripExpectedHeight -Zoom $fitP) - (Get-StripExpectedHeight -Zoom $fitW)) -le 2) {
+            throw "precondition: the Fit Page and Fit Width strip ranges are within 2 DIPs: $($g.raw)"
+        }
+        $realKey = Send-FitPageKey -What "fit modes row 40"
+        Wait-FitStrip -Zoom $fitP -What "fit modes row 40 (Fit Page)"
+        Wait-FitMenu -Width $false -Page $true -What "fit modes row 40 (Fit Page)"
+        if ($realKey) { Write-Host "[OK] fit modes row 40: Ctrl+\ fits the page in the strip (zoom $fitP)" }
+        else { Write-Host "[OK] fit modes row 40 (command, not the key): Fit Page fits the page in the strip (zoom $fitP)" }
+
+        # Row 41: Zoom In and Zoom Out each leave the fit modes (Custom checks neither);
+        # Fit Width and Fit Page come back.
+        if ($fitW -ge 8.0) { throw "precondition: Fit Width zoom $fitW is at the top preset" }
+        if ($fitP -le 0.25) { throw "precondition: Fit Page zoom $fitP is at the bottom preset" }
+        & $uxProbe send-cmd 40010 | Out-Null   # IDM_ZOOM_IN
+        Wait-FitMenu -Width $false -Page $false -What "fit modes row 41 (Zoom In)"
+        & $uxProbe send-cmd 40012 | Out-Null   # Fit Width
+        Wait-FitStrip -Zoom $fitW -What "fit modes row 41 (Fit Width)"
+        Wait-FitMenu -Width $true -Page $false -What "fit modes row 41 (Fit Width)"
+        & $uxProbe send-cmd 40070 | Out-Null   # Fit Page
+        Wait-FitMenu -Width $false -Page $true -What "fit modes row 41 (Fit Page before Zoom Out)"
+        & $uxProbe send-cmd 40011 | Out-Null   # IDM_ZOOM_OUT
+        Wait-FitMenu -Width $false -Page $false -What "fit modes row 41 (Zoom Out)"
+        & $uxProbe send-cmd 40070 | Out-Null
+        Wait-FitStrip -Zoom $fitP -What "fit modes row 41 (Fit Page after Zoom Out)"
+        Wait-FitMenu -Width $false -Page $true -What "fit modes row 41 (Fit Page after Zoom Out)"
+        & $uxProbe send-cmd 40012 | Out-Null
+        Wait-FitStrip -Zoom $fitW -What "fit modes row 41 (back to Fit Width)"
+        Wait-FitMenu -Width $true -Page $false -What "fit modes row 41 (back to Fit Width)"
+        Write-Host "[OK] fit modes row 41: Zoom In and Zoom Out uncheck both; Fit Width and Fit Page return"
+
+        # Row 42: paged single page. Fit Page reads min(cw/612, ch/792), Fit Width cw/612.
+        & $uxProbe send-cmd 40066 | Out-Null   # IDM_VIEW_CONTINUOUS: off
+        $raw = Wait-UxProbeState -Probe canvas-scroll -Until { param($s) $s.present -and -not $s.vscroll }
+        $s = $null
+        try { $s = $raw | ConvertFrom-Json -ErrorAction Stop } catch { }
+        if ($null -eq $s -or $s.vscroll) { throw "fit modes row 42: Continuous Scroll off left the scroll bar: $raw" }
+        $g = Wait-FitSettled -What "fit modes row 42"
+        if ($g.cw / 612.0 - $g.ch / 792.0 -lt 0.03) { throw "precondition: the paged canvas is not height-bound by 0.03: $($g.raw)" }
+        $pagePct = [int][Math]::Round(100.0 * [Math]::Min($g.cw / 612.0, $g.ch / 792.0))
+        $widthPct = [int][Math]::Round(100.0 * $g.cw / 612.0)
+        & $uxProbe send-cmd 40070 | Out-Null
+        $null = Wait-FitReadout -Pct $pagePct -What "fit modes row 42 (Fit Page, paged)"
+        & $uxProbe send-cmd 40012 | Out-Null
+        $null = Wait-FitReadout -Pct $widthPct -What "fit modes row 42 (Fit Width, paged)"
+        & $uxProbe send-cmd 40070 | Out-Null
+        $null = Wait-FitReadout -Pct $pagePct -What "fit modes row 42 (Fit Page again)"
+        Write-Host "[OK] fit modes row 42: paged Fit Page reads $pagePct%, Fit Width $widthPct%"
+
+        # Row 43: two-page spread. Fit Page fits the half slot (cw - 8)/2; the window is made
+        # narrow enough that the slot binds by 0.03. At least one resize always runs: the
+        # mode must stay Fit Page through it (the check mark: slot-bound, Fit Page and Fit
+        # Width read the same number) and refit to the new size.
+        & $uxProbe send-cmd 40062 | Out-Null   # IDM_VIEW_DUAL_PAGE: on
+        $wsRaw = & $uxProbe window-state 2>&1 | Out-String
+        $P = $null
+        try { $P = $wsRaw | ConvertFrom-Json -ErrorAction Stop } catch { }
+        if ($null -eq $P -or -not $P.present) { throw "fit modes row 43: window-state probe failed: $wsRaw" }
+        $g = Wait-FitSettled -What "fit modes row 43"
+        $beforePct = Wait-FitReadout -Pct ([int][Math]::Round(100.0 * [Math]::Min((($g.cw - 8.0) / 2.0) / 612.0, $g.ch / 792.0))) -What "fit modes row 43 (spread on, before the resize)"
+        $resized = $false
+        for ($try = 0; $try -lt 3; $try++) {
+            $target = 8.0 + 1224.0 * ($g.ch / 792.0 - 0.03)
+            if ($resized -and $g.cw -le $target) { break }
+            # 40 DIPs narrower moves the slot fit by about 3 points (20 / 612).
+            if ($g.cw -le $target) { $dwPx = [int][Math]::Ceiling(40.0 * $g.dpi / 96.0) }
+            else { $dwPx = [int][Math]::Ceiling(($g.cw - $target) * $g.dpi / 96.0) + 2 }
+            & $uxProbe resize (-$dwPx) 0 | Out-Null
+            $g = Wait-FitResized -Before $g -What "fit modes row 43 resize"
+            $resized = $true
+        }
+        if (-not $resized -or $g.cw -gt 8.0 + 1224.0 * ($g.ch / 792.0 - 0.03)) {
+            throw "precondition: the spread slot is not narrower than the height fit by 0.03 after 3 resizes: $($g.raw)"
+        }
+        $slotPct = [int][Math]::Round(100.0 * (($g.cw - 8.0) / 2.0) / 612.0)
+        if ([Math]::Abs($slotPct - $beforePct) -le 1) {
+            throw "precondition: the resize moved the spread fit by at most 1 point ($beforePct% -> $slotPct%): $($g.raw)"
+        }
+        $null = Wait-FitReadout -Pct $slotPct -What "fit modes row 43 (Fit Page refit after the resize)"
+        Wait-FitMenu -Width $false -Page $true -What "fit modes row 43 (Fit Page kept through the resize)"
+        # Fit Page in the spread must move the view: leave the mode first, or the readout
+        # is already $slotPct and the command could do nothing. Two Zoom In steps land at
+        # least two presets up, 25 points or more above the fit (the presets climb by 0.25
+        # or more); one step could land within a point of it.
+        if ($slotPct -ge 600) { throw "precondition: the spread fit $slotPct% leaves no two Zoom In presets above it" }
+        & $uxProbe send-cmd 40010 | Out-Null   # IDM_ZOOM_IN
+        & $uxProbe send-cmd 40010 | Out-Null
+        Wait-FitMenu -Width $false -Page $false -What "fit modes row 43 (Zoom In, spread)"
+        $fmAway = $slotPct
+        $raw = Wait-UxProbeState -Probe zoom-readout -Until {
+            param($s) $s.present -and $s.text -match '^\d+%$' -and [int]$s.text.TrimEnd('%') -ge $fmAway + 20
+        }
+        $s = $null
+        try { $s = $raw | ConvertFrom-Json -ErrorAction Stop } catch { }
+        if ($null -eq $s -or -not $s.present -or $s.text -notmatch '^\d+%$' -or [int]$s.text.TrimEnd('%') -lt $slotPct + 20) {
+            throw "fit modes row 43 (Zoom In, spread): expected the zoom readout 20 or more points above $slotPct%: $raw"
+        }
+        & $uxProbe send-cmd 40070 | Out-Null
+        $null = Wait-FitReadout -Pct $slotPct -What "fit modes row 43 (Fit Page, spread)"
+        Wait-FitMenu -Width $false -Page $true -What "fit modes row 43 (Fit Page, spread)"
+        & $uxProbe send-cmd 40062 | Out-Null   # spread off
+        & $uxProbe place $P.normal.l $P.normal.t ($P.normal.r - $P.normal.l) ($P.normal.b - $P.normal.t) | Out-Null
+        Write-Host "[OK] fit modes row 43: spread Fit Page fits the half slot ($slotPct%) and survives a resize"
+
+        # Row 44: a quarter turn refits Fit Page to the turned page (792 x 612).
+        $g = Wait-FitSettled -What "fit modes row 44"
+        $turned = [Math]::Min($g.cw / 792.0, $g.ch / 612.0)
+        $unturned = [Math]::Min($g.cw / 612.0, $g.ch / 792.0)
+        if ([Math]::Abs($turned - $unturned) -lt 0.03) {
+            throw "precondition: turned and unturned Fit Page differ by less than 0.03 ($turned, $unturned): $($g.raw)"
+        }
+        $null = Wait-FitReadout -Pct ([int][Math]::Round(100.0 * $unturned)) -What "fit modes row 44 (unturned, after the restore)"
+        & $uxProbe send-cmd 40067 | Out-Null   # IDM_VIEW_ROTATE_CW
+        $null = Wait-FitReadout -Pct ([int][Math]::Round(100.0 * $turned)) -What "fit modes row 44 (turned)"
+        & $uxProbe send-cmd 40068 | Out-Null   # IDM_VIEW_ROTATE_CCW
+        $null = Wait-FitReadout -Pct ([int][Math]::Round(100.0 * $unturned)) -What "fit modes row 44 (turned back)"
+        Write-Host "[OK] fit modes row 44: a quarter turn refits Fit Page"
+
+        # Row 45: the mode is saved. Wait for fit_page, then for no save to be pending (2 s
+        # of quiet outlast the 1500 ms debounce), then Fit Width must save on its own.
+        Wait-FitSessionZoom -Mode 'fit_page' -What "fit modes row 45"
+        $deadline = (Get-Date).AddSeconds(10)
+        $stamp = Get-FitSessionStamp
+        $quietSince = Get-Date
+        while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 100
+            $now = Get-FitSessionStamp
+            if ($now -ne $stamp) { $stamp = $now; $quietSince = Get-Date }
+            elseif (((Get-Date) - $quietSince).TotalSeconds -ge 2) { break }
+        }
+        if (((Get-Date) - $quietSince).TotalSeconds -lt 2) { throw "fit modes row 45: session.json kept changing for 10 s" }
+        & $uxProbe send-cmd 40012 | Out-Null
+        Wait-FitSessionZoom -Mode 'fit_width' -What "fit modes row 45 (Fit Width saved)"
+        # Continuous Scroll back on while a tab is open (the handler refuses with none).
+        & $uxProbe send-cmd 40066 | Out-Null
+        $raw = Wait-UxProbeState -Probe canvas-scroll -Until { param($s) $s.present -and $s.vscroll }
+        $s = $null
+        try { $s = $raw | ConvertFrom-Json -ErrorAction Stop } catch { }
+        if ($null -eq $s -or -not $s.vscroll) { throw "fit modes row 45: Continuous Scroll back on showed no scroll bar: $raw" }
+        Write-Host "[OK] fit modes row 45: session.json saves fit_page, then fit_width"
+
+        # Row 45 tail (Review Focus 4): each tab keeps its own mode and check mark. A copy
+        # of large.pdf is a distinct file, so the second tab is plainly the second.
+        $fmCopy = Join-Path $fmDir "large-copy.pdf"
+        Copy-Item -LiteralPath $largeFixture -Destination $fmCopy
+        Send-ForwardedFile -Path $fmCopy
+        $raw = Wait-UxProbeState -Probe tab-enum -Until { param($s) $s.count -eq 2 -and $s.active -eq 1 }
+        $t = $null
+        try { $t = $raw | ConvertFrom-Json -ErrorAction Stop } catch { }
+        if ($null -eq $t -or $t.count -ne 2 -or $t.active -ne 1) { throw "fit modes row 45 tail: expected 2 tabs, the second active: $raw" }
+        Wait-FitMenu -Width $true -Page $false -What "fit modes row 45 tail (new tab opens at Fit Width)"
+        & $uxProbe send-cmd 40070 | Out-Null
+        Wait-FitMenu -Width $false -Page $true -What "fit modes row 45 tail (tab 2 Fit Page)"
+        & $uxProbe send-cmd 40031 | Out-Null   # IDM_TAB_NEXT: wraps to tab 1
+        Wait-FitMenu -Width $true -Page $false -What "fit modes row 45 tail (tab 1 kept Fit Width)"
+        & $uxProbe send-cmd 40031 | Out-Null
+        Wait-FitMenu -Width $false -Page $true -What "fit modes row 45 tail (tab 2 kept Fit Page)"
+        Write-Host "[OK] fit modes row 45 tail: each tab keeps its own fit mode"
+
+        # Row 45 tail (Review Focus 1): with no document both commands do nothing, the
+        # process lives, and both items stay enabled (a grayed item eats its key, D8).
+        & $uxProbe send-cmd 40030 2 | Out-Null   # IDM_TAB_CLOSE twice
+        $raw = Wait-UxProbeState -Probe tab-enum -Until { param($s) $s.count -eq 0 }
+        $procStrip.Refresh()
+        if ($procStrip.HasExited) { throw "fit modes row 45 tail: litepdf.exe exited closing the tabs (exit code $($procStrip.ExitCode))" }
+        $t = $null
+        try { $t = $raw | ConvertFrom-Json -ErrorAction Stop } catch { }
+        if ($null -eq $t -or $t.count -ne 0) { throw "fit modes row 45 tail: expected no tabs: $raw" }
+        $null = Send-FitPageKey -What "fit modes row 45 tail (no document)"
+        & $uxProbe send-cmd 40012 | Out-Null
+        Wait-FitMenu -Width $false -Page $false -What "fit modes row 45 tail (no document)"
+        $procStrip.Refresh()
+        if ($procStrip.HasExited) { throw "fit modes row 45 tail: litepdf.exe exited after the fit commands with no document (exit code $($procStrip.ExitCode))" }
+        Write-Host "[OK] fit modes row 45 tail: with no document both items stay enabled and unchecked"
+        Stop-LitePDF -Process $procStrip -Step "fit modes"
+    } finally {
+        # The process first: it holds the copy open (the #54 block's order). Nothing
+        # here may throw over a failing row's message.
+        if ($null -ne $procStrip -and -not $procStrip.HasExited) {
+            Stop-Process -Id $procStrip.Id -Force -ErrorAction SilentlyContinue
+            [void]$procStrip.WaitForExit(5000)
+        }
+        Remove-Item -LiteralPath $fmDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
 } finally {
     if ($null -ne $procStrip -and -not $procStrip.HasExited) {
         Stop-Process -Id $procStrip.Id -Force -ErrorAction SilentlyContinue
