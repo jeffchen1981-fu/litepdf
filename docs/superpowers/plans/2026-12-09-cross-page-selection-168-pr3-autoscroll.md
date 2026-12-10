@@ -233,7 +233,7 @@ line number below is at `4e39317`. The numbers are pointers; re-check each with 
       - Linear: let `mid = (kAutoScrollMinSpeed + kAutoScrollMaxSpeed) / 2 / kAutoScrollGainPerSec`.
         Then `auto_scroll_speed(mid) == Approx(kAutoScrollGainPerSec * mid)`.
       - Cap: `auto_scroll_speed(kAutoScrollMaxSpeed / kAutoScrollGainPerSec * 2) == kAutoScrollMaxSpeed`.
-    - `"AutoScroll dy is speed times elapsed, signed by the edge"`:
+    - `"AutoScroll dy is speed times elapsed, signed by the edge"`, with `const float d = 64.0f;`:
       - `auto_scroll_dy({Bottom, d}, 40) == Approx(auto_scroll_speed(d) * 0.040)`;
       - `{Top, d}` gives the negative of that;
       - `{None, 0}` gives 0;
@@ -363,8 +363,13 @@ git commit -m "feat(ui): auto-scroll speed, zone and step clock for the selectio
   }
   ```
 
-- [ ] **Step 1: Write the failing tests.** Add the helpers in a new anonymous namespace after
-  PR 2's D11 helpers (`page_under`, `check_extent_at`):
+- [ ] **Step 1: Write the failing tests.** Add to the file's `using` lines (`:19-21`):
+  `using litepdf::ui::AutoScroll; using litepdf::ui::AutoScrollZone; using litepdf::ui::ScrollEdge;
+  using litepdf::ui::auto_scroll_dy; using litepdf::ui::derive_current_page;
+  using litepdf::ui::extent_moved; using litepdf::ui::kAutoScrollBandDip;
+  using litepdf::ui::kAutoScrollMaxElapsedMs;` (keep any that `canvas_rig` already brings in;
+  the compiler will say). Then add the helpers in a new anonymous namespace after PR 2's D11
+  helpers (`page_under`, `check_extent_at`):
   ```cpp
   // The canvas client height. The rig is not DPI aware, so pixels are DIPs.
   int client_h(Rig& rig) {
@@ -388,8 +393,8 @@ git commit -m "feat(ui): auto-scroll speed, zone and step clock for the selectio
   double scroll(Rig& rig) { return Access::strip_scroll_y(rig.canvas()); }
   ```
   Each row below starts with `Rig rig(kWidth, kHeight, Layout::Single, kStrip1000);` and
-  `strip1000_at(rig, 0.4f, 3);`, unless it says otherwise. `H` is `client_h(rig)`, and `x` is
-  `line_start(rig, 3).x`. Every drag in this task presses with `Access::set_now_ms(c, 1000)` first.
+  `strip1000_at(rig, 0.4f, 3);`, unless it says otherwise, then declares
+  `PdfCanvas& c = rig.canvas();`. `H` is `client_h(rig)`, and `x` is `line_start(rig, 3).x`. Every drag in this task presses with `Access::set_now_ms(c, 1000)` first.
   Tags: `[ui][canvas][selection]`.
   1. `"PdfCanvas auto-scroll below the canvas scrolls by speed times the time since the last step"`:
      - press `line_start(rig, 3)`;
@@ -431,9 +436,9 @@ git commit -m "feat(ui): auto-scroll speed, zone and step clock for the selectio
      - **Short document.** `kMarker`, zoom 0.25, `rig.enter_strip()`, `rig.canvas().strip_navigate(2)`.
        - Premises: `REQUIRE` `scroll == Approx(strip_layout.total_height() - H)` (at the end),
          `strip_pinned`, `current_page() == 2`, and
-         `derive_current_page(strip_layout, scroll, H) != 2`: an unpinned recompute would move
-         it. Pages 1-3 are whole on screen there, and a tie keeps the lower index, so it gives 1.
-         Page 1 would not do: it is the tie's winner, so the current-page check could not fail.
+         `derive_current_page(strip_layout, scroll, H) == 3`: an unpinned recompute would move
+         it, because at max scroll `derive_current_page` returns the last page
+         (`StripScroll.hpp:38-48`, spec 4.6 rule 1).
        - Press `mid_page(rig, 0)`, then `move_at({x0, H + 40}, 1000)`, then `step_at(1050)`.
          `x0` is the press's x.
        - Check: `scroll` unchanged, `strip_pinned`, `current_page() == 2`.
@@ -656,13 +661,19 @@ Each mutant must fail at least one named row:
 | drop the 100 ms clamp | Task 2 row 3 |
 | drop the step's out-of-zone stop | Task 2 row 6 |
 | drop the stale check in the step | Task 3 row 1 |
-| drop `stop_auto_scroll` from `on_left_button_up` | Task 3 row 2 |
+| drop `stop_auto_scroll` from `on_left_button_up` **and** move `cancel_gesture`'s stop after its `abort()` early return | Task 3 row 2 |
 | drop `stop_auto_scroll` from `cancel_gesture` | Task 3 rows 3 and 4 |
 | sign flip: Top scrolls down | Task 1 dy row |
 
-One mutant is equivalent and is not run: spec §5.5's "skip `strip_after_change` when a step's
-`scroll_by` moved nothing" is equivalent under PR3-R6. The first and third mutants above replace
-it. Spec §5.5 is amended to say so in the same commit as this plan's gate fixes.
+Two mutants are not run:
+- Spec §5.5's "skip `strip_after_change` when a step's `scroll_by` moved nothing" is equivalent
+  under PR3-R6. The first and third mutants above replace it. Spec §5.5 was amended to say so at
+  this plan's gate (`1b9d9bc`).
+- Dropping `stop_auto_scroll` from `on_left_button_up` **alone** is masked. Its `ReleaseCapture()`
+  sends `WM_CAPTURECHANGED` synchronously into `cancel_gesture`, whose first statement stops the
+  timer even though `abort()` then finds nothing live. The two stops cover each other on the
+  release path, so the mutant row above drops both. The explicit release stop stays: it does not
+  depend on the capture still being held when the release runs.
 
 ## Not in this PR
 
