@@ -877,6 +877,9 @@ litepdf::core::SelPoint PdfCanvas::page_point_at_dip(float x_dip, float y_dip,
 
 void PdfCanvas::cancel_gesture() {
     if (!impl_) return;
+    // First, before the early return: a step's guards may already have ended
+    // the gesture, and the timer must still die.
+    stop_auto_scroll();
     // End the gesture BEFORE releasing: ReleaseCapture re-enters this function
     // through WM_CAPTURECHANGED, which must find nothing left to cancel.
     if (impl_->gesture.abort() == Gesture::None) return;
@@ -1185,6 +1188,7 @@ void PdfCanvas::on_left_button_up(int x_px, int y_px) {
     }
     impl_->live_selection.reset();
     impl_->drag = Impl::DragText{};
+    stop_auto_scroll();
     if (GetCapture() == hwnd_) ReleaseCapture();
     InvalidateRect(hwnd_, nullptr, FALSE);
     refresh_cursor();   // do not wait for a WM_SETCURSOR that may only come with the next pointer move
@@ -1403,6 +1407,12 @@ LRESULT PdfCanvas::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             impl_->clicks.forget();
             if (impl_->gesture.gesture() == Gesture::Selecting) cancel_gesture();
             break;   // DefWindowProc: right-button WM_CONTEXTMENU generation unchanged
+        case WM_TIMER:
+            if (w == kAutoScrollTimerId) {
+                auto_scroll_step();
+                return 0;
+            }
+            break;
         case WM_CAPTURECHANGED:
             // Another window took the capture. After an ordinary button-up the
             // gesture is already over and this finds nothing to do.

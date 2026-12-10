@@ -621,6 +621,9 @@ void PdfCanvas::auto_scroll_on_move() {
 }
 
 void PdfCanvas::auto_scroll_step() {
+    // A stale drag (the capture is gone, no WM_CAPTURECHANGED will come) ends
+    // here, and cancel_gesture stops the timer (spec §3.4 step 1).
+    if (cancel_stale_gesture()) return;
     // A WM_TIMER queued before a KillTimer can still arrive (PR3-R5).
     if (!impl_->auto_scroll.running()) return;
     if (impl_->gesture.gesture() != Gesture::Selecting || !impl_->live_selection

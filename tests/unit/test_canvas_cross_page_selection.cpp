@@ -8,6 +8,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <string>
@@ -1232,4 +1233,100 @@ TEST_CASE("PdfCanvas auto-scroll a stopped timer's late step does nothing after 
     step_at(rig, 1060);   // a WM_TIMER queued before the KillTimer
     CHECK(scroll(rig) == s0);
     CHECK_FALSE(Access::auto_scroll_running(c));
+}
+
+// ---------------------------------------------------------------------------
+// #168 PR 3 Task 3: every exit stops the timer, a stale drag cancels at the step, and a real
+// WM_TIMER drives the step.
+
+namespace {
+
+// Press on page 3's line, then drag below the canvas so the timer is armed.
+Px arm_below(Rig& rig) {
+    PdfCanvas& c = rig.canvas();
+    const int H = client_h(rig);
+    const Px start = line_start(rig, 3);
+    press_at(rig, start);
+    move_at(rig, Px{start.x, H + 40}, 1000);
+    REQUIRE(Access::auto_scroll_running(c));
+    return start;
+}
+
+}  // namespace
+
+TEST_CASE("PdfCanvas auto-scroll a stale drag cancels at the step and never scrolls",
+          "[ui][canvas][selection]") {
+    Rig rig(kWidth, kHeight, Layout::Single, kStrip1000);
+    strip1000_at(rig, 0.4f, 3);
+    PdfCanvas& c = rig.canvas();
+    arm_below(rig);
+
+    lose_capture_silently(c);
+    const double s0 = scroll(rig);
+    step_at(rig, 1050);
+    CHECK_FALSE(Access::gesture_live(c));
+    CHECK_FALSE(Access::auto_scroll_running(c));
+    CHECK(scroll(rig) == s0);
+}
+
+TEST_CASE("PdfCanvas auto-scroll stops on release", "[ui][canvas][selection]") {
+    Rig rig(kWidth, kHeight, Layout::Single, kStrip1000);
+    strip1000_at(rig, 0.4f, 3);
+    PdfCanvas& c = rig.canvas();
+    const Px start = arm_below(rig);
+    const int H = client_h(rig);
+
+    release(rig, Px{start.x, H + 40});   // the clock is still 1000: the release's move steps 0 ms
+    CHECK_FALSE(Access::auto_scroll_running(c));
+
+    const double s0 = scroll(rig);
+    step_at(rig, 1100);   // a WM_TIMER queued before the KillTimer (PR3-R5)
+    CHECK(scroll(rig) == s0);
+}
+
+TEST_CASE("PdfCanvas auto-scroll stops when the drag is cancelled", "[ui][canvas][selection]") {
+    Rig rig(kWidth, kHeight, Layout::Single, kStrip1000);
+    strip1000_at(rig, 0.4f, 3);
+    PdfCanvas& c = rig.canvas();
+    arm_below(rig);
+
+    REQUIRE(GetCapture() == c.hwnd());
+    ReleaseCapture();   // sends WM_CAPTURECHANGED, which runs cancel_gesture
+    CHECK_FALSE(Access::gesture_live(c));
+    CHECK_FALSE(Access::auto_scroll_running(c));
+}
+
+TEST_CASE("PdfCanvas auto-scroll stops on a layout switch", "[ui][canvas][selection]") {
+    Rig rig(kWidth, kHeight, Layout::Single, kStrip1000);
+    strip1000_at(rig, 0.4f, 3);
+    PdfCanvas& c = rig.canvas();
+    arm_below(rig);
+
+    rig.view().set_continuous(false);
+    rig.canvas().switch_layout(LayoutKind::PagedSingle, true);
+    CHECK_FALSE(Access::auto_scroll_running(c));
+}
+
+TEST_CASE("PdfCanvas auto-scroll runs from a real WM_TIMER", "[ui][canvas][selection]") {
+    Rig rig(kWidth, kHeight, Layout::Single, kStrip1000);
+    strip1000_at(rig, 0.4f, 3);
+    PdfCanvas& c = rig.canvas();
+    const Px start = arm_below(rig);
+    const int H = client_h(rig);
+
+    const double s0 = scroll(rig);
+    Access::set_now_ms(c, 1050);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (scroll(rig) == s0) {
+        REQUIRE(std::chrono::steady_clock::now() < deadline);
+        MSG m{};
+        if (PeekMessageW(&m, c.hwnd(), WM_TIMER, WM_TIMER, PM_REMOVE)) {
+            DispatchMessageW(&m);
+        } else {
+            Sleep(1);
+        }
+    }
+    // Later timer messages step 0 ms: the clock stays at 1050.
+    CHECK(scroll(rig) - s0 == Approx(auto_scroll_dy(zone_at(rig, H + 40), 50)).margin(1e-6));
+    release(rig, Px{start.x, H + 40});
 }
