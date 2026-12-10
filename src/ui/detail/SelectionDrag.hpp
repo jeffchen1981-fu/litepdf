@@ -255,6 +255,86 @@ inline bool extent_moved(const core::SelEnd& before, const core::SelEnd& after) 
     return dx * dx + dy * dy > kExtentMoveTolPt * kExtentMoveTolPt;
 }
 
+// spec D12 + PR3-R9: initial values; the §5.4 real-input check tunes them.
+inline constexpr float         kAutoScrollBandDip      = 24.0f;
+inline constexpr float         kAutoScrollGainPerSec   = 16.0f;    // DIP/s per DIP of depth
+inline constexpr float         kAutoScrollMinSpeed     = 60.0f;    // DIP/s
+inline constexpr float         kAutoScrollMaxSpeed     = 4000.0f;  // DIP/s
+inline constexpr std::uint64_t kAutoScrollMaxElapsedMs = 100;
+inline constexpr unsigned      kAutoScrollIntervalMs   = 15;
+
+// spec D12: 0 outside the zone, else gain * depth clamped to [min, max], in DIP/s.
+inline float auto_scroll_speed(float depth_dip) noexcept {
+    if (depth_dip <= 0.0f) return 0.0f;
+    return std::clamp(kAutoScrollGainPerSec * depth_dip, kAutoScrollMinSpeed, kAutoScrollMaxSpeed);
+}
+
+enum class ScrollEdge { None, Top, Bottom };
+struct AutoScrollZone {
+    ScrollEdge edge = ScrollEdge::None;
+    float depth_dip = 0.0f;   // > 0 exactly when edge != None
+};
+
+// The signed scroll of one step, in DIPs: positive toward the document's end (Bottom).
+// speed(depth) * elapsed_ms / 1000. 0 when the zone is None.
+inline double auto_scroll_dy(AutoScrollZone z, std::uint64_t elapsed_ms) noexcept {
+    if (z.edge == ScrollEdge::None || elapsed_ms == 0) return 0.0;
+    const double dy = static_cast<double>(auto_scroll_speed(z.depth_dip)) *
+                      static_cast<double>(elapsed_ms) / 1000.0;
+    return z.edge == ScrollEdge::Top ? -dy : dy;
+}
+
+// spec §3.4 Auto-scroll, one selection drag's worth. Pure: the canvas owns the Win32
+// timer, sets running through arm() only after SetTimer succeeds, and clears it
+// through stop() only beside KillTimer (PR3-R5).
+class AutoScroll {
+public:
+    // At the press (spec R12): a band the press lands in does not count until the
+    // pointer has been between the bands (PR3-R3). Stops the clock.
+    void begin(float y_dip, float vp_h_dip) noexcept {
+        top_live_ = !(y_dip >= 0.0f && y_dip < kAutoScrollBandDip);
+        bottom_live_ = !(y_dip > vp_h_dip - kAutoScrollBandDip && y_dip <= vp_h_dip);
+        running_ = false;
+        last_ms_ = 0;
+    }
+    // The zone of a pointer at y (PR3-R1, PR3-R2). A y between the bands makes both
+    // bands count from then on, so call it for every position the drag sees.
+    AutoScrollZone zone(float y_dip, float vp_h_dip) noexcept {
+        const float band = kAutoScrollBandDip;
+        if (band <= y_dip && y_dip <= vp_h_dip - band) {
+            top_live_ = true;
+            bottom_live_ = true;
+        }
+        const bool top = y_dip < vp_h_dip / 2.0f;
+        const float d = top ? band - y_dip : y_dip - (vp_h_dip - band);
+        if (d <= 0.0f) return {};
+        const bool live = top ? top_live_ : bottom_live_;
+        const bool inside = top ? y_dip >= 0.0f : y_dip <= vp_h_dip;
+        if (!live && inside) return {};
+        return {top ? ScrollEdge::Top : ScrollEdge::Bottom, d};
+    }
+    bool running() const noexcept { return running_; }
+    // Starts the step clock at now. Does not step (PR3-R4).
+    void arm(std::uint64_t now_ms) noexcept {
+        running_ = true;
+        last_ms_ = now_ms;
+    }
+    // min(now - previous step, kAutoScrollMaxElapsedMs); 0 if the clock went back.
+    // The previous step becomes now.
+    std::uint64_t take_elapsed(std::uint64_t now_ms) noexcept {
+        const std::uint64_t elapsed =
+            now_ms >= last_ms_ ? std::min(now_ms - last_ms_, kAutoScrollMaxElapsedMs) : 0;
+        last_ms_ = now_ms;
+        return elapsed;
+    }
+    void stop() noexcept { running_ = false; }
+private:
+    bool top_live_ = true;
+    bool bottom_live_ = true;
+    bool running_ = false;
+    std::uint64_t last_ms_ = 0;
+};
+
 // The canvas cursor (spec §4.5, §5). The move shape is the hand tool's; the
 // system has no grab hand (IDC_HAND is the hyperlink pointer).
 enum class CanvasCursor { Arrow, IBeam, Move };

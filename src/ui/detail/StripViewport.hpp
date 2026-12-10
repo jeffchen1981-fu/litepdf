@@ -100,6 +100,13 @@ public:
         return move_to(y);
     }
 
+    // PR3-R6: whether scroll_by(dy) would move scroll_y. False with no layout. Moves
+    // nothing, ends no pin.
+    bool can_scroll_by(double dy) const noexcept {
+        return has_layout() &&
+               clamp_strip_scroll(scroll_y_ + dy, layout_.total_height(), vp_h_) != scroll_y_;
+    }
+
     bool pan_x_by(double dx) {
         const double before = pan_x_eff();
         desired_pan_x_ = apply_pan_x_delta(desired_pan_x_, dx, layout_.widest(visible()), vp_w_);
