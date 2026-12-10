@@ -526,7 +526,9 @@ Each mutation runs per `mutation-test-hygiene`:
 - drop D11's `mark_moved()`: the press + wheel + release test fails;
 - make the re-map call `mark_moved()` unconditionally: the "input that moves nothing" test fails;
 - skip `strip_after_change` when a step's `scroll_by` moved nothing: the pin and current-page
-  test fails;
+  test fails. (Amended at the PR 3 plan gate: with the step's at-end guard first, `scroll_by`
+  always moves, so this mutant is equivalent. PR 3 runs "drop the at-end guard" and "drop the
+  step's `strip_after_change`" in its place: plan PR3-R6.)
 - drop the band-press rule: the band-press test fails;
 - drop D15's guard: the End-mid-drag test fails;
 - make D15's guard ignore the capture condition: the stale-gesture End test fails;

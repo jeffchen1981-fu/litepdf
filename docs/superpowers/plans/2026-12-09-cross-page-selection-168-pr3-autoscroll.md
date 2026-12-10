@@ -65,9 +65,10 @@ line number below is at `4e39317`. The numbers are pointers; re-check each with 
   - `tests/fixtures/strip-1000.pdf` (`kStrip1000`): page index i holds `Strip page <i+1> of 1000.`.
     At zoom 0.4 a portrait page is 316.8 DIP and the gap 8, so `strip1000_at(rig, 0.4f, 3)` shows
     pages 3 and 4 whole and part of page 5 in the rig's 850-tall window.
-  - `tests/fixtures/rotation-marker.pdf` (`kMarker`): three A4 pages; page 0 carries text. At
-    zoom 0.25 (`set_zoom_pct`'s floor) the strip is about 663 DIP tall and fits the window, so its
-    scroll range is 0.
+  - `tests/fixtures/rotation-marker.pdf` (`kMarker`): four A4 pages (`/Count 4`); page 0 carries
+    text. At zoom 0.25 (`set_zoom_pct`'s floor) a page is 210.5 DIP and the strip
+    8 + 4 × 218.5 = 881.9 DIP, so in the 850-tall canvas its scroll range is about 31.9: any
+    navigation past page 0 lands at the end.
 
 ## Plan rulings (decisions the spec leaves open)
 
@@ -94,7 +95,9 @@ line number below is at `4e39317`. The numbers are pointers; re-check each with 
   clock, so its `elapsed` is 0 by construction, which gives the same result.
 - **PR3-R5, the running flag lives in `Impl`, beside the Win32 timer, not in `DragText`.**
   - It is set only after `SetTimer` succeeds.
-  - It is cleared only by `stop_auto_scroll()`, which also calls `KillTimer`.
+  - It is cleared by `stop_auto_scroll()`, which also calls `KillTimer`, and by
+    `AutoScroll::begin` at a press, which `begin_selection` calls right after
+    `stop_auto_scroll()`. No other path clears it.
   - Had it lived in `DragText`, the `impl_->drag = DragText{}` resets would clear it without a
     `KillTimer`, and a test could not tell. Here a missing stop leaves the flag set, where a row
     sees it.
@@ -108,7 +111,9 @@ line number below is at `4e39317`. The numbers are pointers; re-check each with 
   - drop the at-end guard;
   - drop the step's `strip_after_change`.
 - **PR3-R7, the step reads the viewport height from `GetClientRect`**, in DIPs, at every step (spec
-  §3.4: "the canvas's current client rect"). Then a resize under a still pointer is handled.
+  §3.4: "the canvas's current client rect"). Then a resize under a still pointer is handled while
+  the timer runs. A resize that brings a still pointer into the zone while the timer is stopped
+  does not arm it: only a move arms (spec §3.4 Arming). The next move does.
 - **PR3-R8, the rig freezes the clock.** `Rig`'s constructor sets `now_ms` to return 0. Every
   existing row that drags past the canvas edge then arms the timer, and its moves and release step
   by 0 ms, so they never scroll by wall time. PR 2's "below the canvas" and "above the canvas" rows
@@ -125,8 +130,10 @@ line number below is at `4e39317`. The numbers are pointers; re-check each with 
   | `kAutoScrollMaxElapsedMs` | 100 | ms |
   | `kAutoScrollIntervalMs` | 15 | ms |
 
-  One step then moves at most 4000 × 0.1 = 400 DIP. That keeps auto-scroll below a viewport per
-  message, as spec D15's bound assumes.
+  One step then moves at most 4000 × 0.1 = 400 DIP: below a viewport per message on any canvas
+  taller than that, as spec D15's bound assumes. The main window sets no minimum size
+  (`git grep -n GETMINMAXINFO src/ui` finds nothing), so on a canvas shorter than 400 DIP one step
+  can exceed a viewport. An arrow step can too, and D15 already tolerates that.
 
 ## Review Focus
 
@@ -138,7 +145,7 @@ line number below is at `4e39317`. The numbers are pointers; re-check each with 
    - The exits are release, `cancel_gesture`, a layout switch, out of the zone, and a stale
      gesture.
    - Pinned by Task 3's stop rows. Each reads the running flag, which only `stop_auto_scroll`
-     clears.
+     clears during a gesture (`begin` clears it at a press, after a stop).
 3. **A step at a document end does nothing, and a step that scrolls always ends in
    `strip_after_change`.**
    - At the end, the pin and the current page are untouched.
@@ -310,16 +317,15 @@ git commit -m "feat(ui): auto-scroll speed, zone and step clock for the selectio
 ## Task 2: Arm and step — the Impl clock, the move path, the step
 
 **Files:**
-- Modify: `src/ui/PdfCanvasImpl.hpp`. Add `now_ms` and `auto_scroll` beside `drag` (`:176-188`);
-  add `#include <functional>`.
+- Modify: `src/ui/PdfCanvasImpl.hpp`. Add `now_ms` and `auto_scroll` beside `drag` (`:176-188`),
+  and the `kAutoScrollTimerId` constant; add `#include <functional>`.
 - Modify: `src/ui/PdfCanvas.hpp`. Add three private members near `strip_remap_live_selection`
   (`:712-720`).
 - Modify: `src/ui/PdfCanvas.cpp`:
-  - `begin_selection` (`:1070-1108`);
-  - `on_mouse_move`'s strip branch (`:1130-1136`);
-  - a `kAutoScrollTimerId` constant in the file's anonymous namespace.
+  - `begin_selection` (`:1076-1108`);
+  - `on_mouse_move`'s strip branch (`:1132-1138`).
 - Modify: `src/ui/PdfCanvasStrip.cpp`. Add the step beside `strip_remap_live_selection`
-  (`:586-595`).
+  (`:589-597`).
 - Modify: `tests/unit/CanvasRig.hpp`. Add accessors to `PdfCanvasTestAccess` (`:38-200`); freeze
   the clock in `Rig`'s constructor (`:279-290`, PR3-R8).
 - Test: `tests/unit/test_canvas_cross_page_selection.cpp` (append).
@@ -407,7 +413,9 @@ git commit -m "feat(ui): auto-scroll speed, zone and step clock for the selectio
      - `before` = `{live_extent_page, live_extent}`; then `step_at(1100)`;
      - `REQUIRE(scroll grew)`;
      - `check_extent_at(rig, Access::strip_extent_page_at(c, at.y), at)`;
-     - `extent_moved(before, now)` is true, and `gesture_moved` is true.
+     - `extent_moved(before, now)` is true. (No `gesture_moved` check: the press-to-band move has
+       already crossed the drag threshold, so it could not fail. A no-motion auto-scroll cannot
+       happen: a press in a band leaves that band dead, PR3-R3.)
   6. `"PdfCanvas auto-scroll a pointer back out of the zone stops at the next step"`:
      - arm at 1000 with `{x, H + 40}`;
      - `move_at(mid_page(rig, 4), 1010)`: `scroll` unchanged, still running (a move out of the
@@ -420,12 +428,15 @@ git commit -m "feat(ui): auto-scroll speed, zone and step clock for the selectio
      - `move_at({x, H + 60}, 1045)` grows it by `auto_scroll_dy(..., 15)`: not 0, not 45.
   8. `"PdfCanvas auto-scroll at a document end keeps the pin and the current page"`. Two
      sections, each with its own `Rig`.
-     - **Short document.** `kMarker`, zoom 0.25, `rig.enter_strip()`, `rig.canvas().strip_navigate(1)`.
-       - Premises: `REQUIRE` `scroll == 0`, `strip_pinned`, `current_page() == 1`, and
-         `derive_current_page(strip_layout, 0, H) == 0` (an unpinned recompute would move it).
+     - **Short document.** `kMarker`, zoom 0.25, `rig.enter_strip()`, `rig.canvas().strip_navigate(2)`.
+       - Premises: `REQUIRE` `scroll == Approx(strip_layout.total_height() - H)` (at the end),
+         `strip_pinned`, `current_page() == 2`, and
+         `derive_current_page(strip_layout, scroll, H) != 2`: an unpinned recompute would move
+         it. Pages 1-3 are whole on screen there, and a tie keeps the lower index, so it gives 1.
+         Page 1 would not do: it is the tie's winner, so the current-page check could not fail.
        - Press `mid_page(rig, 0)`, then `move_at({x0, H + 40}, 1000)`, then `step_at(1050)`.
          `x0` is the press's x.
-       - Check: `scroll == 0`, `strip_pinned`, `current_page() == 1`.
+       - Check: `scroll` unchanged, `strip_pinned`, `current_page() == 2`.
      - **Long document.** `strip1000_at(rig, 0.4f, 3)`.
        - Premises: `REQUIRE` `strip_pinned`, `current_page() == 3`.
        - Press `line_start(rig, 3)`, then `move_at({x, H + 200}, 1000)`, then `step_at(1100)`.
@@ -444,6 +455,20 @@ git commit -m "feat(ui): auto-scroll speed, zone and step clock for the selectio
      - **Leaving the canvas.** The same band press, then `move_at({mx, H + 20}, 1000)`: running.
        Then `step_at(1040)`: `scroll` grew by `auto_scroll_dy(zone_at(rig, H + 20), 40)`
        (PR3-R2: the same depth as a live band).
+  10. `"PdfCanvas auto-scroll a stopped timer's late step does nothing after a resize"` (PR3-R5's
+      running guard; the one way to reach the step stopped, in the zone, with a live drag):
+      - press `line_start(rig, 3)`, then `move_at({x, H + 40}, 1000)` (armed);
+      - `const Px mid = mid_page(rig, 4);`, then `move_at(mid, 1010)`, then `step_at(1020)`:
+        `REQUIRE(!auto_scroll_running)` and `REQUIRE(gesture_live)`;
+      - shrink the canvas under the still pointer:
+        `SetWindowPos(rig.canvas().hwnd(), nullptr, 0, 0, kWidth, mid.y + 10, SWP_NOMOVE | SWP_NOZORDER)`.
+        `REQUIRE(zone_at(rig, mid.y).edge == ScrollEdge::Bottom)`: the pointer is now in the
+        bottom band;
+      - `const double s0 = scroll(rig);`, then `step_at(1060)`, standing in for a `WM_TIMER`
+        queued before the `KillTimer`. Check: `scroll(rig) == s0` and not running.
+
+      The guard is in from this task, so this row passes at once. Its control is the mutant
+      "drop the running guard" (Mutation).
 
 - [ ] **Step 2: Build and see them fail.** Expected: compile errors for the accessors.
 
@@ -502,7 +527,7 @@ git commit -m "feat(ui): a strip selection drag past the canvas edge auto-scroll
 - Modify: `src/ui/PdfCanvas.cpp`:
   - `cancel_gesture` (`:878-887`);
   - `on_left_button_up` (`:1148-1180`);
-  - `handle_message` (`:1351`), a `WM_TIMER` case.
+  - `handle_message` (`:1354`), a `WM_TIMER` case.
 - Modify: `src/ui/PdfCanvasStrip.cpp`: `auto_scroll_step`'s first step.
 - Modify: `CHANGELOG.md`: the #168 entry under Unreleased > Added.
 - Test: `tests/unit/test_canvas_cross_page_selection.cpp` (append).
@@ -584,6 +609,10 @@ This task is run by the controller, not a subagent: real input takes the foregro
   6. Read the clipboard. Save the clipboard first and restore it afterwards, as smoke Row 19
      does.
 
+  Pages here are the reader's 1-based numbers, as spec §5.4 counts them: "page 3" is the line
+  `Strip page 3 of 1000.` (index 2), unlike Tasks 2-3's 0-based indexes. "In view" means page 8's
+  line is above the bottom band, not just its top edge: keep holding until it is.
+
   Oracle: the clipboard equals `Strip page 3 of 1000.` … `Strip page 8 of 1000.` joined by CRLF,
   the first and last cut where the press and release fell.
 
@@ -598,7 +627,7 @@ This task is run by the controller, not a subagent: real input takes the foregro
   - the speed far below it.
 
   Change only the PR3-R9 constants. Keep `kAutoScrollMaxSpeed × kAutoScrollMaxElapsedMs` at or
-  below 600 DIP, under one viewport of the smallest canvas the window allows. Re-run the whole
+  below 600 DIP (PR3-R9 explains what that bound does and does not promise). Re-run the whole
   binary to `build\test-t4.log` after each change: the rows read the constants, so they must stay
   green.
 - [ ] **Step 4: Commit** the tuned constants, if they changed, with the measured figures in the
@@ -619,6 +648,7 @@ Each mutant must fail at least one named row:
 | Mutant | Row that fails |
 |---|---|
 | drop the step's at-end guard (`can_scroll_by`), so it always scrolls and calls `strip_after_change` | Task 2 row 8, short document |
+| drop the running guard at the top of the step | Task 2 row 10 |
 | drop the step's `strip_after_change` | Task 2 row 8, long document; row 5 |
 | drop the band-press rule (`begin` sets both bands live) | Task 2 row 9 |
 | `take_elapsed` measures since `arm`, not since the previous step | Task 2 row 2 |
@@ -630,13 +660,9 @@ Each mutant must fail at least one named row:
 | drop `stop_auto_scroll` from `cancel_gesture` | Task 3 rows 3 and 4 |
 | sign flip: Top scrolls down | Task 1 dy row |
 
-Two mutants are equivalent and are not run:
-- Spec §5.5's "skip `strip_after_change` when a step's `scroll_by` moved nothing" is equivalent
-  under PR3-R6. The first two mutants above replace it.
-- Dropping the running guard at the top of the step is unobservable. Every in-zone position a live
-  drag reaches arms the timer first, and with no live drag the next guard stops anyway. The guard
-  is a defence against a `WM_TIMER` queued before `KillTimer` (PR3-R5). It is kept, and named so in
-  its comment.
+One mutant is equivalent and is not run: spec §5.5's "skip `strip_after_change` when a step's
+`scroll_by` moved nothing" is equivalent under PR3-R6. The first and third mutants above replace
+it. Spec §5.5 is amended to say so in the same commit as this plan's gate fixes.
 
 ## Not in this PR
 
