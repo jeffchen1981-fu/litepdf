@@ -121,6 +121,14 @@ struct PdfCanvasTestAccess {
         return c.impl_->strip_view.layout();
     }
     static double strip_scroll_y(const PdfCanvas& c) { return c.impl_->strip_view.scroll_y(); }
+    // #168 PR 3: the auto-scroll clock and step (spec D12).
+    static void set_now_ms(PdfCanvas& c, std::uint64_t ms) { c.impl_->now_ms = [ms] { return ms; }; }
+    static void auto_scroll_step(PdfCanvas& c) { c.auto_scroll_step(); }
+    static bool auto_scroll_running(const PdfCanvas& c) { return c.impl_->auto_scroll.running(); }
+    static bool strip_pinned(const PdfCanvas& c) { return c.impl_->strip_view.pinned(); }
+    static int  strip_extent_page_at(const PdfCanvas& c, double y) {
+        return c.impl_->strip_view.extent_page_at(y).value_or(-1);
+    }
     static StripPageRect strip_page_rect(const PdfCanvas& c, int page) {
         return c.impl_->strip_view.page_rect(page);
     }
@@ -285,6 +293,8 @@ public:
         REQUIRE(parent_ != nullptr);
         canvas_.emplace(inst, parent_);
         canvas_->set_view(&view_);
+        // PR3-R8: a frozen clock, so a drag past the edge never scrolls by wall time.
+        Access::set_now_ms(*canvas_, 0);
         canvas_->set_dual_page(layout == Layout::Spread);
         view_.set_dual_page(layout == Layout::Spread);
     }

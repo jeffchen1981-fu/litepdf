@@ -19,6 +19,14 @@
 using namespace canvas_rig;
 using Catch::Approx;
 using litepdf::core::TextSelection;
+using litepdf::ui::AutoScroll;
+using litepdf::ui::AutoScrollZone;
+using litepdf::ui::ScrollEdge;
+using litepdf::ui::auto_scroll_dy;
+using litepdf::ui::derive_current_page;
+using litepdf::ui::extent_moved;
+using litepdf::ui::kAutoScrollBandDip;
+using litepdf::ui::kAutoScrollMaxElapsedMs;
 
 namespace {
 
@@ -944,4 +952,284 @@ TEST_CASE("PdfCanvas fifty wheel notches mid-drag add a viewport of pages at a t
     }
     CHECK(Access::gesture_live(rig.canvas()));
     CHECK(Access::live_extent_page(rig.canvas()) >= 6);
+}
+
+// ---------------------------------------------------------------------------
+// #168 PR 3 Task 2: auto-scroll arms on a move into a band or past the canvas, and each
+// step scrolls by speed times the time since the last step (spec D12).
+
+namespace {
+
+// The canvas client height. The rig is not DPI aware, so pixels are DIPs.
+int client_h(Rig& rig) {
+    RECT rc{};
+    REQUIRE(GetClientRect(rig.canvas().hwnd(), &rc));
+    return rc.bottom - rc.top;
+}
+
+// The zone of client row y with both bands live: what a step reads there.
+AutoScrollZone zone_at(Rig& rig, int y) {
+    AutoScroll a;
+    return a.zone(static_cast<float>(y), static_cast<float>(client_h(rig)));
+}
+
+void move_at(Rig& rig, Px to, std::uint64_t t) {
+    Access::set_now_ms(rig.canvas(), t);
+    move(rig, to);
+}
+
+void step_at(Rig& rig, std::uint64_t t) {
+    Access::set_now_ms(rig.canvas(), t);
+    Access::auto_scroll_step(rig.canvas());
+}
+
+double scroll(Rig& rig) { return Access::strip_scroll_y(rig.canvas()); }
+
+// A press at `at` on the clock's second 1000.
+void press_at(Rig& rig, Px at) {
+    Access::set_now_ms(rig.canvas(), 1000);
+    press(rig, at);
+}
+
+}  // namespace
+
+TEST_CASE("PdfCanvas auto-scroll below the canvas scrolls by speed times the time since the last step",
+          "[ui][canvas][selection]") {
+    Rig rig(kWidth, kHeight, Layout::Single, kStrip1000);
+    strip1000_at(rig, 0.4f, 3);
+    PdfCanvas& c = rig.canvas();
+    const int H = client_h(rig);
+    const Px start = line_start(rig, 3);
+    press_at(rig, start);
+
+    const double s0 = scroll(rig);
+    move_at(rig, Px{start.x, H + 40}, 1000);
+    CHECK(Access::auto_scroll_running(c));
+    CHECK(scroll(rig) == s0);   // PR3-R4: the arming move does not step
+
+    const double want = auto_scroll_dy(zone_at(rig, H + 40), 40);
+    CHECK(want > 0.0);
+    step_at(rig, 1040);
+    CHECK(scroll(rig) - s0 == Approx(want).margin(1e-6));
+}
+
+TEST_CASE("PdfCanvas auto-scroll two steps 15 ms apart scroll 15 ms each",
+          "[ui][canvas][selection]") {
+    Rig rig(kWidth, kHeight, Layout::Single, kStrip1000);
+    strip1000_at(rig, 0.4f, 3);
+    const int H = client_h(rig);
+    const Px start = line_start(rig, 3);
+    press_at(rig, start);
+    move_at(rig, Px{start.x, H + 40}, 1000);
+
+    const double want = auto_scroll_dy(zone_at(rig, H + 40), 15);
+    REQUIRE(want > 0.0);
+    double s0 = scroll(rig);
+    step_at(rig, 1015);
+    CHECK(scroll(rig) - s0 == Approx(want).margin(1e-6));
+    s0 = scroll(rig);
+    step_at(rig, 1030);
+    CHECK(scroll(rig) - s0 == Approx(want).margin(1e-6));
+}
+
+TEST_CASE("PdfCanvas auto-scroll a late step scrolls by the 100 ms clamp",
+          "[ui][canvas][selection]") {
+    Rig rig(kWidth, kHeight, Layout::Single, kStrip1000);
+    strip1000_at(rig, 0.4f, 3);
+    const int H = client_h(rig);
+    const Px start = line_start(rig, 3);
+    press_at(rig, start);
+    move_at(rig, Px{start.x, H + 40}, 1000);
+
+    const double want = auto_scroll_dy(zone_at(rig, H + 40), kAutoScrollMaxElapsedMs);
+    REQUIRE(want > 0.0);
+    const double s0 = scroll(rig);
+    step_at(rig, 1500);
+    CHECK(scroll(rig) - s0 == Approx(want).margin(1e-6));
+}
+
+TEST_CASE("PdfCanvas auto-scroll the band inside the bottom edge scrolls down",
+          "[ui][canvas][selection]") {
+    Rig rig(kWidth, kHeight, Layout::Single, kStrip1000);
+    strip1000_at(rig, 0.4f, 3);
+    const int H = client_h(rig);
+    const Px mid = mid_page(rig, 4);
+    press_at(rig, mid);
+    const int y = H - static_cast<int>(kAutoScrollBandDip / 2);
+    move_at(rig, Px{mid.x, y}, 1000);
+
+    const double want = auto_scroll_dy(zone_at(rig, y), 40);
+    REQUIRE(want > 0.0);
+    const double s0 = scroll(rig);
+    step_at(rig, 1040);
+    CHECK(scroll(rig) - s0 == Approx(want).margin(1e-6));
+}
+
+TEST_CASE("PdfCanvas auto-scroll the extent follows the scroll", "[ui][canvas][selection]") {
+    Rig rig(kWidth, kHeight, Layout::Single, kStrip1000);
+    strip1000_at(rig, 0.4f, 3);
+    PdfCanvas& c = rig.canvas();
+    const int H = client_h(rig);
+    const Px start = line_start(rig, 3);
+    press_at(rig, start);
+    const Px at{start.x, H - static_cast<int>(kAutoScrollBandDip / 2)};
+    move_at(rig, at, 1000);
+
+    const litepdf::core::SelEnd before{Access::live_extent_page(c), Access::live_extent(c)};
+    const double s0 = scroll(rig);
+    step_at(rig, 1100);
+    REQUIRE(scroll(rig) > s0);
+
+    check_extent_at(rig, Access::strip_extent_page_at(c, at.y), at);
+    const litepdf::core::SelEnd now{Access::live_extent_page(c), Access::live_extent(c)};
+    CHECK(extent_moved(before, now));
+}
+
+TEST_CASE("PdfCanvas auto-scroll a pointer back out of the zone stops at the next step",
+          "[ui][canvas][selection]") {
+    Rig rig(kWidth, kHeight, Layout::Single, kStrip1000);
+    strip1000_at(rig, 0.4f, 3);
+    PdfCanvas& c = rig.canvas();
+    const int H = client_h(rig);
+    const Px start = line_start(rig, 3);
+    press_at(rig, start);
+    move_at(rig, Px{start.x, H + 40}, 1000);
+    REQUIRE(Access::auto_scroll_running(c));
+
+    const double s0 = scroll(rig);
+    move_at(rig, mid_page(rig, 4), 1010);
+    CHECK(scroll(rig) == s0);
+    CHECK(Access::auto_scroll_running(c));   // a move out of the zone does not stop
+
+    step_at(rig, 1020);
+    CHECK(scroll(rig) == s0);
+    CHECK_FALSE(Access::auto_scroll_running(c));
+}
+
+TEST_CASE("PdfCanvas auto-scroll a move in the zone steps by the time since the previous step",
+          "[ui][canvas][selection]") {
+    Rig rig(kWidth, kHeight, Layout::Single, kStrip1000);
+    strip1000_at(rig, 0.4f, 3);
+    const int H = client_h(rig);
+    const Px start = line_start(rig, 3);
+    press_at(rig, start);
+    move_at(rig, Px{start.x, H + 40}, 1000);
+
+    double s0 = scroll(rig);
+    move_at(rig, Px{start.x, H + 60}, 1030);
+    CHECK(scroll(rig) - s0 ==
+          Approx(auto_scroll_dy(zone_at(rig, H + 60), 30)).margin(1e-6));
+    s0 = scroll(rig);
+    move_at(rig, Px{start.x, H + 60}, 1045);
+    CHECK(scroll(rig) - s0 ==
+          Approx(auto_scroll_dy(zone_at(rig, H + 60), 15)).margin(1e-6));
+}
+
+TEST_CASE("PdfCanvas auto-scroll at a document end keeps the pin and the current page",
+          "[ui][canvas][selection]") {
+    SECTION("short document") {
+        Rig rig(kWidth, kHeight, Layout::Single, kMarker);
+        rig.view().set_zoom_pct(0.25f);
+        rig.enter_strip();
+        rig.canvas().strip_navigate(2);
+        PdfCanvas& c = rig.canvas();
+        const int H = client_h(rig);
+        const auto& layout = Access::strip_layout(c);
+        REQUIRE(scroll(rig) == Approx(layout.total_height() - H).margin(1e-6));
+        REQUIRE(Access::strip_pinned(c));
+        REQUIRE(rig.view().current_page() == 2);
+        REQUIRE(derive_current_page(layout, scroll(rig), H) == 3);
+
+        const Px p = mid_page(rig, 0);
+        press_at(rig, p);
+        move_at(rig, Px{p.x, H + 40}, 1000);
+        step_at(rig, 1050);
+
+        CHECK(scroll(rig) == Approx(layout.total_height() - H).margin(1e-6));
+        CHECK(Access::strip_pinned(c));
+        CHECK(rig.view().current_page() == 2);
+    }
+    SECTION("long document") {
+        Rig rig(kWidth, kHeight, Layout::Single, kStrip1000);
+        strip1000_at(rig, 0.4f, 3);
+        PdfCanvas& c = rig.canvas();
+        const int H = client_h(rig);
+        REQUIRE(Access::strip_pinned(c));
+        REQUIRE(rig.view().current_page() == 3);
+
+        const Px start = line_start(rig, 3);
+        press_at(rig, start);
+        move_at(rig, Px{start.x, H + 200}, 1000);
+        const double s0 = scroll(rig);
+        step_at(rig, 1100);
+        REQUIRE(scroll(rig) - s0 > 16.0);
+
+        CHECK_FALSE(Access::strip_pinned(c));
+        const int want = derive_current_page(Access::strip_layout(c), scroll(rig), H);
+        CHECK(rig.view().current_page() == want);
+        CHECK(want != 3);
+    }
+}
+
+TEST_CASE("PdfCanvas auto-scroll a press in the bottom band waits for the middle",
+          "[ui][canvas][selection]") {
+    Rig rig(kWidth, kHeight, Layout::Single, kStrip1000);
+    strip1000_at(rig, 0.4f, 3);
+    PdfCanvas& c = rig.canvas();
+    const int H = client_h(rig);
+    const int by = H - static_cast<int>(kAutoScrollBandDip / 2);
+    const int mx = mid_page(rig, 5).x;
+    REQUIRE(Access::strip_extent_page_at(c, by) >= 0);
+
+    SECTION("band press") {
+        press_at(rig, Px{mx, by});
+        REQUIRE(Access::gesture_live(c));
+        const double s0 = scroll(rig);
+        move_at(rig, Px{mx + 40, by}, 1000);
+        move_at(rig, Px{mx + 80, by}, 1050);
+        CHECK_FALSE(Access::auto_scroll_running(c));
+        CHECK(scroll(rig) == s0);
+
+        move_at(rig, mid_page(rig, 4), 1060);
+        move_at(rig, Px{mx, by}, 1070);
+        CHECK(Access::auto_scroll_running(c));
+        step_at(rig, 1110);
+        CHECK(scroll(rig) - s0 == Approx(auto_scroll_dy(zone_at(rig, by), 40)).margin(1e-6));
+    }
+    SECTION("leaving the canvas") {
+        press_at(rig, Px{mx, by});
+        REQUIRE(Access::gesture_live(c));
+        move_at(rig, Px{mx, H + 20}, 1000);
+        CHECK(Access::auto_scroll_running(c));
+        const double s0 = scroll(rig);
+        step_at(rig, 1040);
+        CHECK(scroll(rig) - s0 ==
+              Approx(auto_scroll_dy(zone_at(rig, H + 20), 40)).margin(1e-6));
+    }
+}
+
+TEST_CASE("PdfCanvas auto-scroll a stopped timer's late step does nothing after a resize",
+          "[ui][canvas][selection]") {
+    Rig rig(kWidth, kHeight, Layout::Single, kStrip1000);
+    strip1000_at(rig, 0.4f, 3);
+    PdfCanvas& c = rig.canvas();
+    const int H = client_h(rig);
+    const Px start = line_start(rig, 3);
+    press_at(rig, start);
+    move_at(rig, Px{start.x, H + 40}, 1000);
+    REQUIRE(Access::auto_scroll_running(c));
+
+    const Px mid = mid_page(rig, 4);
+    move_at(rig, mid, 1010);
+    step_at(rig, 1020);
+    REQUIRE_FALSE(Access::auto_scroll_running(c));
+    REQUIRE(Access::gesture_live(c));
+
+    SetWindowPos(c.hwnd(), nullptr, 0, 0, kWidth, mid.y + 10, SWP_NOMOVE | SWP_NOZORDER);
+    REQUIRE(zone_at(rig, mid.y).edge == ScrollEdge::Bottom);
+
+    const double s0 = scroll(rig);
+    step_at(rig, 1060);   // a WM_TIMER queued before the KillTimer
+    CHECK(scroll(rig) == s0);
+    CHECK_FALSE(Access::auto_scroll_running(c));
 }

@@ -718,6 +718,17 @@ private:
     // cancel_stale_gesture.
     void strip_remap_live_selection();
 
+    // (#168 spec D12) The zone of the drag's last pointer position, from the current
+    // client rect (PR3-R7). Updates the band state (AutoScroll::zone).
+    AutoScrollZone auto_scroll_zone_now();
+    // spec 3.4 "Order inside on_mouse_move" step 3, strip only: arm when idle and in the
+    // zone, step when running and in the zone.
+    void auto_scroll_on_move();
+    // spec 3.4 Step. From WM_TIMER and from auto_scroll_on_move.
+    void auto_scroll_step();
+    // KillTimer + auto_scroll.stop(); the one place both happen (PR3-R5).
+    void stop_auto_scroll();
+
     // The strip's current-page setter: DocumentView::set_current_page, and the
     // page-change observer only when the page changed (spec 4.6) -- without
     // change_current_page's cancel_gesture (spec 3.4). Returns whether it changed.

@@ -1082,6 +1082,16 @@ void PdfCanvas::begin_selection(int page, const Placement& pl,
     impl_->drag.handles[page] = std::move(text);
     impl_->drag.last_x_px = x_px;
     impl_->drag.last_y_px = y_px;
+    // #168 spec D12: a defence, no timer can be running at a press; then the bands the
+    // press lands in are dead until the pointer has been between them.
+    stop_auto_scroll();
+    {
+        const float dpi = static_cast<float>(GetDpiForWindow(hwnd_));
+        RECT rc{};
+        GetClientRect(hwnd_, &rc);
+        impl_->auto_scroll.begin(client_px_to_dip(static_cast<float>(y_px), dpi),
+                                 client_px_to_dip(static_cast<float>(rc.bottom - rc.top), dpi));
+    }
 
     litepdf::core::TextSelection live;
     live.anchor = {page, pt};
@@ -1134,6 +1144,7 @@ void PdfCanvas::on_mouse_move(int x_px, int y_px) {
         // where that page is now, so after a scroll or zoom mid-drag the pointer
         // maps into the page as it is drawn.
         strip_extend_to(x_px, y_px);
+        auto_scroll_on_move();
         return;
     }
     // Paged single page: the anchor page, the only one shown.
