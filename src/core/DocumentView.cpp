@@ -150,6 +150,7 @@ struct DocumentView::Impl {
                     : 0;
     }
     std::optional<TextSelection> selection;       // #52; pure data, order-free
+    std::uint64_t selection_generation = 0;       // #258 D10
 
     // (#98) At most the current page's text. Its position among the members
     // does not matter: the handle's escrow keeps the MuPDF root alive past
@@ -525,11 +526,40 @@ const std::optional<TextSelection>& DocumentView::selection() const noexcept {
 }
 
 void DocumentView::set_selection(TextSelection selection) {
+    // #258 D10: a bump cancels the extractor (epoch, then discard of its queued
+    // tasks), as set_query does for search.
+    ++impl_->selection_generation;
+    impl_->session->cancel_extraction();
     impl_->selection = std::move(selection);
 }
 
 void DocumentView::clear_selection() noexcept {
+    ++impl_->selection_generation;
+    impl_->session->cancel_extraction();  // noexcept
     impl_->selection.reset();
+}
+
+std::uint64_t DocumentView::selection_generation() const noexcept {
+    return impl_->selection_generation;
+}
+
+void DocumentView::start_extraction(const std::vector<int>& visible_pages) {
+    const auto& sel = impl_->selection;
+    if (!sel || !sel->whole) return;
+    impl_->session->start_extraction(impl_->selection_generation, sel->lo_page(),
+                                     sel->hi_page(), visible_pages, current_page());
+}
+
+DocumentView::AbsorbResult DocumentView::absorb_extracted() {
+    AbsorbResult out;
+    ExtractedBatch batch = impl_->session->take_extracted();
+    auto& sel = impl_->selection;
+    if (!sel || batch.generation != impl_->selection_generation) return out;
+    for (auto& [page, span] : batch.spans) {
+        if (sel->spans.try_emplace(page, std::move(span)).second) out.pages.push_back(page);
+    }
+    out.end = batch.end;
+    return out;
 }
 
 void DocumentView::cancel_stale_renders(int keep_priority_threshold) {

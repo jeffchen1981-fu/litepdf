@@ -15,6 +15,8 @@
 #include "core/Document.hpp"
 #include "core/DocumentView.hpp"
 #include "core/EscrowContext.hpp"
+#include "search_session_test_access.hpp"
+#include "search_test_kit.hpp"
 #include "ui/detail/ViewportMath.hpp"
 
 // fz_drop_context is plain extern "C", so a local declaration is enough and
@@ -30,6 +32,11 @@ void fz_drop_pixmap(fz_context* ctx, fz_pixmap* pix);
 using litepdf::app::InlineDispatcher;
 using litepdf::core::Document;
 using litepdf::core::DocumentView;
+using litepdf::core::ExtractionEnd;
+using litepdf::core::SearchSession;
+using litepdf::core::SearchSessionTestAccess;
+using litepdf::core::TextSelection;
+using litepdf::test_kit::DeferredDispatcher;
 using litepdf::ui::bitmap_px_to_dip;
 using litepdf::ui::pdf_point_to_dip;
 
@@ -999,4 +1006,124 @@ TEST_CASE("DocumentView sync_text_builds counts builds, not shares", "[core][vie
     // ...so the next call is a share.
     (void)view.text_for(0);
     CHECK(view.sync_text_builds() == start + 3);
+}
+
+// ---- #258 D10: the selection generation, cancel on bump, absorb ------------
+
+namespace {
+
+Document open_search_pdf() {
+    Document doc;
+    REQUIRE_FALSE(doc.open("tests/fixtures/search.pdf").has_value());
+    return doc;
+}
+
+// A whole selection over [lo, hi]; page `lo`'s span set, as PR 2's select_all
+// will do with the current page (built synchronously).
+TextSelection whole_selection(int lo, int hi) {
+    TextSelection sel;
+    sel.anchor.page = lo;
+    sel.extent.page = hi;
+    sel.whole = true;
+    sel.spans[lo] = litepdf::core::PageSpan{};
+    return sel;
+}
+
+TextSelection one_page_selection(int page) {
+    TextSelection sel;
+    sel.anchor.page = page;
+    sel.extent.page = page;
+    return sel;
+}
+
+}  // namespace
+
+TEST_CASE("DocumentView set and clear selection bump the generation",
+          "[core][view]") {
+    DeferredDispatcher disp;
+    DocumentView view(open_search_pdf(), disp);
+    REQUIRE(view.selection_generation() == 0);
+    view.set_selection(one_page_selection(0));
+    REQUIRE(view.selection_generation() == 1);
+    view.clear_selection();
+    REQUIRE(view.selection_generation() == 2);
+    view.clear_selection();  // an empty selection's clear bumps too
+    REQUIRE(view.selection_generation() == 3);
+}
+
+TEST_CASE("DocumentView absorbing spans keeps the generation", "[core][view]") {
+    DeferredDispatcher disp;
+    DocumentView view(open_search_pdf(), disp);
+    view.set_selection(whole_selection(0, 6));
+    const auto gen = view.selection_generation();
+    view.start_extraction({});
+    disp.run_all();
+    const auto r = view.absorb_extracted();
+    REQUIRE(r.pages.size() == 6);
+    std::vector<int> sorted = r.pages;
+    std::sort(sorted.begin(), sorted.end());
+    REQUIRE(sorted == std::vector<int>{1, 2, 3, 4, 5, 6});
+    REQUIRE(r.end == ExtractionEnd::Completed);
+    REQUIRE(view.selection_generation() == gen);
+    REQUIRE(view.selection()->complete());
+}
+
+TEST_CASE("DocumentView a selection change alone cancels extraction",
+          "[core][view]") {
+    SECTION("set_selection with no new start") {
+        DeferredDispatcher disp;
+        DocumentView view(open_search_pdf(), disp);
+        view.set_selection(whole_selection(0, 6));
+        view.start_extraction({});
+        REQUIRE(disp.queued() > 0);
+        view.set_selection(one_page_selection(2));
+        REQUIRE(disp.queued() == 0);
+    }
+    SECTION("clear_selection with no new start") {
+        DeferredDispatcher disp;
+        DocumentView view(open_search_pdf(), disp);
+        view.set_selection(whole_selection(0, 6));
+        view.start_extraction({});
+        REQUIRE(disp.queued() > 0);
+        view.clear_selection();
+        REQUIRE(disp.queued() == 0);
+    }
+    SECTION("a clear while the first task runs stops the build") {
+        DeferredDispatcher disp;
+        DocumentView view(open_search_pdf(), disp);
+        int builds = 0;
+        SearchSession::ExtractionTestHooks hooks;
+        hooks.at_delay     = [&](int) { view.clear_selection(); };
+        hooks.before_build = [&](int) { ++builds; };
+        SearchSessionTestAccess::set_extraction_hooks(view.search(), hooks);
+        view.set_selection(whole_selection(0, 6));
+        view.start_extraction({});
+        disp.run(0);
+        REQUIRE(builds == 0);
+    }
+}
+
+TEST_CASE("DocumentView drops spans of an older generation", "[core][view]") {
+    DeferredDispatcher disp;
+    DocumentView view(open_search_pdf(), disp);
+    view.set_selection(whole_selection(0, 6));
+    // Through DocumentView alone a bump resets the store, so a mismatched batch
+    // is never non-empty; starting the session directly reaches the compare.
+    view.search().start_extraction(view.selection_generation() + 1, 0, 6, {}, 0);
+    disp.run_all();
+    const auto r = view.absorb_extracted();
+    REQUIRE(r.pages.empty());
+    REQUIRE(r.end == ExtractionEnd::Running);
+    REQUIRE(view.selection()->spans.size() == 1);
+}
+
+TEST_CASE("DocumentView start_extraction ignores a non-whole selection",
+          "[core][view]") {
+    DeferredDispatcher disp;
+    DocumentView view(open_search_pdf(), disp);
+    TextSelection sel = one_page_selection(0);
+    sel.extent.page = 6;  // a drag-shaped selection across pages, not whole
+    view.set_selection(sel);
+    view.start_extraction({});
+    REQUIRE(disp.queued() == 0);
 }

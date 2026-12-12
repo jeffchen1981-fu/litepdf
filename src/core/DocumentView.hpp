@@ -34,6 +34,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -49,6 +50,7 @@
 // forward-declared. RenderEngine.hpp is MuPDF-free.
 #include "core/RenderEngine.hpp"
 #include "core/DocumentShare.hpp"
+#include "core/SelectionExtraction.hpp"
 #include "core/TextSelection.hpp"
 #include "core/detail/PrefetchPlan.hpp"  // TravelDirection (standard library only)
 #include "core/detail/ViewRotation.hpp"  // Rotation (#53)
@@ -259,6 +261,29 @@ public:
     const std::optional<TextSelection>& selection() const noexcept;
     void set_selection(TextSelection selection);
     void clear_selection() noexcept;
+
+    // #258 D10: bumped by every set_selection and clear_selection (an empty
+    // selection's clear too); 0 at construction. Each bump also cancels the
+    // text extractor, so a dead selection's queued tasks never build a page.
+    std::uint64_t selection_generation() const noexcept;
+
+    // #258: starts the background extraction for a whole selection, tagged with
+    // the current generation. A no-op unless the selection has a value and is
+    // `whole`. `visible_pages` are swept first (D7).
+    void start_extraction(const std::vector<int>& visible_pages);
+
+    // What absorb_extracted() took in: the pages it inserted and the batch's end.
+    struct AbsorbResult {
+        std::vector<int> pages;
+        ExtractionEnd    end = ExtractionEnd::Running;
+    };
+
+    // #258 D10: takes the extractor's batch. When the selection has a value and
+    // the batch's generation equals selection_generation(), each span is
+    // try_emplace'd (an entry already there is kept) and the inserted pages are
+    // returned with the batch's end; otherwise no pages and Running. Never bumps
+    // the generation.
+    AbsorbResult absorb_extracted();
 
     // Bulk cancel on rapid nav (Phase 3 Task 11 wiring).
     void cancel_stale_renders(int keep_priority_threshold);
