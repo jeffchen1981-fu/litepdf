@@ -18,6 +18,8 @@ struct SpanEnds {
 
 // D5. Fills `out` with `page`'s part of `sel`, where `text` is that page's
 // handle:
+//   - `sel.whole` (checked first, #258 D2): (first, last) on every page in
+//     range, the one-page case included; the ends' points are ignored;
 //   - the anchor and extent on one page: (anchor.pt, extent.pt), with no need
 //     for the page's text, so it holds on a page with no text;
 //   - forward (anchor page < extent page): the anchor page (anchor.pt, last),

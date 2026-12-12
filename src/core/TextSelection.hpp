@@ -3,6 +3,7 @@
 // core::TextSelection -- one tab's text selection (#52). Pure data: no MuPDF, no
 // Win32, so it is headless-testable and cheap to read on the paint path.
 
+#include <cstddef>
 #include <map>
 #include <string>
 #include <vector>
@@ -46,12 +47,15 @@ struct TextSelection {
     // RAW, UN-SNAPPED pointer positions. fz_snap_selection reorders the points
     // it is given, so writing a snapped result back here would move the anchor
     // on every backward drag and walk the selection across the page (spec §2).
-    // Select All is an ordinary selection whose points bracket the page's text.
-    // The anchor is where the press landed; the extent is where the pointer is
+    // Select All sets `whole` (below), and then the ends' points are ignored
+    // (#258 D2). The anchor is where the press landed; the extent is where the pointer is
     // now. Either may be on the lower page (#168, D1).
     SelEnd     anchor{};
     SelEnd     extent{};
     SelectMode mode = SelectMode::Chars;
+    // #258 D2: every page in [lo_page(), hi_page()] covers its whole text; the
+    // ends' pt are ignored. Select All sets it; a drag never does.
+    bool       whole = false;
 
     // An entry per materialised page in [lo_page(), hi_page()] (#168, D2/D3).
     // A page in range with no text has an entry with empty quads and text; a
@@ -66,6 +70,13 @@ struct TextSelection {
     const PageSpan* span(int page) const noexcept {
         const auto it = spans.find(page);
         return it == spans.end() ? nullptr : &it->second;
+    }
+
+    // #258 D5: every page in [lo_page(), hi_page()] has an entry. False while
+    // either end's page is -1 (no selection).
+    bool complete() const noexcept {
+        if (anchor.page < 0 || extent.page < 0) return false;
+        return spans.size() == static_cast<std::size_t>(hi_page() - lo_page() + 1);
     }
 };
 
