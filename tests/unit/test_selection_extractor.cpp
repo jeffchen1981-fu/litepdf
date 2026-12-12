@@ -21,6 +21,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <filesystem>
@@ -476,6 +477,217 @@ TEST_CASE("SearchSession extract and search take turns on the pool",
     INFO("events after G: " << first4[0] << first4[1] << first4[2] << first4[3]);
     CHECK((first4 == std::vector<std::string>{"x", "s", "x", "s"} ||
            first4 == std::vector<std::string>{"s", "x", "s", "x"}));
+}
+
+// Production runs ThreadPoolDispatcher(2), and a session is two owners (D8),
+// so both workers can be on one session at once (spec §3.3, R4). Step 3 of
+// ~SearchSession must then wait for the in-flight task of EACH owner. The
+// first two sections park one task of each owner -- the search's in its
+// observer, which runs before its drain guard, outside every lock; the
+// extractor's in after_build, holding scan_mtx with a live TextPage -- delete
+// the session on a helper thread, and open the two gates one at a time: the
+// delete may return only after the second opens. Each order kills one
+// counter dropped from Step 3's wait. The third section is R4 itself: the
+// search's task waits on scan_mtx behind the parked build. It pins only that
+// the destructor neither returns nor deadlocks there: it kills neither
+// dropped counter, since the search's task cannot finish before the build
+// releases the lock, and the extractor's task touches only its shared state
+// after that.
+TEST_CASE("SearchSession extract with two workers the destructor waits for both in-flight tasks",
+          "[search][extract][threads]") {
+    using litepdf::test_kit::Events;
+    using litepdf::test_kit::Gate;
+    using litepdf::test_kit::GateGuard;
+
+    // Heap-owned so a spinning destructor's reach can be leaked (A3).
+    auto gs_owner = std::make_shared<Gate>();   // the search's task parks here
+    auto gx_owner = std::make_shared<Gate>();   // the extractor's task parks here
+    auto ev_owner = std::make_shared<Events>();
+    auto builds   = std::make_shared<std::atomic<int>>(0);
+    auto searched = std::make_shared<std::atomic<int>>(0);
+    Gate&   gs = *gs_owner;
+    Gate&   gx = *gx_owner;
+    Events& ev = *ev_owner;
+    auto doc_owner  = std::make_unique<Document>(open_search_fixture());
+    auto pool_owner = std::make_unique<ThreadPoolDispatcher>(2);
+    std::unique_ptr<SearchSession> s = std::make_unique<SearchSession>(*doc_owner, *pool_owner);
+    GateGuard guard(gs, gx);   // after `s`: opens both before a REQUIRE failure destroys it
+
+    // Every build is counted; only the first parks.
+    SearchSession::ExtractionTestHooks h;
+    h.after_build = [gx_owner, ev_owner, builds](int) {
+        if (builds->fetch_add(1) == 0) {
+            ev_owner->record("B");
+            gx_owner->wait();
+        }
+    };
+    SearchSessionTestAccess::set_extraction_hooks(*s, std::move(h));   // before the start
+
+    // The search's task first, on one worker; then the extractor's, on the
+    // other (the search's owner is in flight, so its next task cannot start).
+    auto park_both = [&] {
+        s->set_on_update([gs_owner, ev_owner, searched] {
+            if (searched->fetch_add(1) == 0) {
+                ev_owner->record("S");
+                gs_owner->wait();
+            }
+        });
+        s->set_query(L"Lorem", SearchSession::Flags{});
+        REQUIRE(ev.wait_for("S"));
+        s->start_extraction(1, 0, 6, {}, 0);
+        REQUIRE(ev.wait_for("B"));
+    };
+
+    Gate* first  = nullptr;   // opened once the delete has had 200 ms
+    Gate* second = nullptr;   // if set, opened 200 ms after `first`
+    SECTION("the extractor's task is released first") {
+        park_both();
+        first  = &gx;
+        second = &gs;
+    }
+    SECTION("the search's task is released first") {
+        park_both();
+        first  = &gs;
+        second = &gx;
+    }
+    SECTION("the search's task waits on the scan lock behind the parked build") {
+        s->start_extraction(1, 0, 6, {}, 0);
+        REQUIRE(ev.wait_for("B"));
+        s->set_query(L"Lorem", SearchSession::Flags{});
+        // The pool's other worker now takes the search's first task, which
+        // waits on scan_mtx. Nothing in src marks that wait (after_reset_hook
+        // fires on this thread, before any submit), so give it a settle time.
+        // A worker that has not got there yet only makes this run weaker: the
+        // destructor then discards the search's tasks instead.
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        first = &gx;
+    }
+
+    auto              destroyed = std::make_shared<std::promise<void>>();
+    std::future<void> done      = destroyed->get_future();
+    SearchSession*    raw       = s.release();
+    std::thread t([raw, destroyed] {
+        delete raw;
+        destroyed->set_value();
+    });
+    const bool early =
+        done.wait_for(std::chrono::milliseconds(200)) == std::future_status::ready;
+    first->open();
+    bool early_second = false;
+    if (second) {
+        early_second =
+            done.wait_for(std::chrono::milliseconds(200)) == std::future_status::ready;
+        second->open();
+    }
+    const bool returned =
+        done.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+    if (returned) {
+        t.join();
+    } else {
+        // The destructor spins for good. Detach and leak what it reaches, so
+        // the test fails instead of hanging (A3).
+        t.detach();
+        (void)doc_owner.release();
+        (void)pool_owner.release();
+    }
+    CHECK_FALSE(early);          // both tasks were in flight
+    CHECK_FALSE(early_second);   // the other owner's task was still parked
+    CHECK(returned);
+    // The destructor's epoch bump and discard came before the parked build
+    // resumed, so no second build started.
+    CHECK(builds->load() == 1);
+}
+
+// #258 spec §3.3 check #1b: on a real pool an extractor task can pass check
+// #1 and then wait on scan_mtx -- in production behind the same session's
+// search task on the pool's other worker (R4). A cancel that lands while it
+// waits must stop it at check #1b, once it holds the lock: nothing is built.
+// A holder thread stands in for the search's task on scan_mtx.
+TEST_CASE("SearchSession extract with two workers a task superseded while waiting on the scan lock builds nothing",
+          "[search][extract][threads]") {
+    using litepdf::test_kit::Events;
+
+    // Heap-owned so a spinning destructor's reach can be leaked (A3).
+    auto ev_owner = std::make_shared<Events>();
+    auto delayed  = std::make_shared<std::atomic<bool>>(false);
+    Events& ev = *ev_owner;
+    auto doc_owner  = std::make_unique<Document>(open_search_fixture());
+    auto pool_owner = std::make_unique<ThreadPoolDispatcher>(2);
+    std::unique_ptr<SearchSession> s = std::make_unique<SearchSession>(*doc_owner, *pool_owner);
+
+    SearchSession::ExtractionTestHooks h;
+    h.at_delay = [ev_owner, delayed](int) {
+        if (!delayed->exchange(true)) ev_owner->record("D");
+    };
+    h.before_build = [ev_owner](int page) { ev_owner->record("build " + std::to_string(page)); };
+    SearchSessionTestAccess::set_extraction_hooks(*s, std::move(h));   // before the start
+
+    std::mutex&              scan = SearchSessionTestAccess::scan_mutex(*s);
+    std::promise<void>       held;
+    std::promise<void>       release;
+    std::shared_future<void> release_f = release.get_future().share();
+    bool released = false;
+    auto do_release = [&] {
+        if (!released) {
+            released = true;
+            release.set_value();
+        }
+    };
+    // Declared after `s` and before the guard, so on any exit the guard
+    // releases scan_mtx first, then the future's destructor joins the holder,
+    // and only then can `s` (if still owned) be destroyed.
+    std::future<void> holder;
+    struct Releaser {
+        std::function<void()> f;
+        ~Releaser() { f(); }
+    } releaser{do_release};
+
+    holder = std::async(std::launch::async, [&scan, &held, release_f] {
+        std::lock_guard<std::mutex> lk(scan);
+        held.set_value();
+        release_f.wait_for(std::chrono::seconds(5));
+    });
+    REQUIRE(held.get_future().wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+
+    s->start_extraction(1, 0, 6, {}, 0);
+    REQUIRE(ev.wait_for("D"));
+    // Check #1 is an atomic load right after at_delay, and scan_mtx comes
+    // next; no hook sits between them, so give the worker a settle time to
+    // pass check #1 and block on the lock. A worker that has not got there
+    // by the cancel returns at check #1 instead: the run is then weaker,
+    // never wrong.
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    s->cancel_extraction();
+    do_release();
+    holder.get();
+
+    // Nothing may be stored: the task is cancelled before it could store.
+    const ExtractedBatch b = s->take_extracted();
+
+    // Drain: the delete returns once the waiting task has run its guard.
+    auto              destroyed = std::make_shared<std::promise<void>>();
+    std::future<void> done      = destroyed->get_future();
+    SearchSession*    raw       = s.release();
+    std::thread t([raw, destroyed] {
+        delete raw;
+        destroyed->set_value();
+    });
+    const bool returned =
+        done.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+    if (returned) {
+        t.join();
+    } else {
+        t.detach();
+        (void)doc_owner.release();
+        (void)pool_owner.release();
+    }
+    CHECK(returned);
+    const std::vector<std::string> e = ev.snapshot();
+    std::string seen;
+    for (const auto& name : e) seen += "[" + name + "]";
+    INFO("events: " << seen);
+    CHECK(e == std::vector<std::string>{"D"});   // no "build N": check #1b stopped it
+    CHECK(b.spans.empty());
 }
 
 // --- Failure, refused gate, FB2 and password (D11, D13) -----------------------
