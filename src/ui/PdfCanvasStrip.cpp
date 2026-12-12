@@ -596,6 +596,60 @@ void PdfCanvas::strip_remap_live_selection() {
     if (extent_moved(before, impl_->live_selection->extent)) impl_->gesture.mark_moved();
 }
 
+AutoScrollZone PdfCanvas::auto_scroll_zone_now() {
+    const float dpi = static_cast<float>(GetDpiForWindow(hwnd_));
+    RECT rc{};
+    GetClientRect(hwnd_, &rc);
+    return impl_->auto_scroll.zone(
+        client_px_to_dip(static_cast<float>(impl_->drag.last_y_px), dpi),
+        client_px_to_dip(static_cast<float>(rc.bottom - rc.top), dpi));
+}
+
+void PdfCanvas::auto_scroll_on_move() {
+    if (impl_->gesture.gesture() != Gesture::Selecting || !impl_->live_selection) return;
+    // Always: a pass through the middle wakes the bands (PR3-R3).
+    const AutoScrollZone z = auto_scroll_zone_now();
+    if (z.edge == ScrollEdge::None) return;
+    if (!impl_->auto_scroll.running()) {
+        // The arming move only sets the clock; it does not step (PR3-R4).
+        if (SetTimer(hwnd_, kAutoScrollTimerId, kAutoScrollIntervalMs, nullptr)) {
+            impl_->auto_scroll.arm(impl_->now_ms());
+        }
+        return;
+    }
+    auto_scroll_step();
+}
+
+void PdfCanvas::auto_scroll_step() {
+    // A stale drag (the capture is gone, no WM_CAPTURECHANGED will come) ends
+    // here, and cancel_gesture stops the timer (spec §3.4 step 1).
+    if (cancel_stale_gesture()) return;
+    // A WM_TIMER queued before a KillTimer can still arrive (PR3-R5).
+    if (!impl_->auto_scroll.running()) return;
+    if (impl_->gesture.gesture() != Gesture::Selecting || !impl_->live_selection
+        || layout() != LayoutKind::Strip || !strip_active()) {
+        stop_auto_scroll();
+        return;
+    }
+    const AutoScrollZone z = auto_scroll_zone_now();
+    if (z.edge == ScrollEdge::None) {
+        stop_auto_scroll();
+        return;
+    }
+    const double dy = auto_scroll_dy(z, impl_->auto_scroll.take_elapsed(impl_->now_ms()));
+    // Already at that end (PR3-R6): no scroll, so no re-map either.
+    if (dy == 0.0 || !impl_->strip_view.can_scroll_by(dy)) return;
+    // The strip's scroll-input contract: both, always. The D11 re-map inside
+    // strip_after_change moves the extent.
+    impl_->strip_view.scroll_by(dy);
+    strip_after_change();
+}
+
+void PdfCanvas::stop_auto_scroll() {
+    if (hwnd_) KillTimer(hwnd_, kAutoScrollTimerId);
+    impl_->auto_scroll.stop();
+}
+
 void PdfCanvas::strip_update_scrollbar() {
     if (!strip_active() || !hwnd_) return;
     // spec 6.2: rounded DIPs; SIF_DISABLENOSCROLL keeps the bar while the strip

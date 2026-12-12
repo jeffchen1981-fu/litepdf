@@ -17,8 +17,10 @@ release has a matching `vX.Y.Z` git tag. Releases before 1.0.0 were tagged
   point on one page onto another, and the pages between are selected whole.
   Edit > Copy copies the pages' text in page order, one line break between
   pages. Scrolling with the wheel or the keyboard while dragging carries the
-  selection along. While a selection is being dragged, Home and End do nothing
-  (#168).
+  selection along. Dragging past the top or bottom edge of the view scrolls
+  the document, faster the farther the pointer goes, so the selection can
+  reach pages that are not on screen. While a selection is being dragged,
+  Home and End do nothing (#168).
 
 ### Fixed
 

@@ -220,3 +220,25 @@ TEST_CASE("StripViewport: extent_page_at has nothing without a layout") {
     v.set_viewport(200, 250);
     CHECK_FALSE(v.extent_page_at(50).has_value());
 }
+
+TEST_CASE("StripViewport can_scroll_by is false only at the end it points to") {
+    StripViewport v = make(sizes_b(), 200, 250);
+    CHECK_FALSE(v.can_scroll_by(-1));
+    CHECK(v.can_scroll_by(1));
+    v.scroll_to(1e9);
+    CHECK_FALSE(v.can_scroll_by(1));
+    CHECK(v.can_scroll_by(-1));
+
+    StripViewport p = make(sizes_b(), 200, 250);
+    p.navigate(3);
+    CHECK(p.can_scroll_by(1));
+    CHECK(p.pinned());
+
+    StripViewport fits = make(sizes_b(), 200, 2000);
+    CHECK_FALSE(fits.can_scroll_by(1));
+    CHECK_FALSE(fits.can_scroll_by(-1));
+
+    StripViewport none;
+    CHECK_FALSE(none.can_scroll_by(1));
+    CHECK_FALSE(none.can_scroll_by(-1));
+}

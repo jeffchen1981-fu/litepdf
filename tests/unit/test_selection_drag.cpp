@@ -7,17 +7,27 @@
 #include <cstdint>
 
 using litepdf::core::SelectMode;
+using litepdf::ui::auto_scroll_dy;
+using litepdf::ui::auto_scroll_speed;
+using litepdf::ui::AutoScroll;
+using litepdf::ui::AutoScrollZone;
 using litepdf::ui::canvas_cursor;
 using litepdf::ui::canvas_dip_to_page_point;
 using litepdf::ui::CanvasCursor;
 using litepdf::ui::ClickCounter;
 using litepdf::ui::Gesture;
 using litepdf::ui::GestureState;
+using litepdf::ui::kAutoScrollBandDip;
+using litepdf::ui::kAutoScrollGainPerSec;
+using litepdf::ui::kAutoScrollMaxElapsedMs;
+using litepdf::ui::kAutoScrollMaxSpeed;
+using litepdf::ui::kAutoScrollMinSpeed;
 using litepdf::ui::MouseButton;
 using litepdf::ui::PanStep;
 using litepdf::ui::Placement;
 using litepdf::ui::PointerMetrics;
 using litepdf::ui::ReleaseAction;
+using litepdf::ui::ScrollEdge;
 
 TEST_CASE("SelectionDrag click count maps presses to select modes", "[ui][selection]") {
     const PointerMetrics m;   // dblclk 500 ms, 4 x 4 px rectangle
@@ -450,4 +460,97 @@ TEST_CASE("GestureState extent_moved uses a 1 pt distance", "[ui][selection]") {
     CHECK(extent_moved(before, SelEnd{3, {10.8f, 10.8f}}));
     CHECK_FALSE(extent_moved(before, SelEnd{3, {10.7f, 10.7f}}));
     CHECK_FALSE(extent_moved(before, SelEnd{3, {11.0f, 10.0f}}));
+}
+
+TEST_CASE("AutoScroll speed is zero outside the zone and clamped inside it", "[ui][selection]") {
+    CHECK(auto_scroll_speed(0.0f) == 0.0f);
+    CHECK(auto_scroll_speed(-5.0f) == 0.0f);
+    CHECK(auto_scroll_speed(kAutoScrollMinSpeed / kAutoScrollGainPerSec / 2) == kAutoScrollMinSpeed);
+    const float mid = (kAutoScrollMinSpeed + kAutoScrollMaxSpeed) / 2 / kAutoScrollGainPerSec;
+    CHECK(auto_scroll_speed(mid) == Catch::Approx(kAutoScrollGainPerSec * mid));
+    CHECK(auto_scroll_speed(kAutoScrollMaxSpeed / kAutoScrollGainPerSec * 2) == kAutoScrollMaxSpeed);
+}
+
+TEST_CASE("AutoScroll dy is speed times elapsed, signed by the edge", "[ui][selection]") {
+    const float d = 64.0f;
+    const double want = static_cast<double>(auto_scroll_speed(d)) * 0.040;
+    CHECK(auto_scroll_dy(AutoScrollZone{ScrollEdge::Bottom, d}, 40) == Catch::Approx(want));
+    CHECK(auto_scroll_dy(AutoScrollZone{ScrollEdge::Top, d}, 40) == Catch::Approx(-want));
+    CHECK(auto_scroll_dy(AutoScrollZone{ScrollEdge::None, 0.0f}, 40) == 0.0);
+    CHECK(auto_scroll_dy(AutoScrollZone{ScrollEdge::Bottom, d}, 0) == 0.0);
+}
+
+namespace {
+void check_zone(const AutoScrollZone& z, ScrollEdge edge, float depth) {
+    CHECK(z.edge == edge);
+    CHECK(z.depth_dip == Catch::Approx(depth));
+}
+}  // namespace
+
+TEST_CASE("AutoScroll zone and depth at each edge", "[ui][selection]") {
+    AutoScroll a;
+    const float vp = 500.0f;
+    const float b = kAutoScrollBandDip;
+    check_zone(a.zone(250.0f, vp), ScrollEdge::None, 0.0f);
+    check_zone(a.zone(b, vp), ScrollEdge::None, 0.0f);
+    check_zone(a.zone(b - 4, vp), ScrollEdge::Top, 4.0f);
+    check_zone(a.zone(-30.0f, vp), ScrollEdge::Top, b + 30);
+    check_zone(a.zone(vp - b + 4, vp), ScrollEdge::Bottom, 4.0f);
+    check_zone(a.zone(vp + 30, vp), ScrollEdge::Bottom, b + 30);
+    check_zone(a.zone(vp - b, vp), ScrollEdge::None, 0.0f);
+}
+
+TEST_CASE("AutoScroll a press in a band keeps that band dead until the middle", "[ui][selection]") {
+    const float vp = 500.0f;
+    const float b = kAutoScrollBandDip;
+    {
+        AutoScroll a;
+        a.begin(vp - b / 2, vp);
+        check_zone(a.zone(vp - b / 2, vp), ScrollEdge::None, 0.0f);
+        check_zone(a.zone(vp - 1, vp), ScrollEdge::None, 0.0f);
+        check_zone(a.zone(vp + 10, vp), ScrollEdge::Bottom, b + 10);
+        check_zone(a.zone(250.0f, vp), ScrollEdge::None, 0.0f);
+        check_zone(a.zone(vp - b / 2, vp), ScrollEdge::Bottom, b / 2);
+    }
+    {
+        AutoScroll a;
+        a.begin(b / 2, vp);
+        check_zone(a.zone(b / 2, vp), ScrollEdge::None, 0.0f);
+        check_zone(a.zone(-10.0f, vp), ScrollEdge::Top, b + 10);
+        check_zone(a.zone(250.0f, vp), ScrollEdge::None, 0.0f);
+        check_zone(a.zone(b / 2, vp), ScrollEdge::Top, b / 2);
+    }
+    {
+        AutoScroll a;
+        a.begin(250.0f, vp);
+        check_zone(a.zone(vp - b / 2, vp), ScrollEdge::Bottom, b / 2);
+    }
+}
+
+TEST_CASE("AutoScroll bands that overlap stay dead for the gesture", "[ui][selection]") {
+    const float b = kAutoScrollBandDip;
+    const float vp = b;
+    AutoScroll a;
+    a.begin(b / 2, vp);
+    for (int i = 0; i <= 4; ++i) {
+        check_zone(a.zone(vp * static_cast<float>(i) / 4.0f, vp), ScrollEdge::None, 0.0f);
+    }
+    CHECK(a.zone(vp + 5, vp).edge == ScrollEdge::Bottom);
+    CHECK(a.zone(-5.0f, vp).edge == ScrollEdge::Top);
+}
+
+TEST_CASE("AutoScroll the step clock runs from the previous step", "[ui][selection]") {
+    AutoScroll a;
+    CHECK_FALSE(a.running());
+    a.arm(1000);
+    CHECK(a.running());
+    CHECK(a.take_elapsed(1015) == 15);
+    CHECK(a.take_elapsed(1030) == 15);
+    CHECK(a.take_elapsed(1530) == kAutoScrollMaxElapsedMs);
+    CHECK(a.take_elapsed(1500) == 0);
+    a.stop();
+    CHECK_FALSE(a.running());
+    a.arm(2000);
+    a.begin(250.0f, 500.0f);
+    CHECK_FALSE(a.running());
 }

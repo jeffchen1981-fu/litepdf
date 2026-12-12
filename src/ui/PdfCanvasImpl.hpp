@@ -21,6 +21,7 @@
 #include <wrl/client.h>
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -28,6 +29,10 @@
 #include <vector>
 
 namespace litepdf::ui {
+
+// #168 spec D12: the selection drag's auto-scroll timer. A timer id is per window and
+// the canvas has no other timer.
+inline constexpr UINT_PTR kAutoScrollTimerId = 0xA5C1;
 
 using Microsoft::WRL::ComPtr;
 
@@ -186,6 +191,12 @@ struct PdfCanvas::Impl {
         int last_y_px = 0;
     };
     DragText drag;
+    // #168 spec D12 Clock: arming and every step read it. The rig replaces it (PR3-R8).
+    std::function<std::uint64_t()> now_ms = [] { return static_cast<std::uint64_t>(GetTickCount64()); };
+    // #168 spec D12: the selection drag's auto-scroll. running() iff kAutoScrollTimerId is
+    // set. stop_auto_scroll clears it beside KillTimer; AutoScroll::begin clears it too,
+    // so begin_selection calls stop_auto_scroll first (PR3-R5).
+    AutoScroll auto_scroll;
     // The selection being dragged out. Painted INSTEAD of the view's committed
     // selection while a gesture is live, and simply discarded on cancel --
     // which is what leaves a double click's committed word intact when a
