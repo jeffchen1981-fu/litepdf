@@ -30,8 +30,17 @@ Spec gate (Full, routine):
   - D15 covers both canvas Copy branches and not the edit-control branch; `begin_copy` makes the
     copy entry testable (D13-D15);
   - the lock order `scan_mtx` then the Scan gate in both modes (§3.3);
-  - three §5.5 mutations re-paired with tests that can kill them; a `WM_COPYDATA` smoke step;
-    the untested hook wiring recorded (R10).
+  - three §5.5 mutations re-paired with tests that can kill them; a smoke step for a second
+    instance's open; the untested hook wiring recorded (R10).
+- **Fable consult on `e376221`**, fixed in one batch:
+  - `begin_copy` copies a live (stale-gesture) selection at once, from `selection_copy_text`
+    (#69), with a §5.2 test;
+  - the `WM_COPYDATA` hook is dropped: it opens nothing itself, and the `WM_USER_OPEN_*` it leads
+    to already cancels, so its mutation was unkillable; the smoke step now kills "no cancel in
+    `WM_USER_OPEN_OK`";
+  - Failed ends the generation by the epoch alone (no worker-side `discard`); N tasks is settled;
+  - the error box waits for the whole drain loop; the timer is a `PendingCopy` action; §3.5's
+    opening order is restated.
 
 Issue: #258. Base: `4e39317` (`origin/main`).
 
@@ -120,7 +129,7 @@ Three facts shape the design. Each was checked at `4e39317`:
 |  | — An in-place span insert is safe: `std::map` keeps other nodes' addresses, and every holder of `&*committed` is transient within one handler. | Those holders are `painted_selection()` inside paint, `PdfCanvas.cpp:834` and `MainWindow.cpp:1909`. |
 | D11 | **The extractor has exactly three terminal states:** completed, cancelled and failed. Completed and failed each post one final "spans landed". Cancelled posts nothing. | A pending copy must always learn the outcome. Search's own precedent leaves a generation partial forever when `submit` throws (the comment above the `fetch_add` in `SearchSession.cpp`). Cancellation always starts on the UI thread, from a generation bump (D10), so the UI side already knows; a post would only race the next generation. |
 |  | — Failed means every stop that is not completion or cancellation: `std::bad_alloc` from `materialize_span`, a throwing `submit`, and so on. | |
-|  | — **Failed is absorbing.** Recording it, under the store mutex, also bumps the extractor epoch and discards the owner's queued tasks, so no later span or Completed is recorded for that generation. | Otherwise a page after the failing one could still be stored and the last one could report Completed, giving two terminal outcomes. |
+|  | — **Failed is absorbing.** Recording it, under the store mutex, also bumps the extractor epoch, so no later span or Completed is recorded for that generation. The queued tasks are not discarded from the worker: each returns at its first epoch check, and `discard` stays on the UI thread, as in search. | Otherwise a page after the failing one could still be stored and the last one could report Completed, giving two terminal outcomes. |
 |  | — A Scan gate that refuses the acquire (`std::system_error`, FB2) is a failed page build, not Failed: an empty span. | Search treats the same refusal as a page with no hits (`SearchSession.cpp:486-497`). |
 |  | — **Every result is generation-tagged and epoch-checked before it is recorded.** A span or a terminal state is stored only if the extractor epoch still equals the task's, re-checked under the store mutex. | A task that passed its first epoch check can still throw after a newer `start`. Without the re-check its Failed would land on the new selection and clear it. Search does the same re-check under its state mutex (`SearchSession.cpp:516-523`). |
 |  | — A page whose build fails is **not** a failure: it gets an empty span and counts as done. | #168 D7 and R10. `TextPageAccess::build` is `noexcept` and returns an empty handle (`Document.cpp:1226`). |
@@ -129,8 +138,9 @@ Three facts shape the design. Each was checked at `4e39317`:
 |  | 2. compute the outcome: complete with text, complete and empty, failed, or still running; | |
 |  | 3. feed `PendingCopy`; | |
 |  | 4. only then, for complete-and-empty or failed, clear the selection; | Complete-and-empty mirrors `commit_live_selection` (`PdfCanvas.cpp:996-1001`): "Keeping an empty selection would enable Copy for nothing". |
-|  | 5. return the `PendingCopy` actions. `MainWindow` performs them **after** `drain_extraction` returns, and shows any error box **last**, after the owner is re-enabled. | `MessageBoxW` runs a nested loop (`MainWindow.cpp:2387`). Shown before the clear, it would let a re-entrant command act on the failed selection. |
-| D13 | **Copy.** The canvas branch of `IDM_EDIT_COPY` calls one function, `begin_copy(DocumentView&, PendingCopy&, bool print_running)` in `ExtractionDrain`, which decides: refuse (D15), copy now, or wait. | The decision is then a unit test, not `MainWindow` code (§5.2). |
+|  | 5. return the `PendingCopy` actions. `MainWindow` performs them **after** `drain_extraction` returns, and shows any error box **last**: after the owner is re-enabled, the timer is stopped, and, in the handler, after the loop over every tab has finished. | `MessageBoxW` runs a nested loop (`MainWindow.cpp:2387`). Shown before the clear, it would let a re-entrant command act on the failed selection. |
+| D13 | **Copy.** The canvas branch of `IDM_EDIT_COPY` calls one function, `begin_copy` in `ExtractionDrain`, which decides: refuse (D15), copy now, or wait. It takes the `DocumentView`, the `PendingCopy`, `print_running`, and the live selection's text when a gesture is live (`std::optional<std::string>`, from `PdfCanvas::selection_copy_text`). | The decision is then a unit test, not `MainWindow` code (§5.2). |
+|  | — **A live selection copies at once**, its text from `selection_copy_text()` as today (#69, `PdfCanvas.cpp:820-835`). | A stale gesture's extent exists only in the live selection: a double-click drag committed its press-time word, and a Chars drag's press cleared the committed one (`PdfCanvas.cpp:1079`). A live and an incomplete whole selection never coexist, because a press clears the committed selection. |
 |  | — A complete selection copies at once, as today. | |
 |  | — The clipboard write's result is checked, and `std::bad_alloc` is caught around `join_text`, the UTF-16 conversion and the write. Either failure shows a message box. | Today the result is dropped, `OpenClipboard` is tried once (`Clipboard.cpp:19`), and nothing catches a throw. A silent no-copy after a long wait is the failure this design exists to avoid. |
 |  | — An incomplete selection enters the pending copy (§3.5). | |
@@ -138,7 +148,7 @@ Three facts shape the design. Each was checked at `4e39317`:
 |  | — Inputs: start, with `print_running` as an input; 400 ms elapsed; spans landed, with the D12 outcome **and the identity of the view it came from** (the `DocumentView*` token and the generation); cancel; interrupted. | |
 |  | — A landed input whose identity differs from the pending copy's is ignored. | Every tab is drained (D9). Without the identity, tab B completing while tab A's copy waits would write A's incomplete text, or show a false error box. |
 |  | — It also answers two questions: is this `WM_COMMAND` allowed, and should accelerators be translated. | |
-|  | — Outputs are actions: write the clipboard, show the dialog, update the progress, close the dialog, re-enable the owner, restore focus, show the error box. | |
+|  | — Outputs are actions: start the timer, stop the timer, write the clipboard, show the dialog, update the progress, close the dialog, re-enable the owner, restore focus, show the error box. | |
 |  | — `MainWindow` maps each action to one Win32 call. | |
 | D15 | **Print and copy refuse each other.** While `print_running_` is set, the canvas branch of `IDM_EDIT_COPY` does nothing, **whether the selection is complete or not**; and `IDM_FILE_PRINT` is refused while a copy is pending. | Both disable the owner and own the window's modality. A complete selection must not slip past the rule through the copy-now branch. |
 |  | — The edit-control branch (`focused_edit_control()` → `WM_COPY`, `MainWindow.cpp:2214-2217`) is outside D15 and `PendingCopy`, and unchanged. | It copies an edit box's own text, synchronously; nothing waits. |
@@ -219,8 +229,10 @@ epoch, then discard, then a wait for any task in flight. Its Step 3 comment, whi
 runs at most one task of this session at a time, is rewritten. With two owners on one tab, both
 pool workers can be on that tab, one of them blocked on `scan_mtx` (R4).
 
-Two plan items stay open:
-- whether to queue N tasks or one self-resubmitting task;
+**N tasks**, one per page, submitted in D7's order, as search queues its pages. The §5.1
+absorbing and each-page-once tests assume it.
+
+One plan item stays open:
 - whether a handle dropped on the worker meets the clone-outlives-root hazard
   (`reference_litepdf_mupdf_clone_outlives_root_uaf`).
 
@@ -250,6 +262,7 @@ coalescer, then `drain_extraction` (D12) for **every** tab, with the pending cop
 
 **`IDM_EDIT_COPY`** (canvas branch), through `begin_copy` (D13):
 - **Printing is running:** do nothing (D15).
+- **A gesture is live:** copy its text at once (#69).
 - **The selection is complete:** copy at once, with D13's error handling.
 - **It is incomplete:** start `PendingCopy` with the copy's identity: the `DocumentView*`, used as
   a compare-only token and never dereferenced after a pump, and the selection generation.
@@ -281,9 +294,9 @@ coalescer, then `drain_extraction` (D12) for **every** tab, with the pending cop
 - titled "Copying page X of Y", where X is the pages landed and Y the page count;
 - fitted with a progress bar and a Cancel button.
 
-It opens and closes in `PrintProgressDlg`'s order:
-- show the dialog, then disable the owner (`PrintProgressDlg.cpp:296-309`);
-- enable the owner, then destroy the dialog (`:338-343`);
+The owner is already disabled when the dialog opens (step 2 above), so only the closing order
+matters, and it is `PrintProgressDlg`'s (`src/printing/PrintProgressDlg.cpp:338-343`):
+- enable the owner, then destroy the dialog, so activation returns to the owner;
 - restore the saved focus if `IsWindow`, so focus returns to the find box when it was there.
 
 Progress updates come from the drain. There is no nested message pump. Full screen (F11) needs
@@ -307,8 +320,7 @@ The user's own input cannot reach the window (§3.5). What remains:
 |---|---|
 | `WM_DESTROY` (taskbar close; there is no `WM_CLOSE` case, so `DefWindowProc` destroys) | cancel the copy first |
 | `WM_QUERYENDSESSION`, `WM_ENDSESSION` | cancel, then proceed as today |
-| `WM_COPYDATA` (a second instance's open) | cancel first, then open as today |
-| `WM_USER_OPEN_OK`, `WM_USER_OPEN_FAILED`, `WM_USER_PASSWORD_PROMPT` (opens in flight, the restore chain) | cancel first |
+| `WM_USER_OPEN_OK`, `WM_USER_OPEN_FAILED`, `WM_USER_PASSWORD_PROMPT` (opens in flight, the restore chain, and a second instance's open: `WM_COPYDATA` itself opens nothing and shows no UI, it only starts `open_tab_async`, `MainWindow.cpp:2874-2907`) | cancel first |
 | `WM_DROPFILES` | cancel first |
 | `on_tab_close_request` (`MainWindow.hpp:171`: "the one path that destroys a tab") for the copy's tab | cancel, then let the close proceed; unlike print, nothing holds the Document across a pump |
 | bad_alloc on the worker | D11 failed, then the D12 order |
@@ -348,7 +360,7 @@ The user's own input cannot reach the window (§3.5). What remains:
 | R7 | There is no memory cap across tabs. Text is a few KB per page, so 5,000 pages is tens of MB per tab holding a whole-document selection. The Copy briefly holds three more copies: UTF-8, UTF-16 and the `GlobalAlloc` block. A page's quads are capped by `kSelectionQuadsMax` (65,536; `Document.cpp:1059`). |
 | R8 | In the strip, Select All on a text-less current page still builds the selection. Copy is enabled, and nothing is highlighted until other pages land. If no page has text, the selection is cleared on completion. |
 | R9 | A whole-document selection carried into single page (#168 D14) paints the shown page's part. Copy copies all of it, and waits if it is incomplete. Ctrl+A there replaces it with the current page (D4). |
-| R10 | The **wiring** of most §3.6 hooks has no automated test: `WM_DESTROY`, `WM_QUERYENDSESSION`/`WM_ENDSESSION`, `WM_USER_OPEN_OK`, `WM_USER_OPEN_FAILED`, `WM_USER_PASSWORD_PROMPT`, `WM_DROPFILES` and `on_tab_close_request`. No unit test builds a `MainWindow`, and no smoke verb can raise them mid-copy. `PendingCopy`'s reaction to each is unit-tested (§5.3), `WM_COPYDATA`'s wiring is smoke-tested (§5.4), and the rest rely on review. The atomicity of `start` with a worker's check-and-store (§3.3) is likewise a review item: no deterministic test can interleave inside one mutex. |
+| R10 | The **wiring** of most §3.6 hooks has no automated test: `WM_DESTROY`, `WM_QUERYENDSESSION`/`WM_ENDSESSION`, `WM_USER_OPEN_FAILED`, `WM_USER_PASSWORD_PROMPT`, `WM_DROPFILES` and `on_tab_close_request`. No unit test builds a `MainWindow`, and no smoke verb can raise them mid-copy. `PendingCopy`'s reaction to each is unit-tested (§5.3), `WM_USER_OPEN_OK`'s wiring is smoke-tested (§5.4), and the rest rely on review. The atomicity of `start` with a worker's check-and-store (§3.3) is likewise a review item: no deterministic test can interleave inside one mutex. |
 
 ## 5. Testing
 
@@ -415,6 +427,10 @@ calling `drain_extraction` (D12) itself.
   - with one of two pages landed, it returns "wait" and writes nothing; after the second lands and
     is drained, the copy writes the full text once (the partial-copy test);
   - with `print_running` true it does nothing, for a complete selection and an incomplete one.
+  - with a stale double-click drag live (the committed selection is the press-time word), it
+    copies the live range's text (#69); the existing tests at
+    `test_canvas_cross_page_selection.cpp:183` and `:485` call `selection_copy_text` directly
+    and would not see `begin_copy` read the committed selection instead.
 - **A document with no text:** the selection exists before the drain and is gone after it. This
   test owns the distinction smoke Row 20 cannot make.
 - **D6 completion at build time:** a one-page text-less document in the strip has no selection
@@ -462,7 +478,7 @@ Each rule of §3.5 and §3.6 has its own test:
       through the message loop, so it also proves the `IsDialogMessageW`-first order;
     - a state verb: dialog present, owner enabled.
   - Sequence:
-    1. Open two tabs first, because `WM_COPYDATA` now cancels a copy.
+    1. Open two tabs first, because a tab's open now cancels a copy.
     2. Select All, then Copy.
     3. Assert the dialog is present. A broken hook then fails loudly.
     4. Post a tab-switch command, then post Esc.
@@ -470,7 +486,7 @@ Each rule of §3.5 and §3.6 has its own test:
        so the tab switch has been handled by then. `TCM_GETCURSEL` is also a `SendMessage` read.
     6. Read the active tab and the clipboard: both are unchanged.
     7. Copy again, and poll until the clipboard differs from the marker. It holds the full text.
-    8. **`WM_COPYDATA` cancels.** On the second tab: Select All, Copy, assert the dialog is
+    8. **A second instance's open cancels** (through `WM_USER_OPEN_OK`). On the second tab: Select All, Copy, assert the dialog is
        present. Launch a second litepdf instance with a third fixture. Wait until the owner is
        enabled again; the dialog is gone, the clipboard still holds step 7's text, and the tab
        count rose by one.
@@ -491,7 +507,8 @@ Each mutation runs per `mutation-test-hygiene`:
 - Failed not absorbing: the §5.1 absorbing test fails;
 - the error box shown before the clear: the §5.2 `drain_extraction` Failed test fails;
 - `begin_copy` skips the print check on the complete branch: the §5.2 print test fails;
-- no cancel in `WM_COPYDATA`: the §5.4 step 8 fails;
+- `begin_copy` ignores the live text: the §5.2 stale-gesture test fails;
+- no cancel in `WM_USER_OPEN_OK`: the §5.4 step 8 fails;
 - no D12 order (clear before feeding `PendingCopy`): the §5.2 `drain_extraction` Failed test
   fails;
 - the current page is not skipped, or a visible page is submitted twice: the §5.1 each-page-once
@@ -544,7 +561,6 @@ These are measured or decided when the plan is written:
   - whether the dialog takes the foreground from the smoke console;
   - whether `TranslateAcceleratorW` still translates a bare Esc for a disabled `hwnd_` (§5.5).
 - **Focus restore:** a ux-probe verb or a runbook line only.
-- **Extraction tasks:** N tasks or one self-resubmitting task (§3.3).
 - **The clone-outlives-root check** for a handle dropped on the worker (§3.3).
 - **Names:**
   - the "spans landed" message number (`WM_USER + 20` is the next free value above `+ 19`);
