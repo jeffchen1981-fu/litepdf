@@ -1014,6 +1014,35 @@ TEST_CASE("PdfCanvas auto-scroll below the canvas scrolls by speed times the tim
     CHECK(scroll(rig) - s0 == Approx(want).margin(1e-6));
 }
 
+// The canvas side of the Top edge: a negative client y, can_scroll_by(-dy), scroll_by(-dy),
+// and the re-map carrying the extent up (PR gate finding: every other row drives Bottom).
+TEST_CASE("PdfCanvas auto-scroll above the canvas scrolls up and the extent follows",
+          "[ui][canvas][selection]") {
+    Rig rig(kWidth, kHeight, Layout::Single, kStrip1000);
+    strip1000_at(rig, 0.4f, 3);
+    PdfCanvas& c = rig.canvas();
+    const Px start = line_start(rig, 3);
+    REQUIRE(start.y >= static_cast<int>(kAutoScrollBandDip));   // the press is not in the top band
+    press_at(rig, start);
+
+    const double s0 = scroll(rig);
+    REQUIRE(s0 > 0.0);
+    move_at(rig, Px{start.x, -40}, 1000);
+    REQUIRE(Access::auto_scroll_running(c));
+
+    const double want = auto_scroll_dy(zone_at(rig, -40), 40);
+    REQUIRE(want < 0.0);
+    step_at(rig, 1040);
+    CHECK(scroll(rig) - s0 == Approx(want).margin(1e-6));
+
+    // A page's worth of steps up: the extent leaves page 3 for a page above it.
+    std::uint64_t t = 1040;
+    for (int i = 0; i < 4; ++i) step_at(rig, t += 100);
+    CHECK(scroll(rig) < s0 - 300.0);
+    CHECK(Access::gesture_live(c));
+    CHECK(Access::live_extent_page(c) < 3);
+}
+
 TEST_CASE("PdfCanvas auto-scroll two steps 15 ms apart scroll 15 ms each",
           "[ui][canvas][selection]") {
     Rig rig(kWidth, kHeight, Layout::Single, kStrip1000);

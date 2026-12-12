@@ -194,7 +194,8 @@ struct PdfCanvas::Impl {
     // #168 spec D12 Clock: arming and every step read it. The rig replaces it (PR3-R8).
     std::function<std::uint64_t()> now_ms = [] { return static_cast<std::uint64_t>(GetTickCount64()); };
     // #168 spec D12: the selection drag's auto-scroll. running() iff kAutoScrollTimerId is
-    // set; only stop_auto_scroll clears it (PR3-R5).
+    // set. stop_auto_scroll clears it beside KillTimer; AutoScroll::begin clears it too,
+    // so begin_selection calls stop_auto_scroll first (PR3-R5).
     AutoScroll auto_scroll;
     // The selection being dragged out. Painted INSTEAD of the view's committed
     // selection while a gesture is live, and simply discarded on cancel --
