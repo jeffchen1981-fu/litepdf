@@ -26,7 +26,9 @@ span insert, and §5.1. No `MainWindow`, no `PendingCopy`, no smoke row, no CHAN
 are PR 2.
 
 **Base:** `ccc3064` on `claude/issue-258-90fb50`. Code lines below are at `4e39317` (the spec
-commits touch only `docs/`). Re-check a cited line with `git grep -n` if `main` moves first.
+commits touch only `docs/`). `origin/main` has since moved to `d4fef95` (#257), which touches only
+`MainWindow.*`, the smoke and ux-probe scripts, resources and docs, none of this plan's files.
+**Before Task 1:** rebase on `origin/main`, then re-check any cited line with `git grep -n`.
 
 ## Global Constraints
 
@@ -234,8 +236,12 @@ commits touch only `docs/`). Re-check a cited line with `git grep -n` if `main` 
   - `void set_on_extraction_update(OnUpdate cb);`: called on the worker after each store and
     once for `Failed`, outside the store mutex, like `set_on_update`.
   - a **public** nested `struct ExtractionTestHooks { std::function<void(int)> at_delay;
-    std::function<void(int)> before_build; };`, and a **private**
-    `void set_extraction_hooks(ExtractionTestHooks h);` reached via `SearchSessionTestAccess`.
+    std::function<void(int)> before_build; };`, and three **private** seam members, reached
+    via `SearchSessionTestAccess` (`Impl` is defined only in `SearchSession.cpp`, so the friend
+    cannot reach it directly): `void set_extraction_hooks(ExtractionTestHooks h);`,
+    `void set_extraction_delay(std::chrono::milliseconds d);` and
+    `std::mutex& scan_mutex_for_test() noexcept;`. `SearchSession.hpp` gains `<chrono>` and
+    `<mutex>`.
 - Produces, in `tests/unit/search_session_test_access.hpp` (namespace `litepdf::core`):
   `struct SearchSessionTestAccess` with the existing `set_after_reset_hook`, plus
   `set_extraction_hooks(SearchSession&, SearchSession::ExtractionTestHooks)`,
@@ -273,7 +279,9 @@ commits touch only `docs/`). Re-check a cited line with `git grep -n` if `main` 
     none from generation 1.
   - `SearchSession extract survives a find-bar query change` (D8 regression guard):
     `start_extraction(1, 0, 6, {}, 0)`, then `set_query(L"Lorem", {})`, `run_all()`: the take has
-    six spans and `Completed`, and `hit_count() == 15`.
+    six spans and `Completed`, and `hit_count() == 15`. The session is then destroyed through a
+    copy of `test_search_session.cpp`'s `destroyed_within` (`:766-785`, 5 s), and the test checks
+    it returned: under Task 7's mutation 1 the destructor would otherwise spin and hang the run.
   - `SearchSession extract cancel discards and stores nothing`: start, `cancel_extraction()`,
     `d.queued() == 0`, `run_all()`, take has no spans and `Running`; no observer call.
   - `SearchSession extract a stale task stores nothing`: start generation 1; set `before_build` to
@@ -306,6 +314,11 @@ commits touch only `docs/`). Re-check a cited line with `git grep -n` if `main` 
     `std::uint64_t generation`, the landed vector, `std::size_t remaining`, `ExtractionEnd end`,
     `bool end_reported`, `OnUpdate on_update`. `Impl` also holds `extract_delay`
     (`std::chrono::milliseconds`, from the read-once env value, ruling 1) and the test hooks.
+  - **The task reads `self->hooks` and `self->extract_delay` when it runs**, not at submit:
+    unlike search's by-value captures (`SearchSession.cpp:448`), because several tests install a
+    hook after `start_extraction`. Those tests use `DeferredDispatcher`, where the test thread
+    runs every task. A test on a real `ThreadPoolDispatcher` installs its hooks **before**
+    `start_extraction`, so no worker reads a `std::function` the test thread is writing.
   - `start_extraction`: under `extract->m`, bump the epoch, reset the store (generation, landed,
     `remaining = order.size()`, end `Running` or `Completed` when the order is empty,
     `end_reported = false`) (§3.3). Then `discard(extract)` and take back its count, as
@@ -318,15 +331,15 @@ commits touch only `docs/`). Re-check a cited line with `git grep -n` if `main` 
   - The task body, in this order (the order is the spec's, §3.3; keep it):
     ```
     Guard guard{xs};                         // first: decrements pending last
-    if (delay > 0) sleep_for(delay);         // D16: outside every lock
-    if (hooks.at_delay) hooks.at_delay(page);
+    if (self->extract_delay > 0ms) sleep_for(self->extract_delay);   // D16: outside every lock
+    if (self->hooks.at_delay) self->hooks.at_delay(page);           // marks the D16 point
     if (xs->epoch != ep) return;             // check #1
     PageSpan span;
     try {
         {
             lock_guard scan(self->scan_mtx);     // both modes
             if (xs->epoch != ep) return;         // check #1b
-            if (hooks.before_build) hooks.before_build(page);
+            if (self->hooks.before_build) self->hooks.before_build(page);
             TextPage text;                       // ruling 2: dies in this scope
             if (self->shared) {
                 try { with_document(self->doc, GateClass::Scan, [&](fz_document* d) {
@@ -397,9 +410,11 @@ commits touch only `docs/`). Re-check a cited line with `git grep -n` if `main` 
     `start_extraction(1, 0, n - 1, {}, 0)`; `run_all()`; every span's text equals the oracle's
     (the oracle reads through `doc.text_page`); `documents_opened() == 0`.
   - `SearchSession extract reads an encrypted PDF with the session's password`:
-    `encrypted-text.pdf` authenticated with `"test"`, `SearchSession s(doc, d, std::string_view{"test"})`;
-    after `run_all()` every page other than the current one has non-empty text containing
-    `ENCRYPTED`.
+    `encrypted-text.pdf` (one page: `/Count 1`) authenticated with `"test"`,
+    `SearchSession s(doc, d, std::string_view{"test"})`; `start_extraction(1, 0, 0, {}, -1)` (a
+    current page outside the range, so page 0 is submitted: `d.queued() == 1`); after `run_all()`
+    the take has one span, page 0, whose text contains `ENCRYPTED`. A session reading an
+    unauthenticated document would build an empty page.
 
 - [ ] **Step 2: Run** `"[search][extract]"`. Expected: pass if Task 3 followed the task body; fix
   the body where one fails.
@@ -456,7 +471,8 @@ commits touch only `docs/`). Re-check a cited line with `git grep -n` if `main` 
 
 **Files:**
 - Modify: `src/core/DocumentView.hpp:252-261`, `src/core/DocumentView.cpp:523-533`
-- Test: `tests/unit/test_document_view.cpp`
+- Test: `tests/unit/test_document_view.cpp` (add includes `search_test_kit.hpp` and
+  `search_session_test_access.hpp`; tag the new tests `[core][view]`)
 
 **Interfaces:**
 - Consumes: Task 3's `SearchSession` API, `SelectionExtraction.hpp`.
@@ -479,17 +495,20 @@ commits touch only `docs/`). Re-check a cited line with `git grep -n` if `main` 
   constructor takes the dispatcher):
   - `DocumentView set and clear selection bump the generation`: 0, then 1 after
     `set_selection`, 2 after `clear_selection`, 3 after a second `clear_selection`.
-  - `DocumentView absorbing spans keeps the generation and the current page span`: a whole
-    `[0, 6]` selection with page 0's span set to a marker text; `start_extraction({})`;
-    `run_all()`; `absorb_extracted()` returns six pages and `Completed`; the generation is
-    unchanged; page 0 still holds the marker; `selection()->complete()`.
+  - `DocumentView absorbing spans keeps the generation`: a whole `[0, 6]` selection with page
+    0's span set (the current page, built synchronously in PR 2); `start_extraction({})`;
+    `run_all()`; `absorb_extracted()` returns pages `{1, 2, 3, 4, 5, 6}` and `Completed`; the
+    generation is unchanged; `selection()->complete()`.
   - `DocumentView a selection change alone cancels extraction` (D10, the §5.5 kill test):
     `start_extraction({})`, then `set_selection` of a one-page non-whole selection with **no**
     new start: the dispatcher holds no queued task; a second case does the same with
     `clear_selection()`. A third case runs the first task with `at_delay` calling
     `view.clear_selection()`: `before_build` never fires.
-  - `DocumentView drops spans of an older generation`: start, run one task, `set_selection` of
-    another whole selection without a start, then `absorb_extracted()` returns no pages.
+  - `DocumentView drops spans of an older generation`: with a whole `[0, 6]` selection set,
+    call `view.search().start_extraction(view.selection_generation() + 1, 0, 6, {}, 0)`
+    directly, `run_all()`, then `absorb_extracted()` returns no pages and the selection still has
+    only its own entries. (Through `DocumentView` alone a bump resets the store, so a mismatched
+    batch is never non-empty; this reaches the compare.)
   - `DocumentView start_extraction ignores a non-whole selection`: a drag-shaped selection;
     `start_extraction({})` queues nothing.
 
@@ -512,7 +531,8 @@ commits touch only `docs/`). Re-check a cited line with `git grep -n` if `main` 
 - [ ] **Step 2: Run the spec §5.5 mutations that fall in this PR**, per `mutation-test-hygiene`
   (one at a time, restore, rebuild, confirm the restore is green):
   1. the extractor submits under search's owner (`state` instead of `extract`) → `SearchSession
-     extract survives a find-bar query change` fails;
+     extract survives a find-bar query change` fails (its span check, then its
+     `destroyed_within` check: the extractor's counter never drains);
   2. `set_selection`/`clear_selection` without `cancel_extraction` → `DocumentView a selection
      change alone cancels extraction` fails;
   3. no epoch bump when recording `Failed` → `SearchSession extract Failed is absorbing` fails;
@@ -520,8 +540,10 @@ commits touch only `docs/`). Re-check a cited line with `git grep -n` if `main` 
      submits each page once` fails;
   5. no epoch re-check under the store mutex → `SearchSession extract a stale task stores nothing`
      fails;
-  6. the D16 sleep moved inside `scan_mtx` → `SearchSession extract sleeps before the epoch check
-     and outside the locks` fails.
+  6. the D16 point (the sleep **and** the `at_delay` line under it, which marks it) moved inside
+     `scan_mtx` → `SearchSession extract sleeps before the epoch check and outside the locks`
+     fails. Moving the sleep alone is not detectable by a unit test (a 1 ms sleep under the lock
+     changes no observable); record it as such.
   Record each as killed (with the failing test) or survived in the PR body.
 
 - [ ] **Step 3: Check the behaviour is unchanged** by a debug read: `git grep -n
