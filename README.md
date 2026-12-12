@@ -42,11 +42,11 @@ Open and read PDFs, ePub, CBZ, and XPS via MuPDF. Multi-tab interface, per-tab i
 - **Print** — standard `PrintDlgEx` with page range, copies, scale modes (fit / actual / custom %), auto-rotate, and mid-job cancel (Ctrl+P, Phase 8.5)
 - **CJK rendering** — Chinese / Japanese / Korean text renders from your installed Windows fonts (no bundled CJK font), keeping `litepdf.exe` ~7 MB (v1.2.0)
 - **Zoom** — Zoom In / Out and Fit Width actually change what you see, at the right resolution on high-DPI displays (Ctrl+= / Ctrl+- / Ctrl+0, v1.3.0). View → Fit Page (Ctrl+\\) and a check mark on the fit mode in use came in v1.11.0, when Reset Zoom became Fit Width
-- **Full screen** — View → Full Screen (F11) hides the title bar, menu, tab strip and status bar and fills the monitor; open side panes stay. F11, Esc (after it closes the find bar) or Ctrl+G returns to the window (v1.11.0)
+- **Full screen** — View → Full Screen (F11) hides the title bar, menu, tab strip and status bar and fills the monitor; open side panes stay. F11, Esc (after it closes the find bar or a focused search results panel) or, with a document open, Ctrl+G returns to the window (v1.11.0)
 - **Rotate view** — turn the pages a quarter turn at a time, per tab and in every layout; printing and thumbnails stay upright, and the turn is not remembered (Ctrl+Shift+= / Ctrl+Shift+-, v1.9.0)
 - **Mouse-wheel scrolling** — scrolls within a page and turns the page at the edge, honouring your system's lines-per-notch setting; Ctrl+wheel zooms (v1.3.0). Shift+wheel, a tilt wheel or a sideways touchpad swipe scrolls a zoomed-in page left and right (v1.4.0). In continuous scroll the wheel moves through the pages without turning them
 - **Page indicator** — status bar showing the current page and page count, with a box you can type a page into (v1.3.0). It also shows the current zoom percentage, and View → Status Bar hides it (v1.4.0). Ctrl+G (View → Go to Page) puts the cursor in the box, showing the bar if it is hidden (v1.5.0)
-- **Text selection and copy** — drag to select, double-click for a word, triple-click for a line; Ctrl+C copies and Ctrl+A selects the page (v1.4.0). In continuous scroll a drag can run across pages, and holding the pointer near or past the view's top or bottom edge scrolls the document (v1.11.0)
+- **Text selection and copy** — drag to select, double-click for a word, triple-click for a line; Ctrl+C copies and Ctrl+A selects the page (v1.4.0). In continuous scroll a drag can run across pages, and dragging near or past the view's top or bottom edge scrolls the document (v1.11.0)
 - **Hand-tool panning** — middle-drag, or hold Space and drag, to move a zoomed-in page (v1.4.0)
 - **MRU** — recent files in File menu, persisted across runs
 
@@ -67,7 +67,7 @@ Open and read PDFs, ePub, CBZ, and XPS via MuPDF. Multi-tab interface, per-tab i
 | F6                 | Toggle search results panel         |
 | F4                 | Toggle thumbnails pane              |
 | F5                 | Toggle outline pane                 |
-| F11                | Full screen (F11 or Esc leaves; Esc closes the find bar first) |
+| F11                | Full screen (F11 or Esc leaves; Esc first closes the find bar or a focused results panel) |
 | Ctrl+Shift+I       | Invert colors (per tab)             |
 | Ctrl+Shift+D       | Two-page spread (per tab)           |
 | Ctrl+= / Ctrl+-    | Zoom in / out                       |

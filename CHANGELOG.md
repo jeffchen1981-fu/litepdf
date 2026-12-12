@@ -17,26 +17,28 @@ release has a matching `vX.Y.Z` git tag. Releases before 1.0.0 were tagged
   and stretches the window over the whole monitor; an open outline, thumbnails
   or search results pane stays. F11 returns to the window you had. So does Esc,
   once it has closed the find bar or a focused search results panel, which it
-  still closes first. Ctrl+G (Go to Page) also leaves full screen, to show the
-  page box (#54).
+  still closes first. With a document open, Ctrl+G (Go to Page) also leaves
+  full screen, to show the page box (#54).
 - View > Fit Page (Ctrl+\\) and Fit Width (Ctrl+0, formerly Reset Zoom), with a check mark on the active mode (#254).
 - In continuous scroll, a text selection can now run across pages: drag from a
   point on one page onto another, and the pages between are selected whole.
   Edit > Copy copies the pages' text in page order, one line break between
-  pages. Scrolling with the wheel or the keyboard while dragging carries the
-  selection along. Dragging to within a short distance of the top or bottom
-  edge of the view, or past it, scrolls the document, faster the farther the
-  pointer goes, so the selection can reach pages that are not on screen. In
-  full screen the screen's edge stops the pointer, and with it the speed.
-  While a selection is being dragged,
-  Home and End do nothing (#168).
+  pages; a page with no text adds none. Scrolling with the wheel or the
+  keyboard while dragging carries the selection along. Dragging to within a
+  short distance of the top or bottom edge of the view, or past it, scrolls
+  the document, faster the farther the pointer goes, up to a limit, so the
+  selection can reach pages that are not on screen. A drag that starts that
+  close to an edge scrolls there only once it has moved away from the edge or
+  past it. In full screen, a screen edge with no monitor beyond it stops the
+  pointer, and with it the speed. While a selection is being dragged, Home and
+  End do nothing (#168).
 
 ### Fixed
 
 - OpenXPS files with the `.oxps` extension, Microsoft XPS Document Writer's
-  default, now open, in continuous scroll like XPS. 1.10.0 refused them; only
-  a copy renamed to `.xps` opened. The installer's optional `.epub` / `.cbz` /
-  `.xps` association now covers `.oxps` too (#246).
+  default, now open, in continuous scroll like XPS. 1.10.0 refused the `.oxps`
+  extension; a copy renamed to `.xps` already opened. The installer's optional
+  `.epub` / `.cbz` / `.xps` association now covers `.oxps` too (#246).
 
 ## [1.10.0] — 2026-12-01 — XPS joins continuous scroll; MuPDF 1.28
 
