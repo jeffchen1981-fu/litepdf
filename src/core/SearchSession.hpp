@@ -25,14 +25,21 @@
 //   - The UI-thread calls still use the tab Document: set_query's
 //     page_count() (which takes no lock) and query_compiles() (a brief
 //     Foreground hold of the Document's gate on the UI thread).
+//   - (#258) The background text extractor (start_extraction) is a second
+//     dispatcher owner on the same session (D8): its tasks take scan_mtx, and
+//     in Shared mode the gate's Scan class, exactly as the search's do.
 
 #include "app/SearchDispatcher.hpp"
 #include "core/Document.hpp"
 #include "core/DocumentShare.hpp"
+#include "core/SelectionExtraction.hpp"
 
+#include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -136,7 +143,50 @@ public:
     // DocumentShare::Own, 0 with Shared. Test observability only.
     [[nodiscard]] std::size_t documents_opened() const noexcept;
 
+    // --- #258: the background text extractor (spec §3.3) -------------------
+    //
+    // Builds the whole-text PageSpan of every page in [lo, hi] but `current`
+    // (the UI thread builds that one), one task per page, in D7's order: the
+    // visible pages first, then forward from `current`, wrapping. A second
+    // dispatcher owner on this session (D8), so set_query's discard leaves it
+    // alone and the pool's turns alternate the two owners.
+    //
+    // start_extraction cancels the previous extraction (its tasks queued are
+    // discarded; one in flight stores nothing) and resets the store to
+    // `generation`. With nothing to submit it records Completed at once and
+    // calls no observer (ruling 6). A throw while it builds or submits the
+    // tasks is swallowed into Failed, with one observer call (ruling 7).
+    void start_extraction(std::uint64_t generation, int lo, int hi,
+                          const std::vector<int>& visible, int current);
+    // Ends the extraction: nothing more is stored or reported for it.
+    void cancel_extraction() noexcept;
+    // Moves out the spans stored since the last take, in landing order, and
+    // the terminal state, which exactly one take reports (ruling 5).
+    ExtractedBatch take_extracted();
+    // Called on the worker after each store, and once for Failed, outside the
+    // store mutex (like set_on_update): the observer must marshal to the UI
+    // thread itself (D9's coalesced post).
+    void set_on_extraction_update(OnUpdate cb);
+
+    // Test seam (ruling 9), set through SearchSessionTestAccess. Each hook gets
+    // the page and may throw: the task's failure path covers it.
+    //   at_delay:     where the D16 sleep is, after it, outside every lock;
+    //   before_build: right before the page's build, under scan_mtx;
+    //   after_build:  right after it, while the page's TextPage is alive.
+    struct ExtractionTestHooks {
+        std::function<void(int)> at_delay;
+        std::function<void(int)> before_build;
+        std::function<void(int)> after_build;
+    };
+
 private:
+    // #258 test seams; reached only via SearchSessionTestAccess. A task reads
+    // the hooks and the delay when it runs: on a real dispatcher, set them
+    // before start_extraction.
+    void set_extraction_hooks(ExtractionTestHooks h);
+    void set_extraction_delay(std::chrono::milliseconds d);
+    std::mutex& scan_mutex_for_test() noexcept;
+
     // Test seam: `hook` runs on the set_query() thread right after the
     // previous generation's hits are cleared and the state mutex is
     // released, before any task of the new generation is submitted. It lets

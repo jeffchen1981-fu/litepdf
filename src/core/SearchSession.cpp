@@ -2,19 +2,23 @@
 
 #include "core/EscrowContext.hpp"
 #include "core/GenerationAbort.hpp"
+#include "core/SelectionRange.hpp"
 #include "core/detail/ChapterPagesAccess.hpp"
+#include "core/detail/Extraction.hpp"
 #include "core/detail/OpenFailure.hpp"
 #include "core/detail/PageHitsAccess.hpp"
 #include "core/detail/PriorityGate.hpp"
 #include "core/detail/ReflowLayout.hpp"
 #include "core/detail/SharedDocumentAccess.hpp"
+#include "core/detail/TextPageAccess.hpp"
 
 #include <mupdf/fitz.h>
 
-#include <windows.h>  // WideCharToMultiByte, SecureZeroMemory
+#include <windows.h>  // WideCharToMultiByte, SecureZeroMemory, GetEnvironmentVariableW
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <iterator>
@@ -27,8 +31,37 @@
 #include <system_error>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace litepdf::core {
+
+namespace {
+
+// #258 D16 (plan ruling 1): LITEPDF_EXTRACT_DELAY_MS, plain decimal digits
+// clamped to [0, 50], anything else 0. Never throws: a failure reads as 0.
+std::chrono::milliseconds read_extract_delay() noexcept {
+    try {
+        const wchar_t* const name = L"LITEPDF_EXTRACT_DELAY_MS";
+        const DWORD need = ::GetEnvironmentVariableW(name, nullptr, 0);
+        if (need == 0) return std::chrono::milliseconds{0};   // not set
+        std::wstring buf(need, L'\0');
+        const DWORD got = ::GetEnvironmentVariableW(name, buf.data(), need);
+        if (got == 0 || got >= need) return std::chrono::milliseconds{0};
+        buf.resize(got);
+        return std::chrono::milliseconds{detail::parse_extract_delay_ms(buf)};
+    } catch (...) {
+        return std::chrono::milliseconds{0};
+    }
+}
+
+// Read once per process (a function-local static); each session copies it at
+// construction (Impl::extract_delay).
+std::chrono::milliseconds extract_delay_from_env() noexcept {
+    static const std::chrono::milliseconds delay = read_extract_delay();
+    return delay;
+}
+
+}  // namespace
 
 // ---------------------------------------------------------------------------
 // Impl: shared state between the SearchSession and the task lambdas.
@@ -109,8 +142,71 @@ struct SearchSession::Impl {
     // (#229) fz_open_document calls made; see documents_opened().
     std::size_t                             opened = 0;
 
+    // (#258) The background text extractor's store. Its own dispatcher owner
+    // (D8), apart from `state`: set_query's discard never touches its tasks,
+    // and the pool alternates the two owners. Its tasks share scan_mtx (and,
+    // Shared, the gate's Scan class) with the search's, in the same lock
+    // order: scan_mtx, then the gate, then `m`.
+    struct ExtractState {
+        std::mutex                 m;
+        // Bumped under `m` by start_extraction, cancel_extraction and
+        // fail_extraction (and by ~SearchSession): a task checks it before
+        // scan_mtx, again under it, and a third time under `m` before it
+        // stores (D11).
+        std::atomic<std::uint64_t> epoch{0};
+        // Tasks submitted whose body has not returned; the same contract as
+        // State::pending_tasks, and ~SearchSession waits for both.
+        std::atomic<int>           pending{0};
+        // Guarded by `m`.
+        std::uint64_t                         generation = 0;
+        std::vector<std::pair<int, PageSpan>> landed;     // since the last take
+        std::size_t                           remaining = 0;
+        ExtractionEnd                         end = ExtractionEnd::Running;
+        bool                                  end_reported = false;
+        OnUpdate                              on_update;
+
+        // The store reset of a start or a cancel (spec §3.3), under `m`.
+        void reset() noexcept {
+            landed.clear();
+            remaining    = 0;
+            end          = ExtractionEnd::Running;
+            end_reported = false;
+        }
+    };
+
+    std::shared_ptr<ExtractState>           extract;
+    // (#258 D16) Copied at construction from the process-wide value (ruling 1);
+    // the test seam overrides it. Read by each task when it runs.
+    std::chrono::milliseconds               extract_delay;
+    // (#258 ruling 9) Test seam. Read by each task when it runs.
+    ExtractionTestHooks                     hooks;
+
     Impl(const Document& d, litepdf::app::ISearchDispatcher& disp)
-        : doc(d), dispatcher(disp), state(std::make_shared<State>()) {}
+        : doc(d), dispatcher(disp), state(std::make_shared<State>()),
+          extract(std::make_shared<ExtractState>()),
+          extract_delay(extract_delay_from_env()) {}
+
+    // (#258 ruling 7) The one fail path, for a worker's throw and for
+    // start_extraction's: if the epoch is still `ep`, record Failed and bump
+    // the epoch (absorbing: the generation's other tasks return at their next
+    // check, and a second failure records nothing), then call the observer
+    // once, outside the store mutex. Never throws.
+    void fail_extraction(std::uint64_t ep) noexcept {
+        OnUpdate cb;
+        try {
+            {
+                std::lock_guard<std::mutex> g(extract->m);
+                if (extract->epoch.load(std::memory_order_acquire) != ep) return;
+                extract->end = ExtractionEnd::Failed;
+                extract->epoch.fetch_add(1, std::memory_order_acq_rel);
+                cb = extract->on_update;
+            }
+            if (cb) cb();
+        } catch (...) {
+            // Failed is recorded before anything here can throw (the observer
+            // copy or the call): only the post is lost.
+        }
+    }
 };
 
 // ---------------------------------------------------------------------------
@@ -296,8 +392,11 @@ SearchSession::~SearchSession() {
     // waiting on scan_mtx, which re-checks the epoch once it holds it. It
     // still pays one scope-guard decrement, which is what lets the drain
     // loop below terminate.
+    // (#258) The extractor's tasks are cancelled the same way, in each step.
     auto& st = *impl_->state;
+    auto& xs = *impl_->extract;
     st.epoch.fetch_add(1, std::memory_order_acq_rel);
+    xs.epoch.fetch_add(1, std::memory_order_acq_rel);
     // Also abort the active generation's cookie so a task already building a
     // page's text stops at MuPDF's next cookie poll (before every content-
     // stream token in a PDF) and its match loop returns at once, instead of
@@ -309,25 +408,35 @@ SearchSession::~SearchSession() {
     // count back -- they never run, so they never decrement it. Otherwise
     // they would have to wait for turns behind other tabs' scans before
     // each could return at its epoch check.
+    // Both owners: the search's (`state`) and the extractor's (`extract`).
     const std::size_t discarded = impl_->dispatcher.discard(impl_->state);
     st.pending_tasks.fetch_sub(static_cast<int>(discarded), std::memory_order_acq_rel);
+    const std::size_t x_discarded = impl_->dispatcher.discard(impl_->extract);
+    xs.pending.fetch_sub(static_cast<int>(x_discarded), std::memory_order_acq_rel);
 
-    // Step 3: spin-wait until every task not discarded has executed its
-    // scope guard. On ThreadPoolDispatcher queued tasks were discarded, so
-    // only a task already popped is left, and the pool runs at most one
-    // task of this session at a time: this waits for at most one, which
-    // returns at its epoch check or stops at the cookie poll (or, on a
-    // format whose build ignores the cookie, finishes its page). A task of a
-    // shared session (#229) may first wait for the Document's gate. Its
+    // Step 3: spin-wait until every task not discarded, of either owner, has
+    // executed its scope guard. On ThreadPoolDispatcher queued tasks were
+    // discarded, so only tasks already popped are left. The pool runs one
+    // task per owner at a time, and this session is two owners (#258 D8), so
+    // both pool workers can be on this session at once, one of them waiting
+    // on scan_mtx for the other (R4): this waits for at most one task of each
+    // owner. A search task returns at its epoch check or stops at the cookie
+    // poll (or, on a format whose build ignores the cookie, finishes its
+    // page); an extractor task returns at its epoch check, the one waiting on
+    // scan_mtx included (check #1b), or finishes the one page it is building
+    // -- whose TextPage handle dies inside the task (ruling 2) -- and then
+    // stores nothing (check #3); one in its D16 sleep wakes within 50 ms. A
+    // task of a shared session (#229) may first wait for the Document's gate. Its
     // holder is the render worker, which finishes its hold, or a Foreground
     // caller on another thread -- never this (UI) thread, which holds the
     // gate only around MuPDF work and is here instead (detail/PriorityGate.hpp's
     // invariant). A waiting Scan is admitted after at most kScanAfterRenders
     // Render holds, so the wait is bounded while the engine still drains its
-    // queue. A task already past epoch check #2 also calls the on_update
-    // observer before its guard decrements; every production observer posts,
-    // so the spin cannot deadlock on it.
-    while (st.pending_tasks.load(std::memory_order_acquire) > 0) {
+    // queue. A task already past epoch check #2 (an extractor task: past its
+    // store) also calls its observer before its guard decrements; every
+    // production observer posts, so the spin cannot deadlock on it.
+    while (st.pending_tasks.load(std::memory_order_acquire) > 0 ||
+           xs.pending.load(std::memory_order_acquire) > 0) {
         std::this_thread::yield();
     }
 
@@ -582,6 +691,215 @@ bool SearchSession::query_compiles(const std::wstring& q, Flags f) const {
     const std::string utf8 = utf16_to_utf8(q);
     Document::SearchFlags df{ f.match_case, f.whole_word, f.regex };
     return impl_->doc.query_compiles(utf8, df);
+}
+
+// ---------------------------------------------------------------------------
+// #258: the background text extractor (spec §3.3)
+// ---------------------------------------------------------------------------
+void SearchSession::start_extraction(std::uint64_t generation, int lo, int hi,
+                                     const std::vector<int>& visible, int current) {
+    auto& xs = *impl_->extract;
+
+    // Bump the epoch and reset the store in ONE critical section, so a
+    // superseded task's check-and-store (check #3, under the same mutex) is
+    // atomic with it: it sees either the old epoch and stores before the
+    // reset, or the new one and stores nothing.
+    std::uint64_t ep = 0;
+    {
+        std::lock_guard<std::mutex> g(xs.m);
+        ep = xs.epoch.fetch_add(1, std::memory_order_acq_rel) + 1;
+        xs.reset();
+        xs.generation = generation;
+    }
+
+    // Discard the previous extraction's tasks still queued and take their
+    // count back, as set_query does: they never run, so never decrement it.
+    const std::size_t discarded = impl_->dispatcher.discard(impl_->extract);
+    xs.pending.fetch_sub(static_cast<int>(discarded), std::memory_order_acq_rel);
+
+    std::shared_ptr<Impl::ExtractState> xs_strong = impl_->extract;
+    Impl*                               self      = impl_.get();
+    try {
+        const std::vector<int> order = detail::extraction_order(lo, hi, visible, current);
+
+        // `remaining` BEFORE the first submit: an inline dispatcher runs the
+        // task inside submit(). Nothing to submit (a one-page range, or only
+        // the current page) is Completed at once, with no observer call
+        // (ruling 6): the caller drains once itself (D6).
+        {
+            std::lock_guard<std::mutex> g(xs.m);
+            if (xs.epoch.load(std::memory_order_acquire) == ep) {
+                xs.remaining = order.size();
+                if (order.empty()) xs.end = ExtractionEnd::Completed;
+            }
+        }
+
+        // One task per page in D7's order, at P2 like the search's. The
+        // dispatcher runs one task of this owner at a time, in submission
+        // order.
+        for (const int page : order) {
+            litepdf::app::ISearchDispatcher::Task t{};
+            t.state_weak = std::weak_ptr<void>(std::static_pointer_cast<void>(xs_strong));
+            t.priority   = 2;
+            // `self` is a raw pointer, as in set_query: ~SearchSession drains
+            // every task before Impl goes. The task reads self->hooks and
+            // self->extract_delay when it runs, not here.
+            t.run = [self, xs = xs_strong, ep, page, lo, hi]() {
+                // RAII drain guard, declared first so it runs last: every
+                // return below, and the catch, run before it decrements, and
+                // the scan lock is already released when the decrement lets
+                // ~SearchSession destroy the mutex.
+                struct Guard {
+                    std::shared_ptr<Impl::ExtractState> s;
+                    ~Guard() { s->pending.fetch_sub(1, std::memory_order_acq_rel); }
+                } guard{xs};
+
+                // D11: every step below, the hooks included, is inside the try.
+                try {
+                    // D16: the delay, outside every lock.
+                    if (self->extract_delay > std::chrono::milliseconds::zero()) {
+                        std::this_thread::sleep_for(self->extract_delay);
+                    }
+                    if (self->hooks.at_delay) self->hooks.at_delay(page);
+
+                    // Epoch check #1: a newer start, a cancel or the
+                    // destructor may have run since the submit.
+                    if (xs->epoch.load(std::memory_order_acquire) != ep) return;
+
+                    // The selection the range builder sees: every page of
+                    // [lo, hi] whole (D2). The ends' points stay default:
+                    // nothing reads them (ruling 8).
+                    TextSelection whole_sel;
+                    whole_sel.anchor.page = lo;
+                    whole_sel.extent.page = hi;
+                    whole_sel.mode        = SelectMode::Chars;
+                    whole_sel.whole       = true;
+
+                    PageSpan span;
+                    // Ruling 2 (spec §3.3, §7, the clone-outlives-root check):
+                    // the page's TextPage handle is a local of this lambda, so
+                    // it dies in here -- inside scan_mtx and, Shared, inside
+                    // the Scan hold -- before the Guard decrements `pending`,
+                    // which ~SearchSession waits on before it drops the
+                    // session's context; the tab Document (the root) outlives
+                    // the session. The handle must never outlive the task: its
+                    // escrow clone would then outlive the context it was made
+                    // from. Only the PageSpan, pure data, leaves.
+                    auto build_span = [&](fz_document* d) {
+                        Document::TextPage text = detail::TextPageAccess::build(
+                            self->escrow.get(), d, self->chapters.get(), page);
+                        if (self->hooks.after_build) self->hooks.after_build(page);
+                        SpanEnds e;
+                        if (span_ends(whole_sel, page, text, e)) {
+                            span = materialize_span(text, e, SelectMode::Chars, true);
+                        }
+                    };
+                    {
+                        // Both modes, scoped to the build: one task at a time
+                        // on the session's context (and, Own, its document).
+                        std::lock_guard<std::mutex> scan_lock(self->scan_mtx);
+                        // Epoch check #1b: this task may have waited here
+                        // while a newer start superseded it.
+                        if (xs->epoch.load(std::memory_order_acquire) != ep) return;
+                        if (self->hooks.before_build) self->hooks.before_build(page);
+                        if (self->shared) {
+                            // (#229) The Scan hold covers the build, the span
+                            // and the handle's drop, inside scan_mtx: search's
+                            // lock order. A gate that refuses the acquire
+                            // (std::system_error) leaves the page an empty
+                            // span (D11), like a page with no text.
+                            try {
+                                detail::SharedDocumentAccess::with_document(
+                                    self->doc, detail::GateClass::Scan, build_span);
+                            } catch (const std::system_error&) {
+                            }
+                        } else {
+                            build_span(self->sdoc);
+                        }
+                    }
+
+                    // Epoch check #3 (D11), under the store mutex: the commit
+                    // point. A cancelled generation records nothing.
+                    OnUpdate cb;
+                    {
+                        std::lock_guard<std::mutex> store(xs->m);
+                        if (xs->epoch.load(std::memory_order_acquire) != ep) return;
+                        xs->landed.emplace_back(page, std::move(span));
+                        if (xs->remaining > 0 && --xs->remaining == 0) {
+                            xs->end = ExtractionEnd::Completed;
+                        }
+                        cb = xs->on_update;
+                    }
+                    if (cb) cb();   // outside the store mutex (D9's post)
+                } catch (...) {
+                    // Ruling 7's helper: epoch-checked, absorbing, posts once.
+                    self->fail_extraction(ep);
+                }
+            };
+            // Arm the drain counter before the submit, and take it back if
+            // the submit throws, as set_query does: the task then never
+            // reached a worker and will never decrement.
+            xs.pending.fetch_add(1, std::memory_order_acq_rel);
+            try {
+                impl_->dispatcher.submit(std::move(t));
+            } catch (...) {
+                xs.pending.fetch_sub(1, std::memory_order_acq_rel);
+                throw;
+            }
+        }
+    } catch (...) {
+        // Ruling 7: a throw while building the order, a task or a submit is
+        // the generation's Failed, through the workers' own fail path. The
+        // tasks already queued return at their first check.
+        impl_->fail_extraction(ep);
+    }
+}
+
+void SearchSession::cancel_extraction() noexcept {
+    auto& xs = *impl_->extract;
+    {
+        std::lock_guard<std::mutex> g(xs.m);
+        xs.epoch.fetch_add(1, std::memory_order_acq_rel);
+        xs.reset();
+    }
+    try {
+        const std::size_t discarded = impl_->dispatcher.discard(impl_->extract);
+        xs.pending.fetch_sub(static_cast<int>(discarded), std::memory_order_acq_rel);
+    } catch (...) {
+        // The tasks left queued return at their epoch check, and decrement.
+    }
+}
+
+ExtractedBatch SearchSession::take_extracted() {
+    auto& xs = *impl_->extract;
+    ExtractedBatch b;
+    std::lock_guard<std::mutex> g(xs.m);
+    b.generation = xs.generation;
+    b.spans      = std::move(xs.landed);
+    xs.landed.clear();   // a moved-from vector is valid but unspecified
+    // Ruling 5: a terminal state is reported by exactly one take.
+    if (xs.end != ExtractionEnd::Running && !xs.end_reported) {
+        b.end           = xs.end;
+        xs.end_reported = true;
+    }
+    return b;
+}
+
+void SearchSession::set_on_extraction_update(OnUpdate cb) {
+    std::lock_guard<std::mutex> g(impl_->extract->m);
+    impl_->extract->on_update = std::move(cb);
+}
+
+void SearchSession::set_extraction_hooks(ExtractionTestHooks h) {
+    impl_->hooks = std::move(h);
+}
+
+void SearchSession::set_extraction_delay(std::chrono::milliseconds d) {
+    impl_->extract_delay = d;
+}
+
+std::mutex& SearchSession::scan_mutex_for_test() noexcept {
+    return impl_->scan_mtx;
 }
 
 // ---------------------------------------------------------------------------

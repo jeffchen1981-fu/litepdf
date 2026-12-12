@@ -3,7 +3,8 @@
 // core-internal (#98): the definition of Document::TextPage::Impl and the one
 // text-page builder. Document.hpp stays MuPDF-free, so this header -- which names
 // fz_stext_page -- is included only by translation units that already include
-// <mupdf/fitz.h>: Document.cpp and RenderEngine.cpp.
+// <mupdf/fitz.h>: Document.cpp, RenderEngine.cpp and SearchSession.cpp (the
+// #258 background text extractor).
 
 #include "core/Document.hpp"
 #include "core/EscrowContext.hpp"
