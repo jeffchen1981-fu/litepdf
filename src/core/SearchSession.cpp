@@ -197,6 +197,10 @@ struct SearchSession::Impl {
             {
                 std::lock_guard<std::mutex> g(extract->m);
                 if (extract->epoch.load(std::memory_order_acquire) != ep) return;
+                // A recorded terminal state is absorbing too (D11, ruling 5):
+                // an observer throw after the last store must not turn a
+                // Completed generation into Failed.
+                if (extract->end != ExtractionEnd::Running) return;
                 extract->end = ExtractionEnd::Failed;
                 extract->epoch.fetch_add(1, std::memory_order_acq_rel);
                 cb = extract->on_update;
@@ -785,7 +789,9 @@ void SearchSession::start_extraction(std::uint64_t generation, int lo, int hi,
                     // the session. The handle must never outlive the task: its
                     // escrow clone would then outlive the context it was made
                     // from. Only the PageSpan, pure data, leaves.
+                    bool entered = false;   // build_span ran: the gate admitted us
                     auto build_span = [&](fz_document* d) {
+                        entered = true;
                         Document::TextPage text = detail::TextPageAccess::build(
                             self->escrow.get(), d, self->chapters.get(), page);
                         if (self->hooks.after_build) self->hooks.after_build(page);
@@ -807,11 +813,14 @@ void SearchSession::start_extraction(std::uint64_t generation, int lo, int hi,
                             // and the handle's drop, inside scan_mtx: search's
                             // lock order. A gate that refuses the acquire
                             // (std::system_error) leaves the page an empty
-                            // span (D11), like a page with no text.
+                            // span (D11), like a page with no text; a
+                            // system_error thrown from inside the build
+                            // (`entered`) is a failure and propagates.
                             try {
                                 detail::SharedDocumentAccess::with_document(
                                     self->doc, detail::GateClass::Scan, build_span);
                             } catch (const std::system_error&) {
+                                if (entered) throw;
                             }
                         } else {
                             build_span(self->sdoc);
