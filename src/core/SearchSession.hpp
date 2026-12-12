@@ -163,9 +163,11 @@ public:
     // Moves out the spans stored since the last take, in landing order, and
     // the terminal state, which exactly one take reports (ruling 5).
     ExtractedBatch take_extracted();
-    // Called on the worker after each store, and once for Failed, outside the
-    // store mutex (like set_on_update): the observer must marshal to the UI
-    // thread itself (D9's coalesced post).
+    // Called after each store, on whatever thread runs the task (a pool worker,
+    // or the caller's thread under an inline dispatcher), and once for Failed;
+    // a Failed from a throw inside start_extraction is called synchronously on
+    // the start_extraction caller (the UI thread). Outside the store mutex (like
+    // set_on_update): the observer must marshal to the UI thread itself (D9).
     void set_on_extraction_update(OnUpdate cb);
 
     // Test seam (ruling 9), set through SearchSessionTestAccess. Each hook gets

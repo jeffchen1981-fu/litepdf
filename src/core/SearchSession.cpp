@@ -67,7 +67,9 @@ std::chrono::milliseconds extract_delay_from_env() noexcept {
 // Impl: shared state between the SearchSession and the task lambdas.
 //
 // State is nested inside Impl so the .hpp stays free of <atomic>, <mutex>,
-// and other implementation detail. Task lambdas capture a strong
+// and other implementation detail. The one exception: the header includes
+// <chrono> and <mutex> only for the #258 test seam's signatures; the
+// session's state itself stays in Impl. Task lambdas capture a strong
 // shared_ptr<State> (keeping State alive past session destruction) but
 // the dispatcher's Task::state_weak holds the weak copy that governs
 // runnability.
