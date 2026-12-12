@@ -67,7 +67,8 @@ commits touch only `docs/`). `origin/main` has since moved to `d4fef95` (#257), 
    decrements the pending counter, which `~SearchSession` waits on before it drops the session's
    context; the tab `Document` (the root) outlives the session (`DocumentView.hpp`'s member
    order). No handle reaches a store: only `PageSpan`s do. Task 3 adds a code comment saying so,
-   and the in-flight destructor test exercises the path.
+   and the in-flight destructor test exercises the path: it blocks in `after_build`, while the
+   page's `TextPage` (and its escrow clone) is alive.
 3. **Pure helpers get their own header**, `src/core/detail/Extraction.hpp`, header-only:
    D7's order and D16's parser, so both are tested without MuPDF.
 4. **The data types live in a new header** `src/core/SelectionExtraction.hpp`, so `DocumentView.hpp`
@@ -77,14 +78,18 @@ commits touch only `docs/`). `origin/main` has since moved to `d4fef95` (#257), 
 6. **`start_extraction` with nothing to submit** (a one-page range, or every page is the current
    one) records `Completed` at once and calls no observer: PR 2's `select_all()` drains once
    itself (D6).
-7. **A throwing `submit` is swallowed into `Failed`** (D11): `start_extraction` takes back that
-   task's pending count, records `Failed` (bumping the epoch, so the tasks already queued return
-   at their first check), calls the observer once, and returns normally. PR 2 picks the message
-   text (spec §7).
+7. **A throw inside `start_extraction` is swallowed into `Failed`** (D11): building the order,
+   building a task, or `submit`. `start_extraction` takes back the pending count it armed, then
+   takes the **same fail path as a worker** (one private helper, `fail_extraction(ep)`): under
+   the store mutex, if the epoch is still `ep`, record `Failed` and bump the epoch (so the tasks
+   already queued return at their first check) and call the observer once; if a worker already
+   failed this generation, the epoch has moved and nothing is recorded or posted. It returns
+   normally. PR 2 picks the message text (spec §7).
 8. **A `whole` selection's ends carry default points** (`SelPoint{}`). D2: nothing reads them.
-9. **The test seam** is one struct of two hooks, set through `SearchSessionTestAccess`:
+9. **The test seam** is one struct of three hooks, set through `SearchSessionTestAccess`:
    `at_delay(page)` runs where the D16 sleep is, after it; `before_build(page)` runs right before
-   the page's build and may throw. `SearchSessionTestAccess` moves out of
+   the page's build; `after_build(page)` runs right after it, while the `TextPage` is alive. Any
+   of them may throw: the task's failure path covers them. `SearchSessionTestAccess` moves out of
    `test_search_session.cpp` into `tests/unit/search_session_test_access.hpp`, so two test files
    share one definition of the friend.
 10. **Deferred to PR 2's plan:** strip-1000's extraction time, the `IsDialogMessageW` and
@@ -236,7 +241,7 @@ commits touch only `docs/`). `origin/main` has since moved to `d4fef95` (#257), 
   - `void set_on_extraction_update(OnUpdate cb);`: called on the worker after each store and
     once for `Failed`, outside the store mutex, like `set_on_update`.
   - a **public** nested `struct ExtractionTestHooks { std::function<void(int)> at_delay;
-    std::function<void(int)> before_build; };`, and three **private** seam members, reached
+    std::function<void(int)> before_build; std::function<void(int)> after_build; };`, and three **private** seam members, reached
     via `SearchSessionTestAccess` (`Impl` is defined only in `SearchSession.cpp`, so the friend
     cannot reach it directly): `void set_extraction_hooks(ExtractionTestHooks h);`,
     `void set_extraction_delay(std::chrono::milliseconds d);` and
@@ -294,7 +299,8 @@ commits touch only `docs/`). `origin/main` has since moved to `d4fef95` (#257), 
     discards queued tasks`); `start_extraction` queues six; destroying the session returns within
     2 s while the gate is shut.
   - `SearchSession extract destructor waits for a build in flight`: `ThreadPoolDispatcher pool(1)`;
-    `before_build` records `"B"` and waits on a `Gate`; once `"B"` is recorded, delete the session
+    `after_build` (the page's `TextPage` is alive, ruling 2) records `"B"` and waits on a `Gate`;
+    once `"B"` is recorded, delete the session
     on another thread; the delete has **not** returned after 200 ms; open the gate; it returns
     within 2 s.
   - `SearchSession extract and search take turns on the pool`: `ThreadPoolDispatcher pool(1)`, a
@@ -313,54 +319,80 @@ commits touch only `docs/`). `origin/main` has since moved to `d4fef95` (#257), 
     `std::mutex m`, `std::atomic<std::uint64_t> epoch{0}`, `std::atomic<int> pending{0}`,
     `std::uint64_t generation`, the landed vector, `std::size_t remaining`, `ExtractionEnd end`,
     `bool end_reported`, `OnUpdate on_update`. `Impl` also holds `extract_delay`
-    (`std::chrono::milliseconds`, from the read-once env value, ruling 1) and the test hooks.
+    (`std::chrono::milliseconds`, copied at construction from `extract_delay_from_env()`, ruling
+    1) and the test hooks. **This task implements `extract_delay_from_env()`** in the anonymous
+    namespace: a function-local static that reads `LITEPDF_EXTRACT_DELAY_MS` with
+    `GetEnvironmentVariableW` once per process, through `parse_extract_delay_ms`. Task 5 only
+    tests it.
   - **The task reads `self->hooks` and `self->extract_delay` when it runs**, not at submit:
     unlike search's by-value captures (`SearchSession.cpp:448`), because several tests install a
     hook after `start_extraction`. Those tests use `DeferredDispatcher`, where the test thread
     runs every task. A test on a real `ThreadPoolDispatcher` installs its hooks **before**
     `start_extraction`, so no worker reads a `std::function` the test thread is writing.
-  - `start_extraction`: under `extract->m`, bump the epoch, reset the store (generation, landed,
-    `remaining = order.size()`, end `Running` or `Completed` when the order is empty,
-    `end_reported = false`) (§3.3). Then `discard(extract)` and take back its count, as
-    `set_query` does (`SearchSession.cpp:387-388`). Then submit one task per page of
-    `extraction_order`, priority 2, owner `extract`, with search's pending-count arm and roll-back
-    around `submit` (`:546-566`); a throwing `submit` follows ruling 7.
+  - `start_extraction`: under `extract->m`, bump the epoch (keep the new value as `ep`), reset
+    the store (generation, landed, `remaining = 0`, end `Running`, `end_reported = false`)
+    (§3.3). Then `discard(extract)` and take back its count, as `set_query` does
+    (`SearchSession.cpp:387-388`). Then, inside one `try`: build `extraction_order`; under
+    `extract->m`, if the epoch is still `ep`, set `remaining = order.size()` (end `Completed`
+    when it is 0) **before** the first submit (an inline dispatcher runs a task inside
+    `submit`); submit one task per page, priority 2, owner `extract`, with search's pending-count
+    arm and roll-back around `submit` (`:546-566`). `catch (...)` → `fail_extraction(ep)`
+    (ruling 7).
   - `cancel_extraction`: the same bump and reset under `extract->m` (end `Running`), then the
     discard and count take-back inside a `try`/`catch (...)` (noexcept: a discard that throws
     leaves the tasks to their epoch check).
   - The task body, in this order (the order is the spec's, §3.3; keep it):
     ```
+    // captured by value: self, xs, ep, page, lo, hi
     Guard guard{xs};                         // first: decrements pending last
-    if (self->extract_delay > 0ms) sleep_for(self->extract_delay);   // D16: outside every lock
-    if (self->hooks.at_delay) self->hooks.at_delay(page);           // marks the D16 point
-    if (xs->epoch != ep) return;             // check #1
-    PageSpan span;
-    try {
+    try {                                    // every step below, hooks included (D11)
+        if (self->extract_delay > 0ms) sleep_for(self->extract_delay);   // D16: outside every lock
+        if (self->hooks.at_delay) self->hooks.at_delay(page);           // marks the D16 point
+        if (xs->epoch != ep) return;         // check #1
+        TextSelection whole_sel;             // anchor.page = lo, extent.page = hi (default pts,
+        whole_sel.anchor.page = lo;          // ruling 8), mode Chars, whole = true
+        whole_sel.extent.page = hi;
+        whole_sel.mode = SelectMode::Chars;
+        whole_sel.whole = true;
+        PageSpan span;
+        auto build_span = [&](fz_document* d) {   // ruling 2: the handle dies in here
+            Document::TextPage text = detail::TextPageAccess::build(
+                self->escrow.get(), d, self->chapters.get(), page);
+            if (self->hooks.after_build) self->hooks.after_build(page);
+            SpanEnds e;
+            if (span_ends(whole_sel, page, text, e)) span = materialize_span(text, e, Chars, true);
+        };
         {
             lock_guard scan(self->scan_mtx);     // both modes
             if (xs->epoch != ep) return;         // check #1b
             if (self->hooks.before_build) self->hooks.before_build(page);
-            TextPage text;                       // ruling 2: dies in this scope
-            if (self->shared) {
-                try { with_document(self->doc, GateClass::Scan, [&](fz_document* d) {
-                          text = TextPageAccess::build(self->escrow.get(), d, chapters, page); }); }
+            if (self->shared) {                  // the Scan hold covers build, span and drop (§3.3)
+                try { detail::SharedDocumentAccess::with_document(
+                          self->doc, detail::GateClass::Scan, build_span); }
                 catch (const std::system_error&) {}  // refused gate: empty span (D11)
             } else {
-                text = TextPageAccess::build(self->escrow.get(), self->sdoc, chapters, page);
+                build_span(self->sdoc);
             }
-            TextSelection whole_sel;             // [lo, hi], whole, Chars
-            SpanEnds e;
-            if (span_ends(whole_sel, page, text, e)) span = materialize_span(text, e, Chars, true);
         }
-        store under xs->m: if epoch != ep return;   // check #3 (D11)
-                           landed.push_back({page, move(span)}); if (--remaining == 0) end = Completed;
-                           cb = on_update;
+        OnUpdate cb;
+        {
+            lock_guard store(xs->m);
+            if (xs->epoch != ep) return;     // check #3 (D11)
+            xs->landed.push_back({page, move(span)});
+            if (--xs->remaining == 0) xs->end = Completed;
+            cb = xs->on_update;
+        }
+        if (cb) cb();                        // outside the store mutex
     } catch (...) {
-        under xs->m: if epoch != ep return; end = Failed; epoch.fetch_add(1);  // absorbing
-                     cb = on_update;
+        self->fail_extraction(ep);           // ruling 7's helper: epoch-checked, absorbing
     }
-    if (cb) cb();
     ```
+    The exact spellings (`SelectMode`, the `with_document` callback's parameter type, the
+    `TextPage` type name) follow the headers; the pseudocode fixes the order, the captures and
+    what each scope holds. The store's critical section is the commit point: a post whose store
+    committed before a cancel may still arrive after it; the cancel already reset the store, so
+    the drain it causes finds nothing (spec D11: nothing is recorded for a cancelled
+    generation).
     The handle drop inside the scan scope is ruling 2: add a comment that says why the handle must
     not outlive the task.
   - `take_extracted`: under `extract->m`, move the landed vector out, copy the generation, and
@@ -400,7 +432,14 @@ commits touch only `docs/`). `origin/main` has since moved to `d4fef95` (#257), 
   - `SearchSession extract a throwing submit gives Failed`: a local `FailOnSubmit` dispatcher
     (anonymous namespace; throws `std::bad_alloc` on its third `submit`, runs the others
     inline): `start_extraction` returns normally; the take reports `Failed` and holds the two
-    spans that ran; destroying the session returns (the pending count was taken back).
+    spans that ran; the observer ran 3 times (two stores, one Failed); destroying the session
+    returns (the pending count was taken back).
+  - `SearchSession extract a worker failure then a throwing submit fails once`: the same
+    dispatcher; `before_build` throws `std::bad_alloc` on the first page, so the first inline task
+    records `Failed`; the third `submit` then throws. The observer ran exactly once; the first
+    take reports `Failed` with no span; a second take reports `Running`.
+  - `SearchSession extract a throwing hook at the delay point gives Failed`: `at_delay` throws
+    `std::bad_alloc` on the first task; `run(0)`: one observer call; the take reports `Failed`.
   - `SearchSession extract a refused Scan gate gives an empty span`: `strip-chapters.fb2` with
     `DocumentShare::Shared`; queue page 1 with `start_extraction(1, 0, 1, {}, 0)`; run that task
     inside `SharedDocumentAccess::with_document(doc, GateClass::Foreground, ...)` on the test
@@ -428,16 +467,12 @@ commits touch only `docs/`). `origin/main` has since moved to `d4fef95` (#257), 
 ## Task 5: The D16 delay
 
 **Files:**
-- Modify: `src/core/SearchSession.cpp` (the env read)
+- Modify: `src/core/SearchSession.cpp` (only if a test below fails)
 - Test: `tests/unit/test_selection_extractor.cpp`
 
 **Interfaces:**
-- Consumes: `detail::parse_extract_delay_ms`, `SearchSessionTestAccess::set_extraction_delay`,
-  `scan_mutex`.
-- Produces: `std::chrono::milliseconds extract_delay_from_env()` in `SearchSession.cpp`'s
-  anonymous namespace: a function-local static that reads `LITEPDF_EXTRACT_DELAY_MS` with
-  `GetEnvironmentVariableW` once per process, through `parse_extract_delay_ms`. Each `Impl`
-  copies it at construction.
+- Consumes: Task 3's `extract_delay_from_env()` (the only implementation of the env read),
+  `SearchSessionTestAccess::set_extraction_delay`, `scan_mutex`.
 
 - [ ] **Step 1: Write the tests:**
   - `SearchSession extract sleeps before the epoch check and outside the locks`:
@@ -451,8 +486,7 @@ commits touch only `docs/`). `origin/main` has since moved to `d4fef95` (#257), 
     first time it fires; `run(0)` (the generation-1 task for page 1): `before_build` recorded
     nothing, and the take holds generation 2 with no span.
 
-- [ ] **Step 2: Run** `"[search][extract]"`, then implement `extract_delay_from_env()` if Task 3
-  left a constant there.
+- [ ] **Step 2: Run** `"[search][extract]"`. Expected: pass if Task 3 followed the task body.
 
 - [ ] **Step 3: Check by hand** that the env value reaches a session (a read-once static cannot be
   reset inside one test process). From PowerShell:
