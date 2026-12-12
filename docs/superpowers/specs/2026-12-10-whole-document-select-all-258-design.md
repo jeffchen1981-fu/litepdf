@@ -22,7 +22,16 @@ Spec gate (Full, routine):
   - the rig defers tasks, and the completion step moves out of `MainWindow` so a test reaches it
     (§3.4, §5.2);
   - citations corrected; the own-document departure listed (§3.7).
-- **Codex lens** (terra, gpt-6.1-terra, luna): pending.
+- **Codex lens** (terra@medium, gpt-6.1-terra@medium, luna@max, all reading `a701b97`), fixed in
+  one batch:
+  - Failed is absorbing; `start` resets the store under the store mutex (D11, §3.3);
+  - a distinct extraction coalescer, the failed-post path, and a timer backstop (D9, §3.5);
+  - the error box is shown only after the clear and the re-enable (D12);
+  - D15 covers both canvas Copy branches and not the edit-control branch; `begin_copy` makes the
+    copy entry testable (D13-D15);
+  - the lock order `scan_mtx` then the Scan gate in both modes (§3.3);
+  - three §5.5 mutations re-paired with tests that can kill them; a `WM_COPYDATA` smoke step;
+    the untested hook wiring recorded (R10).
 
 Issue: #258. Base: `4e39317` (`origin/main`).
 
@@ -98,7 +107,9 @@ Three facts shape the design. Each was checked at `4e39317`:
 |  | — FB2 (`DocumentShare::Shared`) holds the gate as Scan, one page per hold. | A Render waits for at most one Scan hold. A Scan is admitted after at most `kScanAfterRenders` (4) Render holds (`detail/PriorityGate.hpp:61`), so renders are not starved. |
 | D9 | **Results are pulled, not posted.** | |
 |  | — The worker puts each finished `PageSpan` in a mutex-guarded store on the extractor. | |
-|  | — It posts one "spans landed" message with no payload, through **one window-wide `PostCoalescer`** (`src/ui/detail/PostCoalescer.hpp`), so at most one is queued at a time. | It is the search update's shape (`MainWindow.cpp:2698-2706`, gate at `MainWindow.hpp:264-267`). No heap payload is lost when a message is never delivered, and no span is routed to a view that has closed. |
+|  | — It posts one "spans landed" message with no payload, through **one window-wide `PostCoalescer`** (`src/ui/detail/PostCoalescer.hpp`), so at most one is queued at a time. | It is the search update's shape (`MainWindow.cpp:2698-2713`, gate at `MainWindow.hpp:264-267`). No heap payload is lost when a message is never delivered, and no span is routed to a view that has closed. |
+|  | — That coalescer is **its own** `std::shared_ptr<PostCoalescer>`, not `search_update_gate_`, with its own message and handler. The poster captures the `HWND` and the `shared_ptr` by value, never `this`. | The search handler refreshes the active view only, so sharing its gate would swallow another tab's extraction post. Worker tasks may outlive the window (`MainWindow.cpp:2698-2700`). |
+|  | — A failed `PostMessageW` takes the search poster's path: `post_failed()`, claim, post once more (`MainWindow.cpp:2706-2713`). | `PostCoalescer.hpp:32-36`: after a failed post nothing is queued, and a claim that lost to it relied on that message. A second failure gives up; the pending copy's timer is then the backstop (§3.5). |
 |  | — The handler calls `release()` first, then **drains every tab's extractor**, not one tab's. | The message names no tab. With one coalescer, tab A's final post can find the gate held by tab B's message and post nothing. Draining every tab after `release()` still reaches A's state, which the coalescer's release-before-read contract guarantees. A drain of an idle extractor is one mutex and an empty result. |
 |  | — Each drain moves the store into that tab's committed selection through a new `DocumentView` mutator, which does not bump the generation (D10). | |
 |  | — It repaints only when a drained page is on screen. | |
@@ -109,14 +120,17 @@ Three facts shape the design. Each was checked at `4e39317`:
 |  | — An in-place span insert is safe: `std::map` keeps other nodes' addresses, and every holder of `&*committed` is transient within one handler. | Those holders are `painted_selection()` inside paint, `PdfCanvas.cpp:834` and `MainWindow.cpp:1909`. |
 | D11 | **The extractor has exactly three terminal states:** completed, cancelled and failed. Completed and failed each post one final "spans landed". Cancelled posts nothing. | A pending copy must always learn the outcome. Search's own precedent leaves a generation partial forever when `submit` throws (the comment above the `fetch_add` in `SearchSession.cpp`). Cancellation always starts on the UI thread, from a generation bump (D10), so the UI side already knows; a post would only race the next generation. |
 |  | — Failed means every stop that is not completion or cancellation: `std::bad_alloc` from `materialize_span`, a throwing `submit`, and so on. | |
+|  | — **Failed is absorbing.** Recording it, under the store mutex, also bumps the extractor epoch and discards the owner's queued tasks, so no later span or Completed is recorded for that generation. | Otherwise a page after the failing one could still be stored and the last one could report Completed, giving two terminal outcomes. |
+|  | — A Scan gate that refuses the acquire (`std::system_error`, FB2) is a failed page build, not Failed: an empty span. | Search treats the same refusal as a page with no hits (`SearchSession.cpp:486-497`). |
 |  | — **Every result is generation-tagged and epoch-checked before it is recorded.** A span or a terminal state is stored only if the extractor epoch still equals the task's, re-checked under the store mutex. | A task that passed its first epoch check can still throw after a newer `start`. Without the re-check its Failed would land on the new selection and clear it. Search does the same re-check under its state mutex (`SearchSession.cpp:516-523`). |
 |  | — A page whose build fails is **not** a failure: it gets an empty span and counts as done. | #168 D7 and R10. `TextPageAccess::build` is `noexcept` and returns an empty handle (`Document.cpp:1226`). |
 | D12 | **Completion step.** It is one function outside `MainWindow`, `drain_extraction(DocumentView&, PendingCopy*)` in a new `src/ui/detail/ExtractionDrain.{hpp,cpp}`, so a unit test reaches it (§5.2). `MainWindow`'s handler calls it per tab, and `select_all()` calls it once (D6). It runs, in this order: | Clearing first would bump the generation, and a pending copy would take its plain cancel branch. The "Not enough memory" box would then never show. The generation compare stays as a backstop. |
 |  | 1. drain; | |
 |  | 2. compute the outcome: complete with text, complete and empty, failed, or still running; | |
 |  | 3. feed `PendingCopy`; | |
-|  | 4. only then, for complete-and-empty or failed, clear the selection. | Complete-and-empty mirrors `commit_live_selection` (`PdfCanvas.cpp:996-1001`): "Keeping an empty selection would enable Copy for nothing". |
-| D13 | **Copy.** | |
+|  | 4. only then, for complete-and-empty or failed, clear the selection; | Complete-and-empty mirrors `commit_live_selection` (`PdfCanvas.cpp:996-1001`): "Keeping an empty selection would enable Copy for nothing". |
+|  | 5. return the `PendingCopy` actions. `MainWindow` performs them **after** `drain_extraction` returns, and shows any error box **last**, after the owner is re-enabled. | `MessageBoxW` runs a nested loop (`MainWindow.cpp:2387`). Shown before the clear, it would let a re-entrant command act on the failed selection. |
+| D13 | **Copy.** The canvas branch of `IDM_EDIT_COPY` calls one function, `begin_copy(DocumentView&, PendingCopy&, bool print_running)` in `ExtractionDrain`, which decides: refuse (D15), copy now, or wait. | The decision is then a unit test, not `MainWindow` code (§5.2). |
 |  | — A complete selection copies at once, as today. | |
 |  | — The clipboard write's result is checked, and `std::bad_alloc` is caught around `join_text`, the UTF-16 conversion and the write. Either failure shows a message box. | Today the result is dropped, `OpenClipboard` is tried once (`Clipboard.cpp:19`), and nothing catches a throw. A silent no-copy after a long wait is the failure this design exists to avoid. |
 |  | — An incomplete selection enters the pending copy (§3.5). | |
@@ -126,7 +140,9 @@ Three facts shape the design. Each was checked at `4e39317`:
 |  | — It also answers two questions: is this `WM_COMMAND` allowed, and should accelerators be translated. | |
 |  | — Outputs are actions: write the clipboard, show the dialog, update the progress, close the dialog, re-enable the owner, restore focus, show the error box. | |
 |  | — `MainWindow` maps each action to one Win32 call. | |
-| D15 | **Print and copy refuse each other.** A copy does not start while `print_running_` is set, and `IDM_FILE_PRINT` is refused while a copy is pending. | Both disable the owner and own the window's modality. |
+| D15 | **Print and copy refuse each other.** While `print_running_` is set, the canvas branch of `IDM_EDIT_COPY` does nothing, **whether the selection is complete or not**; and `IDM_FILE_PRINT` is refused while a copy is pending. | Both disable the owner and own the window's modality. A complete selection must not slip past the rule through the copy-now branch. |
+|  | — The edit-control branch (`focused_edit_control()` → `WM_COPY`, `MainWindow.cpp:2214-2217`) is outside D15 and `PendingCopy`, and unchanged. | It copies an edit box's own text, synchronously; nothing waits. |
+|  | — The progress dialog's Cancel sends `WM_COMMAND` to the dialog's own procedure, not the main window's, so the §3.5 guard does not block it. | |
 | D16 | **Test hook.** | |
 |  | — An environment variable gives a per-page extraction delay. The plan fixes its name, with prefix `LITEPDF_`. | Without it the smoke row cannot be sure the dialog appears on a fast machine. |
 |  | — It is read once and clamped to at most 50 ms. | |
@@ -165,9 +181,11 @@ struct TextSelection {
 **Public API** (UI thread):
 - **start.** It takes the selection's generation, the page range, the visible pages and the
   current page.
-  - It bumps the extractor epoch and discards the extractor owner's queued tasks.
+  - Under the store mutex, it bumps the extractor epoch and resets the store, so a worker's
+    check-and-store (step 4 below) is atomic with it.
+  - It discards the extractor owner's queued tasks.
   - It submits work in D7's order.
-- **cancel.**
+- **cancel.** The same epoch bump and store reset under the store mutex, then the discard.
 - **drain.** It returns the landed `(page, PageSpan)` pairs and the terminal state, if one was
   reached.
 - **The observer.** It is the coalesced post (D9).
@@ -175,9 +193,10 @@ struct TextSelection {
 **Worker step** (one page):
 1. If the D16 delay is set, sleep it, outside every lock.
 2. Check the epoch.
-3. Take `scan_mtx` (Own), or one Scan hold of the shared gate (Shared), and **check the epoch
-   again**: the task may have waited there while a newer `start` superseded it. This is search's
-   check #1b (`SearchSession.cpp:473-482`). Then:
+3. Take `scan_mtx` **in both modes**, and **check the epoch again**: the task may have waited
+   there while a newer `start` superseded it. This is search's check #1b
+   (`SearchSession.cpp:473-482`). In Shared mode, also take one Scan hold of the shared gate,
+   **inside** `scan_mtx`: search's lock order (`SearchSession.cpp:482-497`). Then:
    - build the page's `TextPage` through `detail::TextPageAccess::build` (`Document.cpp:1226`);
    - run `page_span` with `with_text = true` (`whole` gives `(first, last)`);
    - drop the handle.
@@ -189,7 +208,7 @@ struct TextSelection {
 - **Cancelled:** the epoch moved. Nothing is recorded or posted; the generation bump that cancelled
   it already happened on the UI thread.
 - **Failed:** a throw escaped a step, or `submit` threw. The store records it under the D11 epoch
-  check, and one final post goes out.
+  check, which also ends the generation (absorbing), and one final post goes out.
 
 **Test seam.** Like search's existing seam, the extractor takes a test-only hook that can make the
 build of a chosen page throw. It is how §5.1 and §5.2 reach the Failed state without exhausting
@@ -210,7 +229,8 @@ Two plan items stay open:
 **`select_all()`:**
 1. `can_select_all()` gate and `cancel_stale_gesture()`, as today.
 2. Build the D3 selection. If D4 makes it a no-op, return.
-3. Build the current page's span synchronously, with text, through `text_for`.
+3. Build the current page's span synchronously, with text, through `text_for`. A
+   `std::bad_alloc` from `materialize_span` here ends Select All with no selection change.
 4. `set_selection`. This bumps the generation and cancels any extraction.
 5. Strip only: start the extractor for the remaining pages, with the visible pages from the strip
    layout.
@@ -228,14 +248,18 @@ coalescer, then `drain_extraction` (D12) for **every** tab, with the pending cop
 
 ### 3.5 Copy — `PendingCopy` (new, pure) and `MainWindow`
 
-**`IDM_EDIT_COPY`** (canvas branch):
+**`IDM_EDIT_COPY`** (canvas branch), through `begin_copy` (D13):
+- **Printing is running:** do nothing (D15).
 - **The selection is complete:** copy at once, with D13's error handling.
 - **It is incomplete:** start `PendingCopy` with the copy's identity: the `DocumentView*`, used as
   a compare-only token and never dereferenced after a pump, and the selection generation.
   `MainWindow` then:
   1. saves `GetFocus()`, then calls `SetFocus(nullptr)`;
   2. disables the main window;
-  3. starts a 400 ms timer.
+  3. starts a **periodic** timer (about 100 ms), which runs until the copy ends.
+  - If the timer or, later, the dialog cannot be created, the copy is cancelled, the owner is
+    re-enabled, and an error box says the text could not be copied. The owner is never left
+    disabled with nothing to end the wait.
 
 **While pending:**
 - **`WM_COMMAND`** is refused at its top, unconditionally, when `PendingCopy` says so. Control
@@ -249,6 +273,8 @@ coalescer, then `drain_extraction` (D12) for **every** tab, with the pending cop
   - Esc is a bare accelerator (`MainWindow.cpp:2996`). It would otherwise run `IDM_FIND_CLOSE`.
 - **The 400 ms check** runs in `WM_TIMER` and in the drain handler. `WM_TIMER` is delivered only
   when no posted message is queued.
+- **Each timer tick also drains every tab** (D12), as the handler does. It is the backstop for a
+  final post lost to a second failed `PostMessageW` (D9): the copy still learns its outcome.
 
 **The dialog** appears at 400 ms if the copy is still incomplete. It is:
 - modeless, owned by the main window, and centred with `DS_CENTER`;
@@ -267,8 +293,8 @@ nothing extra: an owned popup stays above its owner.
 - **Completed with text:** `join_text` and one clipboard write, with D13's error handling. Then
   close.
 - **Completed and empty:** close. Nothing is copied.
-- **Failed:** close and re-enable. Then show "Not enough memory to copy the text."; for a
-  throwing `submit`, the plan settles a matching message.
+- **Failed:** close and re-enable. Then, last (D12 step 5), show "Not enough memory to copy the
+  text."; for a throwing `submit`, the plan settles a matching message.
 - **Cancel, Esc, or the dialog's close box:** close and re-enable. The clipboard is untouched.
   The selection and the extraction go on, so the next Ctrl+C is usually instant.
 - **The generation changed** (backstop): close and re-enable.
@@ -322,6 +348,7 @@ The user's own input cannot reach the window (§3.5). What remains:
 | R7 | There is no memory cap across tabs. Text is a few KB per page, so 5,000 pages is tens of MB per tab holding a whole-document selection. The Copy briefly holds three more copies: UTF-8, UTF-16 and the `GlobalAlloc` block. A page's quads are capped by `kSelectionQuadsMax` (65,536; `Document.cpp:1059`). |
 | R8 | In the strip, Select All on a text-less current page still builds the selection. Copy is enabled, and nothing is highlighted until other pages land. If no page has text, the selection is cleared on completion. |
 | R9 | A whole-document selection carried into single page (#168 D14) paints the shown page's part. Copy copies all of it, and waits if it is incomplete. Ctrl+A there replaces it with the current page (D4). |
+| R10 | The **wiring** of most §3.6 hooks has no automated test: `WM_DESTROY`, `WM_QUERYENDSESSION`/`WM_ENDSESSION`, `WM_USER_OPEN_OK`, `WM_USER_OPEN_FAILED`, `WM_USER_PASSWORD_PROMPT`, `WM_DROPFILES` and `on_tab_close_request`. No unit test builds a `MainWindow`, and no smoke verb can raise them mid-copy. `PendingCopy`'s reaction to each is unit-tested (§5.3), `WM_COPYDATA`'s wiring is smoke-tested (§5.4), and the rest rely on review. The atomicity of `start` with a worker's check-and-store (§3.3) is likewise a review item: no deterministic test can interleave inside one mutex. |
 
 ## 5. Testing
 
@@ -341,6 +368,12 @@ The user's own input cannot reach the window (§3.5). What remains:
   - a throw (through the §3.3 test seam) gives the Failed state and one final post;
   - **a stale task records nothing:** a generation-1 task that throws, or finishes its build, after
     a generation-2 `start` leaves no span and no Failed for generation 2 (D11's re-check);
+  - **a selection change alone cancels:** start extraction through `DocumentView`, then call
+    `set_selection` or `clear_selection` with **no** new `start`; the queued tasks are discarded and
+    a task already past `submit` builds and records nothing (D10);
+  - **Failed is absorbing:** queue several pages, make an early one throw through the seam, run
+    every remaining task, drain: exactly one Failed, no span after it, no Completed;
+  - a refused Scan gate (FB2) gives an empty span, not Failed;
   - each page is submitted once (D7), so no page is built twice;
   - FB2 Shared mode;
   - the D16 delay is applied before the epoch check and outside the locks: a task superseded during
@@ -375,8 +408,13 @@ calling `drain_extraction` (D12) itself.
 - **"Spans landed" is coalesced:** one message is queued at a time, and a drain after `release()`
   still reaches a second tab whose post found the gate held (D9).
 - **`drain_extraction` with a `PendingCopy`** (D12): a Failed injected through the §3.3 seam
-  reaches the copy as Failed (error box) **before** the selection is cleared; a complete-and-empty
-  outcome reaches it as completed-empty.
+  reaches the copy as Failed **before** the selection is cleared; when `drain_extraction` returns,
+  the selection is already cleared and the returned actions end with the error box. A
+  complete-and-empty outcome reaches it as completed-empty.
+- **`begin_copy`** (D13, D15):
+  - with one of two pages landed, it returns "wait" and writes nothing; after the second lands and
+    is drained, the copy writes the full text once (the partial-copy test);
+  - with `print_running` true it does nothing, for a complete selection and an incomplete one.
 - **A document with no text:** the selection exists before the drain and is gone after it. This
   test owns the distinction smoke Row 20 cannot make.
 - **D6 completion at build time:** a one-page text-less document in the strip has no selection
@@ -432,6 +470,10 @@ Each rule of §3.5 and §3.6 has its own test:
        so the tab switch has been handled by then. `TCM_GETCURSEL` is also a `SendMessage` read.
     6. Read the active tab and the clipboard: both are unchanged.
     7. Copy again, and poll until the clipboard differs from the marker. It holds the full text.
+    8. **`WM_COPYDATA` cancels.** On the second tab: Select All, Copy, assert the dialog is
+       present. Launch a second litepdf instance with a third fixture. Wait until the owner is
+       enabled again; the dialog is gone, the clipboard still holds step 7's text, and the tab
+       count rose by one.
 - **`docs/SMOKE-MANUAL-RUNBOOK.md` lines**, for what no posted message can show:
   - a real Ctrl+Tab during the wait;
   - focus returning to the find box;
@@ -443,8 +485,13 @@ Each rule of §3.5 and §3.6 has its own test:
 Each mutation runs per `mutation-test-hygiene`:
 
 - the extractor submits under search's owner: the `set_query` regression test fails;
-- no cancel on a generation bump: the stale-task test fails;
-- `complete()` always true: the partial-copy test fails;
+- no cancel on a generation bump: the §5.1 selection-change-alone test fails (the stale-task test
+  cannot kill it: its own `start` discards);
+- `complete()` always true: the §5.2 `begin_copy` partial-copy test fails;
+- Failed not absorbing: the §5.1 absorbing test fails;
+- the error box shown before the clear: the §5.2 `drain_extraction` Failed test fails;
+- `begin_copy` skips the print check on the complete branch: the §5.2 print test fails;
+- no cancel in `WM_COPYDATA`: the §5.4 step 8 fails;
 - no D12 order (clear before feeding `PendingCopy`): the §5.2 `drain_extraction` Failed test
   fails;
 - the current page is not skipped, or a visible page is submitted twice: the §5.1 each-page-once
@@ -473,8 +520,8 @@ Each mutation runs per `mutation-test-hygiene`:
    - Row 19 is unchanged.
 2. **User-facing.**
    - Strip Select All becomes whole-document (D3, D4, D6).
-   - `drain_extraction` and the handler (§3.4, D9, D12), `PendingCopy`, the progress dialog and
-     the §3.6 hooks.
+   - `drain_extraction`, `begin_copy`, the extraction coalescer and handler (§3.4, D9, D12, D13),
+     `PendingCopy`, the periodic timer, the progress dialog and the §3.6 hooks.
    - The rig's deferred-dispatcher option (§5.2).
    - D13's clipboard error handling.
    - §5.2-§5.4: Rows 19 and 20, the new row and the ux-probe verbs.
