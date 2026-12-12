@@ -708,3 +708,74 @@ TEST_CASE("SearchSession extract reads an encrypted PDF with the session's passw
     CHECK(b.spans[0].second.text_utf8.find("ENCRYPTED") != std::string::npos);
     CHECK(b.end == ExtractionEnd::Completed);
 }
+
+// --- D16: the delay ------------------------------------------------------------
+
+// #258 D16: the sleep runs before the epoch check and outside every lock. The
+// at_delay hook runs right after the sleep, so a free scan mutex there proves
+// the sleep did not hold it; a cancel there proves check #1 follows the delay.
+TEST_CASE("SearchSession extract sleeps before the epoch check and outside the locks",
+          "[search][extract]") {
+    Document doc = open_search_fixture();
+    DeferredDispatcher d;
+    SearchSession s(doc, d);
+
+    s.start_extraction(1, 0, 6, {}, 0);   // queue the generation-1 tasks
+    REQUIRE(d.queued() == 6);
+
+    bool             scan_free_at_delay = false;
+    std::vector<int> built;
+    SearchSession::ExtractionTestHooks h;
+    h.at_delay = [&](int) {
+        // try_lock from ANOTHER thread: one by the owning thread is undefined.
+        scan_free_at_delay = std::async(std::launch::async, [&s] {
+                                 if (!SearchSessionTestAccess::scan_mutex(s).try_lock()) {
+                                     return false;
+                                 }
+                                 SearchSessionTestAccess::scan_mutex(s).unlock();
+                                 return true;
+                             }).get();
+        s.cancel_extraction();
+    };
+    h.before_build = [&built](int page) { built.push_back(page); };
+    SearchSessionTestAccess::set_extraction_hooks(s, std::move(h));
+    SearchSessionTestAccess::set_extraction_delay(s, std::chrono::milliseconds(1));
+
+    d.run(0);
+
+    CHECK(scan_free_at_delay);
+    CHECK(built.empty());
+    const ExtractedBatch b = s.take_extracted();
+    CHECK(b.spans.empty());
+}
+
+// #258 D16: a selection superseded during the delay is caught by check #1.
+TEST_CASE("SearchSession extract a selection superseded during the delay builds nothing",
+          "[search][extract]") {
+    Document doc = open_search_fixture();
+    DeferredDispatcher d;
+    SearchSession s(doc, d);
+
+    s.start_extraction(1, 0, 6, {}, 0);
+    REQUIRE(d.queued() == 6);
+
+    bool             fired = false;
+    std::vector<int> built;
+    SearchSession::ExtractionTestHooks h;
+    h.at_delay = [&](int) {
+        if (fired) return;
+        fired = true;
+        s.start_extraction(2, 0, 6, {}, 0);
+    };
+    h.before_build = [&built](int page) { built.push_back(page); };
+    SearchSessionTestAccess::set_extraction_hooks(s, std::move(h));
+    SearchSessionTestAccess::set_extraction_delay(s, std::chrono::milliseconds(1));
+
+    d.run(0);   // the generation-1 task for page 1
+
+    CHECK(fired);
+    CHECK(built.empty());
+    const ExtractedBatch b = s.take_extracted();
+    CHECK(b.generation == 2);
+    CHECK(b.spans.empty());
+}
