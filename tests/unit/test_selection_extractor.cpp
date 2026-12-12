@@ -24,8 +24,10 @@
 #include <chrono>
 #include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <string>
 #include <string_view>
@@ -778,4 +780,61 @@ TEST_CASE("SearchSession extract a selection superseded during the delay builds 
     const ExtractedBatch b = s.take_extracted();
     CHECK(b.generation == 2);
     CHECK(b.spans.empty());
+}
+
+// #258 D16 / spec §3.3: check #1 sits before scan_mtx, so a superseded task
+// returns without waiting on it. Another thread holds scan_mtx for the whole
+// run; DeferredDispatcher::run is called from one other thread only, and the
+// test thread touches nothing of the dispatcher meanwhile.
+TEST_CASE("SearchSession extract a superseded task does not wait on the scan lock",
+          "[search][extract]") {
+    Document doc = open_search_fixture();
+    DeferredDispatcher d;
+    SearchSession s(doc, d);
+
+    s.start_extraction(1, 0, 6, {}, 0);
+    REQUIRE(d.queued() == 6);
+
+    std::vector<int> built;
+    SearchSession::ExtractionTestHooks h;
+    h.at_delay     = [&s](int) { s.cancel_extraction(); };
+    h.before_build = [&built](int page) { built.push_back(page); };
+    SearchSessionTestAccess::set_extraction_hooks(s, std::move(h));
+
+    std::promise<void> held;
+    std::promise<void> release;
+    std::shared_future<void> release_f = release.get_future().share();
+    bool released = false;
+    auto do_release = [&] {
+        if (!released) {
+            released = true;
+            release.set_value();
+        }
+    };
+    // Declared before the guard so the guard (which releases) runs first on
+    // scope exit, then the futures' destructors wait for finished threads.
+    std::future<void> holder;
+    std::future<void> runner;
+    struct Releaser {
+        std::function<void()> f;
+        ~Releaser() { f(); }
+    } releaser{do_release};
+
+    holder = std::async(std::launch::async, [&] {
+        std::lock_guard<std::mutex> lk(SearchSessionTestAccess::scan_mutex(s));
+        held.set_value();
+        release_f.wait_for(std::chrono::seconds(5));
+    });
+    REQUIRE(held.get_future().wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+
+    runner = std::async(std::launch::async, [&d] { d.run(0); });
+    const bool returned =
+        runner.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+    do_release();   // before any FAIL: the run must be able to finish
+    runner.get();
+    holder.get();
+
+    CHECK(returned);   // the task returned while scan_mtx was held
+    CHECK(built.empty());
+    CHECK(s.take_extracted().spans.empty());
 }
