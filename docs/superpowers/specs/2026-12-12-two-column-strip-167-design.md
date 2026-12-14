@@ -29,6 +29,13 @@ Spec gate (Full, routine):
   (§4.10); previous V a set (§4.5); the scheduling test's cancel oracle; Fit Width with a wider
   neighbouring row stated (§4.3); the extent row tie; an auto-scroll test; "only production
   caller"; U3's cover claim narrowed to the column.
+- **Fable consult** at `dd3971d` (user-requested, after the gate), fixed in one batch: per-page
+  pending defined by today's `text_wanted` stores (a P0's text included) with a lifetime; the
+  carry's horizontal step after `set_desired_pan_x`; a pinned page kept on screen across zoom and
+  resize; prefetch tested per page; End pins by vertical overlap; the top rule keeps today's
+  `tall` guard; the measurement gate moved to the PR 4 branch and the L1 cap made testable in
+  PR 2; the x clamp limited to choosing the page; `travel` filled by today's expression in one
+  column.
 
 Issue: #167. Base: `ab2b332` (`origin/main`, Release 1.11.0; `src/` equal to `9df2f88`).
 Related records:
@@ -237,8 +244,12 @@ the fit is of the row current at the fit event (#55 §4.3, #254 §3.4), not of e
   sorted page vector. It feeds scheduling (`V`), `visible_by_area`, the current page (§4.7), the
   selection extent (§4.11) and the background trim (`strip_retained_pages`). A short page of a tall row that the viewport has
   scrolled past is not on screen either.
-- **Prefetch** `P` = the pages of the rows one viewport ahead in the travel direction (today's
-  vertical rule) whose rect intersects the horizontal band `[0, vp_w)`, minus `on_screen()`.
+- **Prefetch** `P` = the pages whose **own** rect intersects the band one viewport ahead in the
+  travel direction (`[y0 + vp_h, y0 + 2·vp_h)` down, `[y0 − vp_h, y0)` up; today's vertical rule,
+  tested per page, not per row) and the horizontal band `[0, vp_w)`, minus `on_screen()`. Per page
+  matters: travelling down 500 DIP into a row whose left page is 1600 DIP tall and right page 400,
+  the right page lies above the viewport; a per-row test would put it in P and spend a P1 slot on
+  a page behind the reader.
 - **Retain** = the pages of the rows within one viewport above and below (today's vertical rule)
   whose rect intersects the horizontal band `[−vp_w, 2·vp_w)`: one viewport width of margin on
   each side, as vertically. Panning across the spine does not release a column the reader can
@@ -259,12 +270,15 @@ the fit is of the row current at the fit event (#55 §4.3, #254 §3.4), not of e
 `.retain` become sorted page vectors (`StripPageSet`, with `contains(page)`), and a new
 `ScheduleInput.travel` (`StripTravel`) replaces the inference `upward = p.last < v.first`
 (`StripSchedule.hpp:225`), which a set-valued P cannot support (a row straddling the viewport top
-can put its short page in P and its tall page in V). One column: P lies wholly on the travel side
-of V, so `travel == Up` exactly when today's inference is true. `plan_strip_pass` sums
+can put its short page in P and its tall page in V). One column fills `travel` with today's
+expression on the ranges (`p.last < v.first`), so it is identical by construction, including the
+corner where V is empty; two columns fill it from the viewport's travel. The tests' `input(v, p)`
+helper does the same, so `test_strip_schedule.cpp:475` ("travelling up …") stays unedited. `plan_strip_pass` sums
 `v_count`/`v_bytes` over the set; the previous V becomes a set too
 (`ScheduleInput.previous_visible` replaces `previous_first_visible`/`previous_last_visible`,
-`StripSchedule.hpp:120-121`; `PageBitmapSet::previous_visible` and its two writers in
-`strip_reschedule`, `PdfCanvasStrip.cpp:700-705`, follow), so `strip_detail::same_visible`
+`StripSchedule.hpp:120-121`; `PageBitmapSet::previous_visible` (`PdfCanvasImpl.hpp:51`) follows,
+with its reads at `PdfCanvasStrip.cpp:700-701`, its write at `:705` and its reset in
+`PageBitmapSet::clear()` at `:157`), so `strip_detail::same_visible`
 compares two sets and `{2,4}` → `{2,3,4}` sets `visible_changed` (a range pair would call them
 equal and skip `cancel_thumbnails`, `:292`); P1's "nearest first"
 walks P in travel order (ascending page for Down, descending for Up), which is today's order.
@@ -282,7 +296,9 @@ travel order.
 
 **L1 entry cap (D5).** New `PageCache::set_l1_capacity(n)` (takes the cache lock; when shrinking,
 evicts from the LRU tail until `size ≤ n`) and `DocumentView::set_l1_capacity(n)`;
-`apply_effective_layout` sets 10 for `{Strip, 2}` and 5 otherwise. The background trim already
+`apply_effective_layout` sets `l1_capacity_for(target)`: 10 for `{Strip, 2}`, 5 otherwise, on
+every call (a tab switch between two one-column strip tabs runs no `switch_layout`, and the
+incoming tab's view may still hold 10). The background trim already
 reads `v.l1_capacity()` (`MainWindow.cpp:976`), so a background two-column tab keeps up to 10
 shown pages; the #159 pin rule is unchanged. The byte budget is untouched.
 
@@ -320,7 +336,8 @@ Two columns, `derive_current_page` gains a column-aware variant:
 - **Bottom rule.** Scrolled to the end (`total − vp_h ≥ 1` and `scroll_y ≥ max − 0.5`): the page of
   the **last row that is in `on_screen()`** with the largest visible area; if no page of the last
   row is on screen, the area rule below.
-- **Top rule.** `scroll_y ≤ 0.5` **and page 0 in `on_screen()`**: page 0 (the cover row has one
+- **Top rule.** `total − vp_h ≥ 1` (as today's, `StripScroll.hpp:47-49`; a strip that fits has no
+  top rule), `scroll_y ≤ 0.5` **and page 0 in `on_screen()`**: page 0 (the cover row has one
   page). With the cover panned off screen (a tall viewport showing row 1's right page beside an
   empty right half), the area rule below.
 - **Otherwise**: the page of `on_screen()` with the largest visible **area** (vertical overlap ×
@@ -334,15 +351,23 @@ horizontal input (Shift or tilt wheel, ←/→, horizontal drag) that leaves the
 `on_screen()` also ends it; a horizontal input that keeps it on screen keeps the pin. This amends
 #55 §4.6 ("it cannot change which page is on screen"), whose premise does not hold in two columns.
 Crossing the spine changes the current page once per crossing: one observer call, no text drop
-(§4.10).
+(§4.10). A zoom relayout (`relayout`, `StripViewport.hpp:78-86`) or a viewport resize
+(`set_viewport`, `:89-93`) is neither input; in two columns, after either, a pinned page outside
+`on_screen()` gets the horizontal step below (`bring_page_on_screen_x`), and if it is still outside
+(vertically gone after a resize), the pin ends.
 
 **Navigation brings its page on screen horizontally.** In two columns every path that pins a page
 also pans x so that page is on screen: `StripViewport::navigate` (Ctrl+G, the page box,
 thumbnails, the outline, `navigate_click`, `strip_navigate`), `pin_at` (Home; End, which in two
-columns pins not `page_count − 1` but the page the bottom rule above names after the move, since
-a short last right page can lie wholly above a viewport scrolled to the end), `strip_kick`'s
-build-time `navigate(current_page)`, and every carry into the strip (`apply_carry`; a carry from a
-paged layout has no pan of its own to keep). The rule, applied after the vertical move: if the
+columns pins not `page_count − 1` but the last row's page with the **largest vertical overlap**
+with the viewport after the vertical move, ties to the higher index — x is not consulted, since
+the pan follows from the choice. An equal-height last row gives the last page, as today; a short
+last right page lying wholly above the viewport gives the left page), `strip_kick`'s
+build-time `navigate(current_page)`, and every carry into the strip from a paged layout. For the
+carry the horizontal step is a separate `StripViewport::bring_page_on_screen_x(page)` that
+`switch_layout` calls **after** `set_desired_pan_x(pan)` (`PdfCanvasStrip.cpp:460-461`): inside
+`apply_carry` it would be overwritten by that line, whose `pan` is 0 from a spread
+(`:364`, `:385-417`). The rule, applied after the vertical move: if the
 page's rect lies wholly inside `[0, vp_w)` at the current pan, keep the pan; else if the page is
 no wider than the viewport, the smallest pan change that puts it wholly on screen; else put the
 page's **left edge** at x = 0 (the start of its lines). Then the clamp. A right-column page is
@@ -402,15 +427,26 @@ The #98 slot becomes **row-wide in two columns** (one page otherwise). Five chan
    the slot then holds **every** page of the row (`DocumentView.cpp:698`, `:710` reset it after
    one page today); otherwise the left page's landing would make the right page's in-flight build
    fail rule 2 and be dropped. `text_wanted` is the worker's gate only. **Whether a page's text is
-   pending is per page**: `pending_text_page()` becomes `text_pending_for(page)`, true while that
-   page has a live text request (its item-5 flag submitted and not yet set, and its text not yet
-   offered). Its two readers (`PdfCanvasStrip.cpp:575`, `:953`) ask it for their own page. A row
-   key cannot serve here: with page 1's text pending it would report page 2 pending too, and a
-   page whose worker skipped text (rule 3, a P0 queued) would never be requested again.
+   pending is per page**: `pending_text_page()` becomes `text_pending_for(page)`, backed by a
+   per-view set `text_pending` (at most the row's pages). A page **enters** it wherever today's
+   code stores `text_wanted = page` — both submit paths that attach `on_text`
+   (`DocumentView.cpp:561`, `:625`), so a text carried by a P0 is pending exactly as today. It
+   **leaves** it when `offer_text`/`text_for` takes that page's text. The whole set is **cleared**
+   wherever `text_wanted` becomes −1 for a reason other than a completed row (`:260`, `:323`,
+   `:513`, the row change of item 2, leaving two columns below). In one column the set holds at
+   most the current page and equals today's `text_wanted == page`, so one column is unchanged,
+   including today's residual: a text the worker skipped (rule 3) stays pending until the page
+   changes, and a press then builds it synchronously (#98 §3.4). Its two readers
+   (`PdfCanvasStrip.cpp:575`, `:953`) ask it for their own page. A row key cannot serve: with
+   page 1's text pending it would report page 2 pending too.
 4. `SchedulePlan::text_on_p0` becomes the set of current-row pages in P0; the completion hook
    (`PdfCanvasStrip.cpp:949`) fires for any page of the current row; `strip_after_change`'s fallback
    requests text for each current-row page missing from the slot.
-5. `StripRenderState::text_flag_` becomes one flag per page.
+5. `StripRenderState::text_flag_` becomes one flag per page. `request_text` cancels the flags of
+   pages **outside the current row** (one column: every other page, today's behaviour, so
+   `test_strip_schedule.cpp:379`'s "page 5's request cancels page 4's" stays unedited).
+   `test_text_prefetch_view.cpp:231-251` asserts `pending_text_page()`; PR 3 rewrites it to
+   `text_pending_for` with the same expected values.
 
 **Leaving two columns.** Any change of `two_column()` (Two-Page off or on inside the strip, the
 strip left or entered) empties the slot and sets `text_wanted` to −1, whether or not the current
@@ -429,8 +465,9 @@ are unaffected.
 - **Press.** `page_at` with the two-column `page_rect`; a press in the spine, beside a short page or
   in the empty right column of a cover row or odd tail is a gap press (#168 R5: no selection starts,
   Chars mode clears it).
-- **Extent (amends #168 D9).** The pointer is clamped to the viewport in **both** axes,
-  `[0, vp_w] × [0, vp_h]`. It maps to the **nearest row** by vertical distance among the rows
+- **Extent (amends #168 D9).** In two columns, **for choosing the page only**, the pointer is
+  clamped to the viewport in **both** axes, `[0, vp_w] × [0, vp_h]`; the point inside the chosen
+  page stays raw in x as today (`PdfCanvas.cpp:985-990`, #168 §2). One column is unchanged. It maps to the **nearest row** by vertical distance among the rows
   that have **at least one page in `on_screen()`** (a pointer equidistant from two such rows takes
   the lower row index, as today's page tie), then to the page of that row **nearest by x** among
   its pages in `on_screen()`, ties to the lower index. A pointer in the spine or an empty
@@ -492,10 +529,15 @@ Pure headers:
   and the pinned page is in `on_screen()`.
 - `PdfCanvas::switch_layout(Strip, 2, …)` from the rig leaves `strip_columns() == 2` before the
   first `strip_kick`, and a right-column page's `page_rect` is the two-column one.
+- Carry from a paged spread at Custom 200 % with held page 2 (`W > vp_w`) into two columns:
+  page 2 is current, pinned and in `on_screen()`.
+- Prefetch per page: geometry of the §4.4 example, travel Down → page 2 not in P.
 - Navigation pans x: two columns, both pages of row 1 `0.95·vp_w` wide (`W > vp_w`), pan 0;
   `navigate(2)` leaves 2 in `on_screen()` and its rect wholly inside `[0, vp_w)`; a page wider
-  than the viewport lands with its left edge at x = 0; `pin_at` for End does the same for the
-  last page.
+  than the viewport lands with its left edge at x = 0. End: last row of equal heights → pins the
+  last (right) page and pans it wholly on screen; last row (left 1600, right 400), `vp_h` 300 →
+  pins the left page. A zoom ×4 after `navigate(2)` from Fit Width, and a resize narrowing the
+  viewport, leave the pinned page 2 in `on_screen()`.
 - Current page: area rule; equal-height row → left; pan to the right column → right; bottom rule
   with only the last row's left column on screen → that left page; pin ends when a horizontal pan
   takes the pinned page off screen, kept when it stays on.
@@ -519,7 +561,9 @@ Canvas rig (`CanvasRig.hpp`, new `enter_two_column_strip` helper):
 - Fit: Fit Width and Fit Page from the cover row and from a pair (`spread-unequal.pdf`) give the
   half-slot zoom; the current page is not snapped.
 - Paint: both pages of a row painted at their rects; the cover row's right column empty.
-- L1: the view's cap is 10 in two columns, 5 after leaving.
+- L1: `l1_capacity_for(EffectiveLayout)` (a pure function in `EffectiveLayout.hpp`, PR 2; 10 for
+  `{Strip, 2}`, 5 otherwise) and `DocumentView::set_l1_capacity`'s effect on the cache. PR 4's
+  `apply_effective_layout` calls it; its tab-switch case is tested there (§5.4).
 
 ### 5.3 PR 3 — text features (rig only)
 
@@ -558,6 +602,8 @@ Canvas rig (`CanvasRig.hpp`, new `enter_two_column_strip` helper):
 - `test_strip_overlay.cpp:147-158` (`continuous_menu_state`, three arguments today): rewritten for
   the five-argument form (checked from `pref2` in a spread tab, from `pref` otherwise; enable
   unchanged). `:162-175` (`continuous_toggle`): deleted with the function.
+- Tab switch: a two-column tab's view at cap 10; switch to a one-column strip tab after
+  `TwoPageContinuous` was turned off on another tab → the incoming view's cap is 5.
 - `test_view_prefs.cpp`: `TwoPageContinuous` default off; round trip; wrong type keeps default;
   `ContinuousScroll` unaffected.
 - Rig: strip → strip carry both ways keeps the page and in-page offset (scaled); a right page
@@ -579,12 +625,13 @@ Canvas rig (`CanvasRig.hpp`, new `enter_two_column_strip` helper):
     trap (#55 PR 4 latch). With that default, Row 43 (`:2202`, 40062 on, expects the paged
     spread's half-slot fit) is untouched.
 
-### 5.5 Measurement gate (PR 2, before PR 4 ships)
+### 5.5 Measurement gate (on the PR 4 branch, before it merges)
 
 Local, at 800 % on the 200 % display, `large.pdf` A4: the #55 memory gate's per-step private bytes
 and GPU process memory for (a) the one-column strip, (b) two columns with the reader away from the
-spine, (c) two columns at the spine, scrolling one row per step. The result goes to the user before
-PR 4 (the §4.5 residual). (b) must be within noise of (a).
+spine, (c) two columns at the spine, scrolling one row per step. It runs on the PR 4 build, the
+first in which the app reaches two columns (PRs 1–3 reach them only from the rig, D9). The result
+goes to the user before PR 4 merges (the §4.5 residual). (b) must be within noise of (a).
 
 ### 5.6 Mutation
 
@@ -620,9 +667,9 @@ handler (PR 4).
 | PR | Contents | Reachable by users |
 |---|---|---|
 | 1 | `StripLayout` rows (§4.2) with a column count, one column identity; `ScheduleInput` sets (§4.5 types); `test_strip_layout_rows.cpp`; bit-identity probe. | No (no behaviour change) |
-| 2 | Horizontal model (§4.3), `on_screen()` and the two-set split (§4.4), scheduling behaviour and retain margin (§4.5), `PageCache`/`DocumentView::set_l1_capacity`, the fit branch (§4.6), current page and pin (§4.7), search into view (§4.9), two-column paint; canvas state `strip_columns`; rig helper. Measurement gate §5.5. | No (rig only) |
+| 2 | Horizontal model (§4.3), `on_screen()` and the two-set split (§4.4), scheduling behaviour and retain margin (§4.5), `PageCache`/`DocumentView::set_l1_capacity`, the fit branch (§4.6), current page and pin (§4.7), search into view (§4.9), two-column paint; canvas state `strip_columns`; rig helper; `l1_capacity_for`. | No (rig only) |
 | 3 | Text slot (§4.10), selection extent and press (§4.11), `wants_text_prefetch`. | No (rig only) |
-| 4 | `TwoPageContinuous`, `effective_layout {kind, columns}`, menu state, handlers (§4.1), strip → strip carry and thumb-drag flags (§4.8), smoke rows, CHANGELOG, README. | **Yes** |
+| 4 | `TwoPageContinuous`, `effective_layout {kind, columns}`, menu state, handlers (§4.1), strip → strip carry and thumb-drag flags (§4.8), smoke rows, measurement gate §5.5, CHANGELOG, README. | **Yes** |
 
 Each PR gets its own plan after the previous one merges (#55 practice). PR 1 and PR 2 carry the
 risk; PR 4 is where the amended rulings become user-visible.
