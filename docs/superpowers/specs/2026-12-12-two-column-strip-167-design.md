@@ -317,7 +317,7 @@ The table is the case where **both columns are on screen** (the reader is near t
 from the spine at high zoom, one column is off screen and outside retain, so V and memory match
 the one-column strip. Near the spine at 600 % and above, prefetch is starved and each row scrolled
 into renders cold, and the row-straddle step holds about twice the one-column D2D commit
-(4 pages on screen). This is a residual to measure and put to the user (§6, §7 PR 2 gate).
+(4 pages on screen). This is a residual to measure and put to the user (§6, §5.5 on the PR 4 branch).
 
 ### 4.6 Fit (PR 2)
 
