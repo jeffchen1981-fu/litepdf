@@ -1340,8 +1340,8 @@ void MainWindow::restore_on_tab_ready(const std::filesystem::path& opened) {
         //
         // #55, spec 3.4 Restore row: the strip navigates in its own coordinates
         // and installs no PageAnchor. This first navigation makes the saved page
-        // the view's current page, so every fit below and the kick's refit use
-        // it (DocumentView::set_viewport fits the current page); its scroll is
+        // the view's current page, so the kick's refit uses it
+        // (DocumentView::set_viewport fits the current page); its scroll is
         // clamped against the pre-refit layout and is replaced after the kick.
         const bool strip = canvas_->layout() == litepdf::ui::LayoutKind::Strip;
         if (strip) {
@@ -1350,28 +1350,10 @@ void MainWindow::restore_on_tab_ready(const std::filesystem::path& opened) {
             canvas_->change_current_page(st.page);
             canvas_->set_pending_anchor(litepdf::ui::PageAnchor::top());
         }
-        switch (st.zoom_mode) {
-            case litepdf::core::SessionZoom::Custom:
-                v->set_zoom_pct(st.zoom_scale);   // no viewport needed
-                break;
-            case litepdf::core::SessionZoom::FitWidth:
-            case litepdf::core::SessionZoom::FitPage: {
-                // Honour what the file says. PR-A1 collapsed both onto FitPage
-                // because that release could not navigate a FitWidth page
-                // below the fold; PR-A2's wheel scrolling removes the reason.
-                if (st.zoom_mode == litepdf::core::SessionZoom::FitWidth) {
-                    v->set_zoom_mode_fit_width();
-                } else {
-                    v->set_zoom_mode_fit_page();
-                }
-                RECT rc; GetClientRect(canvas_->hwnd(), &rc);
-                const UINT dpi = GetDpiForWindow(hwnd_);
-                v->set_viewport(static_cast<float>(rc.right - rc.left),
-                                static_cast<float>(rc.bottom - rc.top),
-                                static_cast<float>(dpi));
-                break;
-            }
-        }
+        // The saved zoom (st.zoom_mode / st.zoom_scale) is not applied, by
+        // decision: a restored tab opens at 100% like a newly opened file, and
+        // make_document_view already set that. session.json still records the
+        // zoom, so the schema is unchanged.
         kick_render(st.page, litepdf::ui::KickReason::Restore);
         // The exact anchor on the final layout: the Restore kick refit and
         // re-laid out the strip, and a navigation before it would have clamped
@@ -1528,6 +1510,16 @@ LRESULT MainWindow::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             // installs no anchor of its own; do not call it directly here.
             status_bar_->set_on_goto([this](int page_index) {
                 navigate_click(page_index);
+            });
+            // A percentage typed into the zoom box: the Zoom In / Out path with
+            // a value instead of a rung. set_zoom_pct clamps to [25%, 800%] and
+            // switches to Custom; the kick refreshes the box with the result.
+            status_bar_->set_on_zoom([this](float pct) {
+                auto* view = active_view();
+                if (!view || view->page_count() <= 0) return;
+                view->set_zoom_pct(pct);
+                kick_render(view->current_page(), litepdf::ui::KickReason::Zoom);
+                schedule_session_save();  // Phase 12: zoom changed
             });
             // Enter and Esc both hand the keyboard back to the canvas, so the
             // next PgDn or wheel notch goes where the reader expects.
@@ -2217,7 +2209,7 @@ LRESULT MainWindow::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                         schedule_session_save();  // Phase 12: zoom changed
                     }
                     return 0;
-                // #254: View > Fit Width (Ctrl+0, the app default) and Fit Page
+                // #254: View > Fit Width (Ctrl+0) and Fit Page
                 // (Ctrl+\). Neither is ever grayed: a grayed item swallows its
                 // accelerator, and the helper's null guard is the no-document case.
                 case IDM_ZOOM_FIT_WIDTH:
@@ -2270,7 +2262,9 @@ LRESULT MainWindow::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                     // Moving the focus is the whole action here: the box
                     // discards uncommitted text on WM_KILLFOCUS, its single
                     // revert point.
-                    if (status_bar_ && status_bar_->page_box_has_focus()) {
+                    // The zoom box is the same kind of box and gets the same.
+                    if (status_bar_ && (status_bar_->page_box_has_focus() ||
+                                        status_bar_->zoom_box_has_focus())) {
                         if (canvas_ && canvas_->hwnd()) SetFocus(canvas_->hwnd());
                         return 0;
                     }

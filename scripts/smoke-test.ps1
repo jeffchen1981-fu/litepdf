@@ -742,14 +742,18 @@ function Format-StripState {
 
 # Launches litepdf on $Fixture (the caller has set ContinuousScroll) and waits until the
 # canvas shows a laid-out strip: the scroll bar is there and its page is set, which
-# paged mode never does. Returns the process; stops it before throwing.
+# paged mode never does. A document opens at 100%; unless -AtOpenZoom, the tab is then
+# put at Fit Width, the zoom every row below was written against (they derive z from
+# the viewport width). Returns the process; stops it before throwing.
 function Start-StripLaunch {
     param(
         [string]$Fixture,
         [string]$Step,
         # ContinuousScroll is 0: wait for the paged first page instead (no scroll bar,
         # a page box reading 1).
-        [switch]$Paged
+        [switch]$Paged,
+        # Leave the tab at the zoom it opened with (100%).
+        [switch]$AtOpenZoom
     )
     Write-Host "Launching for continuous strip smoke ($Step): $exe $Fixture"
     $p = Start-Process -FilePath $exe -ArgumentList @($Fixture) -PassThru -NoNewWindow
@@ -777,12 +781,29 @@ function Start-StripLaunch {
             Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
             throw "the $Step launch shows no paged first page 5 s after opening $Fixture : $(Format-StripState $st)"
         }
-        return $p
+    } else {
+        $st = Wait-StripState -Until { param($cs, $pb) $cs.present -and $cs.vscroll -and $cs.page -gt 0 }
+        if ($null -eq $st.cs -or -not ($st.cs.vscroll -and $st.cs.page -gt 0)) {
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            throw "the $Step launch shows no laid-out strip 5 s after opening $Fixture : $(Format-StripState $st)"
+        }
     }
-    $st = Wait-StripState -Until { param($cs, $pb) $cs.present -and $cs.vscroll -and $cs.page -gt 0 }
-    if ($null -eq $st.cs -or -not ($st.cs.vscroll -and $st.cs.page -gt 0)) {
-        Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-        throw "the $Step launch shows no laid-out strip 5 s after opening $Fixture : $(Format-StripState $st)"
+    if (-not $AtOpenZoom) {
+        # The check mark is read through WM_INITMENUPOPUP, a sent message the UI thread
+        # handles only between messages, so seeing Fit Width checked means the posted
+        # command, refit and re-layout included, has run.
+        & $uxProbe send-cmd 40012 | Out-Null   # IDM_ZOOM_FIT_WIDTH
+        $deadline = (Get-Date).AddSeconds(5)
+        $ms = $null
+        while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 100
+            $ms = Read-MenuState -Ids @("40012")
+            if ($null -ne $ms -and [bool]$ms.items.'40012'.checked) { break }
+        }
+        if ($null -eq $ms -or -not [bool]$ms.items.'40012'.checked) {
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            throw "the $Step launch: Fit Width (40012) is not checked 5 s after posting it: $($ms | ConvertTo-Json -Compress -Depth 5)"
+        }
     }
     return $p
 }
@@ -960,21 +981,19 @@ try {
     Write-Host "[OK] continuous strip: canvas scroll bar shown"
 
     # Row 2: the scroll bar shows the strip's real range (spec 9.3's probe
-    # self-check). FitWidth on Letter: z = viewport width in DIPs / 612. The
-    # reading is polled until it matches, since the range is set by the open's
+    # self-check). A document opens at 100%, so z = 1.0 whatever the window size.
+    # The reading is polled until it matches, since the range is set by the open's
     # render kick, which may run after the scroll bar style appears.
-    $stripZoom = 0.0
-    $stripExpected = 0.0
+    $stripZoom = 1.0
+    $stripExpected = Get-StripExpectedHeight -Zoom $stripZoom
     $csRaw = Wait-UxProbeState -Probe canvas-scroll -Until {
         param($s)
         if (-not ($s.present -and $s.vscroll -and $s.dpi -gt 0)) { return $false }
-        $z = ($s.client_w * 96.0 / $s.dpi) / 612.0
-        return [Math]::Abs(($s.max + 1) - (Get-StripExpectedHeight -Zoom $z)) -le 2
+        return [Math]::Abs(($s.max + 1) - $stripExpected) -le 2
     }
     $cs = $null
     try { $cs = $csRaw | ConvertFrom-Json -ErrorAction Stop } catch { }
     if ($null -eq $cs -or $cs.dpi -le 0) { throw "canvas-scroll probe failed: $csRaw" }
-    $stripZoom = ($cs.client_w * 96.0 / $cs.dpi) / 612.0
     $stripExpected = Get-StripExpectedHeight -Zoom $stripZoom
     if ([Math]::Abs(($cs.max + 1) - $stripExpected) -gt 2) {
         throw "strip scroll range: max + 1 = $($cs.max + 1), expected $stripExpected (+/- 2) at zoom $stripZoom : $csRaw"
@@ -2004,7 +2023,7 @@ try {
     # resize: the strip canvas has a scroll bar and the paged one does not. Every read
     # after a posted command polls. The rows need a height-bound window with a margin,
     # cw/612 - ch/792 >= 0.03, or Fit Page and Fit Width read the same.
-    $procStrip = Start-StripLaunch -Fixture $largeFixture -Step "fit modes"
+    $procStrip = Start-StripLaunch -Fixture $largeFixture -Step "fit modes" -AtOpenZoom
     $fmDir = Join-Path $env:TEMP ("litepdf-smoke-254-" + [guid]::NewGuid())
     New-Item -ItemType Directory -Path $fmDir | Out-Null   # Copy-Item does not create the parent
     try {
@@ -2128,7 +2147,38 @@ try {
             return $true
         }
 
-        # Row 39: the open strip is Fit Width; both items are there, Fit Width checked.
+        # Row 38: a document opens at 100%, a Custom zoom, so neither fit item is checked
+        # and the strip is laid out at zoom 1.0.
+        Wait-FitMenu -Width $false -Page $false -What "fit modes row 38 (open)"
+        [void](Wait-FitReadout -Pct 100 -What "fit modes row 38 (open)")
+        Wait-FitStrip -Zoom 1.0 -What "fit modes row 38 (open)"
+        Write-Host "[OK] fit modes row 38: a document opens at 100%, neither fit mode checked"
+
+        # Row 38a: a percentage typed into the zoom box and committed with Enter sets the
+        # zoom; one past 800% lands on 800%, and text that is not a number changes nothing
+        # (the next typed value then still applies).
+        & $uxProbe zoom-box-set 200 | Out-Null
+        [void](Wait-FitReadout -Pct 200 -What "fit modes row 38a (200)")
+        Wait-FitStrip -Zoom 2.0 -What "fit modes row 38a (200)"
+        Wait-FitMenu -Width $false -Page $false -What "fit modes row 38a (200)"
+        & $uxProbe zoom-box-set "5000%" | Out-Null
+        [void](Wait-FitReadout -Pct 800 -What "fit modes row 38a (5000% clamps)")
+        Wait-FitStrip -Zoom 8.0 -What "fit modes row 38a (5000% clamps)"
+        # Text that is not a number changes nothing. The settle gives a wrong commit time
+        # to land before the zoom is read again (the strip has no state to wait for).
+        & $uxProbe zoom-box-set abc | Out-Null
+        Start-Sleep -Milliseconds 500
+        [void](Wait-FitReadout -Pct 800 -What "fit modes row 38a (abc changes nothing)")
+        Wait-FitStrip -Zoom 8.0 -What "fit modes row 38a (abc changes nothing)"
+        Wait-FitMenu -Width $false -Page $false -What "fit modes row 38a (abc changes nothing)"
+        & $uxProbe zoom-box-set "137.5" | Out-Null
+        [void](Wait-FitReadout -Pct 138 -What "fit modes row 38a (137.5 after abc)")
+        Wait-FitStrip -Zoom 1.375 -What "fit modes row 38a (137.5 after abc)"
+        Write-Host "[OK] fit modes row 38a: the zoom box sets 200%, clamps 5000% to 800%, ignores abc, takes 137.5"
+
+        # Row 39: Fit Width from a Custom zoom; both items are there, Fit Width checked.
+        & $uxProbe send-cmd 40012 | Out-Null   # IDM_ZOOM_FIT_WIDTH
+        Wait-FitMenu -Width $true -Page $false -What "fit modes row 39 (Fit Width)"
         $g = Get-FitGeometry -What "fit modes row 39"
         if ($g.cw / 612.0 - $g.ch / 792.0 -lt 0.03) {
             # Shrink the window's height until it is height-bound with the margin (a negative
@@ -2141,8 +2191,18 @@ try {
                 throw "precondition: fit modes need cw/612 - ch/792 >= 0.03 after a resize: $($g.raw)"
             }
         }
-        Wait-FitMenu -Width $true -Page $false -What "fit modes row 39 (open)"
-        Write-Host "[OK] fit modes row 39: Fit Width checked at open, Fit Page present and unchecked"
+        Wait-FitMenu -Width $true -Page $false -What "fit modes row 39 (Fit Width)"
+        Write-Host "[OK] fit modes row 39: Fit Width checked after Fit Width, Fit Page present and unchecked"
+
+        # Row 39a: Enter on the zoom box's own text is not a zoom request, so Fit Width
+        # stays (committing the rounded percentage would select a Custom zoom). The
+        # settle gives a wrong commit time to land before the check mark is read.
+        $fmShown = (Read-UxProbeJson -Probe zoom-readout).text
+        if ($fmShown -notmatch '^\d+%$') { throw "fit modes row 39a: the zoom readout is '$fmShown'" }
+        & $uxProbe zoom-box-set $fmShown | Out-Null
+        Start-Sleep -Milliseconds 500
+        Wait-FitMenu -Width $true -Page $false -What "fit modes row 39a (Enter on $fmShown)"
+        Write-Host "[OK] fit modes row 39a: Enter on the shown $fmShown keeps Fit Width"
 
         # Row 40: Ctrl+\ selects Fit Page; the strip re-lays out at min(cw/612, ch/792).
         $fitW = $g.cw / 612.0
@@ -2296,7 +2356,9 @@ try {
         $t = $null
         try { $t = $raw | ConvertFrom-Json -ErrorAction Stop } catch { }
         if ($null -eq $t -or $t.count -ne 2 -or $t.active -ne 1) { throw "fit modes row 45 tail: expected 2 tabs, the second active: $raw" }
-        Wait-FitMenu -Width $true -Page $false -What "fit modes row 45 tail (new tab opens at Fit Width)"
+        # A forwarded file opens at 100% too, whatever the first tab's mode.
+        Wait-FitMenu -Width $false -Page $false -What "fit modes row 45 tail (new tab opens at 100%)"
+        [void](Wait-FitReadout -Pct 100 -What "fit modes row 45 tail (new tab opens at 100%)")
         & $uxProbe send-cmd 40070 | Out-Null
         Wait-FitMenu -Width $false -Page $true -What "fit modes row 45 tail (tab 2 Fit Page)"
         & $uxProbe send-cmd 40031 | Out-Null   # IDM_TAB_NEXT: wraps to tab 1

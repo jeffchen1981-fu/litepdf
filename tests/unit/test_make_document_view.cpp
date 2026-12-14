@@ -216,8 +216,10 @@ TEST_CASE("MakeDocumentView: closing an FB2 view mid-search and mid-render retur
     REQUIRE(view);
     const Document& doc = view->document();
 
-    // 1. Size pages first: set_viewport calls Document::page_size, a
+    // 1. Size pages first: a fit's set_viewport calls Document::page_size, a
     //    Foreground acquire on this thread, which would wait behind the hold.
+    //    The view opens at a Custom 100%, which sizes nothing, so fit first.
+    view->set_zoom_mode_fit_width();
     view->set_viewport(800.0f, 600.0f, 96.0f);
 
     // 2. A helper holds the gate in the Foreground class.
@@ -257,4 +259,21 @@ TEST_CASE("MakeDocumentView: closing an FB2 view mid-search and mid-render retur
 
     // 5. Destruction finished.
     CHECK(run->wait_for(std::chrono::seconds(10)));
+}
+
+// Every tab opens at 100%, a Custom zoom: a newly opened file and a restored
+// session tab alike (the saved zoom is not applied). Both MainWindow
+// construction sites build the view here, so this is the one place it holds.
+TEST_CASE("MakeDocumentView: a new tab opens at 100 percent", "[ui][make_view]") {
+    InlineDispatcher disp;
+    for (const char* fixture : {"tests/fixtures/simple.pdf", "tests/fixtures/strip-chapters.fb2"}) {
+        CAPTURE(fixture);
+        auto view = make_document_view(open_fixture(fixture), disp);
+        REQUIRE(view);
+        CHECK(view->zoom_mode() == litepdf::core::DocumentView::ZoomMode::Custom);
+        CHECK(view->zoom_pct() == 1.0f);
+        // Custom is frozen: a viewport does not refit it.
+        view->set_viewport(1920.0f, 1080.0f, 144.0f);
+        CHECK(view->zoom_pct() == 1.0f);
+    }
 }

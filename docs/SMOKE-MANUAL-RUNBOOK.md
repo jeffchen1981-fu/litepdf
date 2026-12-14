@@ -89,8 +89,8 @@ mid-chain close deterministic; revert it before committing.
 | Check | Expected (PASS) |
 |---|---|
 | Order | 3 tabs reopen in the ORIGINAL order |
-| State | Each tab's page + zoom match pre-close |
-| Encrypted | The encrypted tab re-prompts for its password; after `test` it restores its page/zoom |
+| State | Each tab's page matches pre-close; every tab opens at 100% (the saved zoom is not restored, by decision) |
+| Encrypted | The encrypted tab re-prompts for its password; after `test` it restores its page, at 100% |
 | Window | Window position/size restored |
 | Active | Tab 2 is the active tab |
 

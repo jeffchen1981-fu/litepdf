@@ -49,6 +49,52 @@ inline std::optional<int> parse_page_input(std::wstring_view text,
     return static_cast<int>(value) - 1;
 }
 
+// Parse the zoom box into a DocumentView::zoom_pct() value: "150" -> 1.5f.
+//
+// Accepts a positive decimal number of percent ("150", "137.5", "50.", ".5"),
+// optionally followed by one percent sign, ASCII or the full-width U+FF05 a
+// Chinese IME types, with spaces or tabs around either. Rejects everything
+// else, including signs, a second dot, inner spaces and zero.
+//
+// No range check: DocumentView::set_zoom_pct clamps to the preset span, and the
+// box then shows the value it clamped to, so "5000" lands on 800% rather than
+// being refused. A long digit string saturates instead of overflowing.
+inline std::optional<float> parse_zoom_input(std::wstring_view text) noexcept {
+    const auto trim = [](std::wstring_view& t) {
+        while (!t.empty() && (t.front() == L' ' || t.front() == L'\t')) t.remove_prefix(1);
+        while (!t.empty() && (t.back() == L' ' || t.back() == L'\t')) t.remove_suffix(1);
+    };
+    trim(text);
+    if (!text.empty() && (text.back() == L'%' || text.back() == L'\xFF05')) {
+        text.remove_suffix(1);
+        trim(text);
+    }
+    if (text.empty()) return std::nullopt;
+
+    constexpr double kSaturate = 1e6;   // far above the 800% ceiling
+    double value = 0.0;
+    double scale = 0.0;                 // 0 before the dot, then 0.1, 0.01, ...
+    bool   digit = false;
+    for (const wchar_t c : text) {
+        if (c == L'.') {
+            if (scale != 0.0) return std::nullopt;   // a second dot
+            scale = 0.1;
+            continue;
+        }
+        if (c < L'0' || c > L'9') return std::nullopt;
+        digit = true;
+        const int d = c - L'0';
+        if (scale == 0.0) {
+            if (value < kSaturate) value = value * 10.0 + d;
+        } else {
+            value += d * scale;
+            scale *= 0.1;
+        }
+    }
+    if (!digit || !(value > 0.0)) return std::nullopt;
+    return static_cast<float>(value / 100.0);
+}
+
 // Pixel geometry of the three children inside the bar's client rect.
 struct StatusBarChildRects {
     int edit_x = 0, edit_y = 0, edit_w = 0, edit_h = 0;
@@ -56,23 +102,23 @@ struct StatusBarChildRects {
     int zoom_x = 0, zoom_y = 0, zoom_w = 0, zoom_h = 0;
 };
 
-// Lay the page box, the "/ N" label and the zoom readout out left to right
-// with a uniform padding, all vertically centred in a bar `bar_h` pixels tall.
+// Lay the page box, the "/ N" label and the zoom box out left to right with a
+// uniform padding, all vertically centred in a bar `bar_h` pixels tall.
 // Callers pass pixel values already scaled for DPI, so this stays pure
 // arithmetic.
 //
-// The two labels take the padded strip, bar_h - 2 * pad_px; they are
-// SS_CENTERIMAGE, so their text centres itself in whatever height they get.
-// The page box cannot do that (#113): a single-line EDIT draws its line from
+// The label takes the padded strip, bar_h - 2 * pad_px; it is SS_CENTERIMAGE,
+// so its text centres itself in whatever height it gets. The page box and the
+// zoom box (an EDIT since the zoom became editable) cannot do that (#113): a single-line EDIT draws its line from
 // the top of its client area and clips whatever does not fit, and the padded
 // strip is SHORTER than one line of the bar's own font -- at 96 DPI a 10 px
 // client area under a 15 px line, so the bottom rows of every digit were cut.
-// So the box takes `edit_h_px`, the window height its font needs (line height
-// plus frame, measured by the caller), centred on the same axis as the labels.
+// So both boxes take `edit_h_px`, the window height their font needs (line
+// height plus frame, measured by the caller), centred on the label's axis.
 // It is clamped to the bar so it can never overhang it; `edit_h_px <= 0`
 // (the font could not be measured) falls back to the padded strip.
 //
-// The readout starts after the label's RECTANGLE, not after its text: the
+// The zoom box starts after the label's RECTANGLE, not after its text: the
 // label is a fixed width, so a short "/ 12" leaves a gap. Closing it would
 // mean measuring text, which this fixed-offset layout deliberately avoids.
 inline StatusBarChildRects status_bar_child_rects(int bar_h, int pad_px,
@@ -97,9 +143,9 @@ inline StatusBarChildRects status_bar_child_rects(int bar_h, int pad_px,
     r.label_w = label_w_px;
     r.label_h = (ctrl_h > 0) ? ctrl_h : 0;
     r.zoom_x  = r.label_x + label_w_px + pad_px;
-    r.zoom_y  = r.label_y;
+    r.zoom_y  = r.edit_y;
     r.zoom_w  = zoom_w_px;
-    r.zoom_h  = r.label_h;
+    r.zoom_h  = r.edit_h;
     return r;
 }
 

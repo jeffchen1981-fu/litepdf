@@ -43,11 +43,18 @@ inline std::unique_ptr<litepdf::core::DocumentView> make_document_view(
     const std::size_t workers = shared || one_render_worker(doc.source_path())
                                     ? 1
                                     : litepdf::core::RenderEngine::kDefaultWorkers;
-    return std::make_unique<DocumentView>(std::move(doc), dispatcher, password, workers,
-                                          DocumentView::kDefaultL1Capacity,
-                                          DocumentView::kDefaultL2Capacity,
-                                          litepdf::core::kDefaultL1BudgetBytes,
-                                          shared ? DocumentShare::Shared : DocumentShare::Own);
+    auto view = std::make_unique<DocumentView>(std::move(doc), dispatcher, password, workers,
+                                               DocumentView::kDefaultL1Capacity,
+                                               DocumentView::kDefaultL2Capacity,
+                                               litepdf::core::kDefaultL1BudgetBytes,
+                                               shared ? DocumentShare::Shared : DocumentShare::Own);
+    // Every tab opens at 100%, a Custom zoom, whether the file was just opened
+    // or restored from the session (whose saved zoom is not applied, by
+    // decision). DocumentView's own default stays Fit Width, which is what
+    // View > Fit Width (Ctrl+0) selects. Safe on the open thread: the view is
+    // not yet visible to the UI thread.
+    view->set_zoom_pct(1.0f);
+    return view;
 }
 
 }  // namespace litepdf::ui

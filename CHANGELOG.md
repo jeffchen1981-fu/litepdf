@@ -9,6 +9,18 @@ release has a matching `vX.Y.Z` git tag. Releases before 1.0.0 were tagged
 
 ## [Unreleased]
 
+### Added
+
+- Type a zoom percentage into the zoom box in the status bar and press Enter to
+  go to it, from 25% to 800% (a number outside that range goes to the nearest
+  end). Esc, or leaving the box, puts back the current zoom (#261).
+
+### Changed
+
+- Documents now open at 100%, including the tabs restored from your last
+  session, instead of fitting the page width. View > Fit Width (Ctrl+0) still
+  fits the width (#261).
+
 ## [1.11.0] — 2026-12-12 — Full screen, Fit Page, and text selection across pages in continuous scroll
 
 ### Added
