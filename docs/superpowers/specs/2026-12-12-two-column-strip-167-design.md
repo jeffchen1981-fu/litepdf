@@ -230,12 +230,12 @@ the fit is of the row current at the fit event (#55 §4.3, #254 §3.4), not of e
 ### 4.4 `visible()` and `on_screen()` (PR 2)
 
 - **`visible()`** (y only, §4.2) feeds everything geometric: `H`, the pan clamp, `page_rect`,
-  `can_pan`, `page_at`, `extent_page_at`'s candidate rows, painting, `strip_overlay_hits` and the
-  #135 repaint diff. Feeding the pan clamp from an x-filtered set would oscillate: a wider page
+  `can_pan`, `page_at`, painting, `strip_overlay_hits` and the #135 repaint diff.
+  (`extent_page_at`'s candidate rows are the rows with a page in `on_screen()`, §4.11.) Feeding the pan clamp from an x-filtered set would oscillate: a wider page
   filtered out shrinks `H`, the clamp pulls the pan back, the page returns, `H` grows (consult 4).
 - **`on_screen()`** = the pages whose rect (both axes) intersects `[0, vp_w) × [0, vp_h)`, as a
-  sorted page vector. It feeds scheduling (`V`), `visible_by_area`, the current page (§4.7) and the
-  background trim (`strip_retained_pages`). A short page of a tall row that the viewport has
+  sorted page vector. It feeds scheduling (`V`), `visible_by_area`, the current page (§4.7), the
+  selection extent (§4.11) and the background trim (`strip_retained_pages`). A short page of a tall row that the viewport has
   scrolled past is not on screen either.
 - **Prefetch** `P` = the pages of the rows one viewport ahead in the travel direction (today's
   vertical rule) whose rect intersects the horizontal band `[0, vp_w)`, minus `on_screen()`.
