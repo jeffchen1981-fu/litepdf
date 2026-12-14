@@ -363,3 +363,103 @@ TEST_CASE("SelectionRange a text-less anchor page has no part of a cross-page ra
     CHECK(join_text(backward) == backward.spans.at(kWideGap).text_utf8);
     CHECK_FALSE(join_text(backward).empty());
 }
+
+// --- whole selections (#258 D2, D5) ----------------------------------------
+
+namespace {
+constexpr const char* kSearch   = "tests/fixtures/search.pdf";      // 7 pages, all with text
+constexpr const char* kPageSize = "tests/fixtures/page-size.pdf";   // 2 pages, no text
+}  // namespace
+
+TEST_CASE("SelectionRange whole gives every page in range its full bracket",
+          "[core][selection][range]") {
+    const Document doc = open_fixture(kSearch);
+    TextSelection sel;
+    sel.anchor.page = 0;
+    sel.extent.page = 2;
+    sel.whole = true;
+    for (int p = 0; p <= 2; ++p) {
+        const auto text = doc.text_page(static_cast<std::size_t>(p));
+        REQUIRE(text.valid());
+        SpanEnds e;
+        REQUIRE(span_ends(sel, p, text, e));
+        const Bracket want = full_range_of(text);
+        check_point(e.a, want.first);
+        check_point(e.b, want.last);
+    }
+
+    // One page: the full bracket, not the default points.
+    TextSelection one;
+    one.anchor.page = 1;
+    one.extent.page = 1;
+    one.whole = true;
+    const auto t1 = doc.text_page(1);
+    REQUIRE(t1.valid());
+    SpanEnds e;
+    REQUIRE(span_ends(one, 1, t1, e));
+    const Bracket want = full_range_of(t1);
+    check_point(e.a, want.first);
+    check_point(e.b, want.last);
+}
+
+TEST_CASE("SelectionRange whole on a text-less page has no part", "[core][selection][range]") {
+    const Document doc = open_fixture(kPageSize);
+    const auto text = doc.text_page(0);
+    REQUIRE(text.valid());
+    TextSelection sel;
+    sel.anchor.page = 0;
+    sel.extent.page = 1;
+    sel.whole = true;
+    SpanEnds e;
+    CHECK_FALSE(span_ends(sel, 0, text, e));
+}
+
+TEST_CASE("SelectionRange whole is checked before the same-page case", "[core][selection][range]") {
+    const Document doc = open_fixture(kSearch);
+    const auto text = doc.text_page(0);
+    REQUIRE(text.valid());
+    TextSelection sel;
+    sel.anchor = {0, {1.0f, 1.0f}};
+    sel.extent = {0, {2.0f, 2.0f}};
+    sel.whole = true;
+    SpanEnds e;
+    REQUIRE(span_ends(sel, 0, text, e));
+    const Bracket want = full_range_of(text);
+    check_point(e.a, want.first);
+    check_point(e.b, want.last);
+}
+
+TEST_CASE("SelectionRange complete counts every page in range", "[core][selection][range]") {
+    TextSelection s;
+    s.anchor.page = 0;
+    s.extent.page = 2;
+    s.whole = true;
+    CHECK_FALSE(s.complete());
+    s.spans[0];
+    s.spans[2];
+    CHECK_FALSE(s.complete());
+    s.spans[1];
+    CHECK(s.complete());
+    TextSelection empty;   // pages -1
+    CHECK_FALSE(empty.complete());
+}
+
+TEST_CASE("SelectionRange a whole range joins its pages in order", "[core][selection][range]") {
+    const Document doc = open_fixture(kSearch);
+    TextSelection sel;
+    sel.anchor.page = 0;
+    sel.extent.page = 2;
+    sel.whole = true;
+    std::vector<std::string> texts(3);
+    for (const int p : {2, 0, 1}) {   // landing order is not page order
+        const auto text = doc.text_page(static_cast<std::size_t>(p));
+        REQUIRE(text.valid());
+        SpanEnds e;
+        REQUIRE(span_ends(sel, p, text, e));
+        sel.spans[p] = materialize_span(text, e, SelectMode::Chars, true);
+        texts[static_cast<std::size_t>(p)] = sel.spans[p].text_utf8;
+        CHECK_FALSE(texts[static_cast<std::size_t>(p)].empty());
+    }
+    CHECK(sel.complete());
+    CHECK(join_text(sel) == texts[0] + "\r\n" + texts[1] + "\r\n" + texts[2]);
+}

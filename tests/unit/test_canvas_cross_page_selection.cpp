@@ -144,6 +144,22 @@ TEST_CASE("PdfCanvas strip select all selects the current page", "[ui][canvas][s
     CHECK(sel->anchor.page == 0);
     CHECK(sel->extent.page == 0);
     CHECK(sel->spans.size() == 1);
+    CHECK(sel->whole);
+    CHECK(join_text(*sel) == "Strip page 1 of 1000.");
+}
+
+TEST_CASE("PdfCanvas single page select all builds a whole current-page selection",
+          "[ui][canvas][selection]") {
+    Rig rig(kWidth, kHeight, Layout::Single, kStrip1000);
+    REQUIRE(rig.canvas().can_select_all());
+    rig.canvas().select_all();
+
+    const auto& sel = rig.view().selection();
+    REQUIRE(sel.has_value());
+    CHECK(sel->whole);
+    CHECK(sel->anchor.page == rig.view().current_page());
+    CHECK(sel->extent.page == rig.view().current_page());
+    CHECK(sel->spans.size() == 1);
     CHECK(join_text(*sel) == "Strip page 1 of 1000.");
 }
 

@@ -806,12 +806,14 @@ void PdfCanvas::select_all() {
     litepdf::core::SelPoint first, last;
     if (!text.full_range(first, last)) return;
 
-    // #168, D13: the current page, built like any other selection -- both ends
-    // on that page, one span from the range builder.
+    // #168 D13, #258 D2/D3: a whole selection of the current page -- default
+    // points on both ends, which nothing reads; the one span comes from the
+    // range builder. The strip still builds only the current page until PR 2.
     litepdf::core::TextSelection sel;
-    sel.anchor = {page, first};
-    sel.extent = {page, last};
+    sel.anchor = {page, {}};
+    sel.extent = {page, {}};
     sel.mode   = litepdf::core::SelectMode::Chars;
+    sel.whole  = true;
     sel.spans[page] = page_span(sel, page, text, true);
     impl_->view->set_selection(std::move(sel));
     if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);

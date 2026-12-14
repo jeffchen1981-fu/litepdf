@@ -7,6 +7,14 @@ namespace litepdf::core {
 bool span_ends(const TextSelection& sel, int page, const Document::TextPage& text,
                SpanEnds& out) noexcept {
     if (page < sel.lo_page() || page > sel.hi_page()) return false;
+    if (sel.whole) {
+        // #258 D2: the whole page, whatever the points say (checked before the
+        // same-page case). A page with no text has no part (#168 D3).
+        SelPoint first, last;
+        if (!text.full_range(first, last)) return false;
+        out = SpanEnds{first, last};
+        return true;
+    }
     if (sel.anchor.page == sel.extent.page) {
         // Today's single-page case: the two raw points, whatever the page holds.
         out = SpanEnds{sel.anchor.pt, sel.extent.pt};

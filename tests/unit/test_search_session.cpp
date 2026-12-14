@@ -26,6 +26,7 @@
 #include "core/detail/PriorityGate.hpp"
 #include "core/detail/SharedDocumentAccess.hpp"
 #include "gate_test_kit.hpp"
+#include "search_session_test_access.hpp"
 #include "search_test_kit.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -56,17 +57,6 @@
 using namespace litepdf::core;
 using namespace litepdf::app;
 using litepdf::test_kit::DeferredDispatcher;
-
-namespace litepdf::core {
-
-// Friend of SearchSession: reaches the private after-reset test seam.
-struct SearchSessionTestAccess {
-    static void set_after_reset_hook(SearchSession& s, std::function<void()> hook) {
-        s.set_after_reset_hook(std::move(hook));
-    }
-};
-
-}  // namespace litepdf::core
 
 namespace {
 
