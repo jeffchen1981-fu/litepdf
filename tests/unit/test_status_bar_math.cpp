@@ -4,11 +4,13 @@
 
 #include <cmath>
 #include <limits>
+#include <string>
 
 #include "ui/detail/StatusBarMath.hpp"
 
 using litepdf::ui::detail::format_zoom_pct;
 using litepdf::ui::detail::parse_page_input;
+using litepdf::ui::detail::parse_zoom_input;
 using litepdf::ui::detail::should_overwrite_page_box;
 using litepdf::ui::detail::status_bar_min_drawing_height;
 using litepdf::ui::detail::status_bar_child_rects;
@@ -76,10 +78,11 @@ TEST_CASE("StatusBarMath status_bar_child_rects centers children and lays them l
     REQUIRE(r.label_y == 4);
     REQUIRE(r.label_h == 16);
     REQUIRE(r.label_w == 72);
-    // The zoom readout: one padding step right of the "/ N" label's rectangle.
+    // The zoom box: one padding step right of the "/ N" label's rectangle, and
+    // an EDIT like the page box, so it takes the box's height and position.
     REQUIRE(r.zoom_x  == 4 + 48 + 4 + 72 + 4);
-    REQUIRE(r.zoom_y  == r.label_y);
-    REQUIRE(r.zoom_h  == r.label_h);
+    REQUIRE(r.zoom_y  == r.edit_y);
+    REQUIRE(r.zoom_h  == r.edit_h);
     REQUIRE(r.zoom_w  == 40);
 }
 
@@ -97,8 +100,9 @@ TEST_CASE("StatusBarMath status_bar_child_rects sizes the page box from its font
     REQUIRE(r96.edit_y  == 1);   // (22 - 19) / 2, the odd pixel goes below
     REQUIRE(r96.label_y == 4);
     REQUIRE(r96.label_h == 14);
-    REQUIRE(r96.zoom_y  == 4);
-    REQUIRE(r96.zoom_h  == 14);
+    // The zoom box is an EDIT too: the box's height, not the label strip.
+    REQUIRE(r96.zoom_y  == 1);
+    REQUIRE(r96.zoom_h  == 19);
 
     // 192 DPI: bar 44, padding 8, line 32 + frame 4.
     const auto r192 = status_bar_child_rects(/*bar_h=*/44, /*pad_px=*/8,
@@ -264,4 +268,55 @@ TEST_CASE("StatusBarMath format_zoom_pct is empty for non-finite input",
     REQUIRE(format_zoom_pct(std::numeric_limits<float>::quiet_NaN()).empty());
     REQUIRE(format_zoom_pct(std::numeric_limits<float>::infinity()).empty());
     REQUIRE(format_zoom_pct(-std::numeric_limits<float>::infinity()).empty());
+}
+
+// The zoom box: typed percent in, DocumentView fraction out. Range clamping is
+// DocumentView::set_zoom_pct's job, so a valid number outside [25, 800] parses.
+TEST_CASE("StatusBarMath parse_zoom_input accepts a whole percent", "[statusbar]") {
+    REQUIRE(parse_zoom_input(L"100") == 1.0f);
+    REQUIRE(parse_zoom_input(L"150") == 1.5f);
+    REQUIRE(parse_zoom_input(L"25")  == 0.25f);
+    REQUIRE(parse_zoom_input(L"800") == 8.0f);
+}
+
+TEST_CASE("StatusBarMath parse_zoom_input accepts a trailing percent sign", "[statusbar]") {
+    REQUIRE(parse_zoom_input(L"150%")  == 1.5f);
+    REQUIRE(parse_zoom_input(L"150 %") == 1.5f);
+    // The full-width sign a Chinese IME types.
+    REQUIRE(parse_zoom_input(L"150\xFF05") == 1.5f);
+}
+
+TEST_CASE("StatusBarMath parse_zoom_input accepts a decimal percent", "[statusbar]") {
+    const auto v = parse_zoom_input(L"137.5");
+    REQUIRE(v.has_value());
+    REQUIRE(std::fabs(*v - 1.375f) < 1e-6f);
+    REQUIRE(parse_zoom_input(L"50.") == 0.5f);
+    REQUIRE(parse_zoom_input(L".5").has_value());
+}
+
+TEST_CASE("StatusBarMath parse_zoom_input tolerates surrounding whitespace", "[statusbar]") {
+    REQUIRE(parse_zoom_input(L"  200\t") == 2.0f);
+}
+
+TEST_CASE("StatusBarMath parse_zoom_input keeps out of range numbers for the clamp",
+          "[statusbar]") {
+    REQUIRE(parse_zoom_input(L"10")   == 0.1f);
+    REQUIRE(parse_zoom_input(L"5000") == 50.0f);
+}
+
+TEST_CASE("StatusBarMath parse_zoom_input rejects what is not a positive number",
+          "[statusbar]") {
+    for (const wchar_t* bad : {L"", L"   ", L"%", L"abc", L"1a", L"-50", L"+50", L"1.2.3",
+                               L".", L"0", L"0.0", L"00", L"50%%", L"%50", L"5 0"}) {
+        CAPTURE(std::wstring(bad).size());
+        REQUIRE_FALSE(parse_zoom_input(bad).has_value());
+    }
+}
+
+TEST_CASE("StatusBarMath parse_zoom_input does not overflow on a long digit string",
+          "[statusbar]") {
+    const auto v = parse_zoom_input(L"99999999999999999999999999999999999999999");
+    REQUIRE(v.has_value());
+    REQUIRE(std::isfinite(*v));
+    REQUIRE(*v > 8.0f);
 }

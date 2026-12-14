@@ -109,9 +109,9 @@ constexpr int kEditWDip  = 52;
 constexpr int kLabelWDip = 96;
 // "9999%" -- the longest string format_zoom_pct returns -- measures 34 px with
 // GetTextExtentPoint32W in this bar's font (9 pt Segoe UI) at 96 DPI, 55 at
-// 144 and 72 at 192. 45 DIP is deliberately roomier than that extent plus one
-// padding step (38), so font hinting at an odd scale cannot clip the last digit.
-constexpr int kZoomWDip  = 45;
+// 144 and 72 at 192. The zoom box is an EDIT with the page box's client edge
+// and margins, so it takes the page box's width, which holds five digits.
+constexpr int kZoomWDip  = kEditWDip;
 
 constexpr UINT_PTR kIdEdit         = 1;
 constexpr UINT_PTR kIdLabel        = 2;
@@ -156,9 +156,15 @@ struct StatusBar::Impl {
     // see detail::should_overwrite_page_box.
     std::wstring last_written;
 
-    // The text the zoom readout currently shows. set_zoom compares against it
-    // so an unchanged percentage costs neither a SetWindowText nor a repaint.
+    // The zoom box keeps two texts, because the reader can be typing while the
+    // zoom changes underneath (Ctrl+wheel forwarded to the canvas):
+    //   zoom_text    -- the current zoom, formatted; what a revert writes back.
+    //                   set_zoom compares against it so an unchanged percentage
+    //                   costs neither a SetWindowText nor a repaint.
+    //   zoom_written -- what the bar last wrote into the box, the zoom box's
+    //                   last_written for detail::should_overwrite_page_box.
     std::wstring zoom_text;
+    std::wstring zoom_written;
 
     unique_hfont font { nullptr, &DeleteObject };
 
@@ -212,13 +218,15 @@ struct StatusBar::Impl {
     StatusBar::OnGoto     on_goto;
     StatusBar::OnFocusOut on_focus_out;
     StatusBar::OnWheel    on_wheel;
+    StatusBar::OnZoom     on_zoom;
 
-    std::wstring edit_text() const {
-        if (!edit) return std::wstring();
+    static std::wstring box_text(HWND box) {
+        if (!box) return std::wstring();
         wchar_t buf[kEditTextMax + 1] = {};
-        const int n = GetWindowTextW(edit, buf, kEditTextMax + 1);
+        const int n = GetWindowTextW(box, buf, kEditTextMax + 1);
         return std::wstring(buf, (n > 0) ? static_cast<std::size_t>(n) : 0u);
     }
+    std::wstring edit_text() const { return box_text(edit); }
 
     void write_box(const std::wstring& text) {
         if (!edit) return;
@@ -234,6 +242,17 @@ struct StatusBar::Impl {
         }
         write_box(std::to_wstring(cur_page + 1));
     }
+
+    void write_zoom_box(const std::wstring& text) {
+        if (!zoom) return;
+        SetWindowTextW(zoom, text.c_str());
+        zoom_written = text;
+    }
+
+    // Rewrite the zoom box from the current zoom, unconditionally. The zoom
+    // box's counterpart of force_revert, and like it the single discard point
+    // for uncommitted text (WM_KILLFOCUS).
+    void revert_zoom() { write_zoom_box(zoom_text); }
 
     void relayout() {
         if (!hwnd) return;
@@ -348,19 +367,42 @@ struct StatusBar::Impl {
         force_revert();
         if (on_focus_out) on_focus_out();
     }
+
+    // Commit whatever is in the zoom box. A valid number goes to the owner,
+    // which sets the zoom and calls set_zoom() with the value it landed on (the
+    // clamp may move it), so zoom_text is current by the revert below. Invalid
+    // text just reverts. Either way the box ends showing the real zoom.
+    //
+    // Text the reader has not touched is not a zoom request: Enter is also how
+    // the box is left, and committing the shown "196%" would turn Fit Width
+    // into a Custom 196% (set_zoom_pct always selects Custom) and round the zoom.
+    // "Touched" is the EDIT's own modify flag (typing sets it, SetWindowText
+    // clears it), so retyping the shown "138%" over a real 137.5% still commits;
+    // text that differs from what the bar wrote counts as touched as well.
+    void commit_zoom() {
+        const std::wstring text = box_text(zoom);
+        const auto parsed = detail::parse_zoom_input(text);
+        const bool touched = text != zoom_written ||
+                             SendMessageW(zoom, EM_GETMODIFY, 0, 0) != 0;
+        if (touched && parsed.has_value() && on_zoom) {
+            on_zoom(*parsed);
+        }
+        revert_zoom();
+        if (on_focus_out) on_focus_out();
+    }
 };
 
 // -----------------------------------------------------------------------------
 // Status bar subclass -- background brushes for the children.
 //
-// The "/ N" and zoom STATICs want to be transparent so they paint over the
-// themed bar instead of a grey rectangle: NULL_BRUSH plus TRANSPARENT bkmode
-// means they draw text and erase nothing, so the bar underneath must repaint
-// first. set_page() invalidates the whole bar with fErase for that reason, and
+// The "/ N" STATIC wants to be transparent so it paints over the themed bar
+// instead of a grey rectangle: NULL_BRUSH plus TRANSPARENT bkmode means it
+// draws text and erases nothing, so the bar underneath must repaint first. set_page() invalidates the whole bar with fErase for that reason, and
 // the bar is deliberately NOT created with WS_CLIPCHILDREN so the erase reaches
 // under the labels.
 //
-// The page box must NOT get that treatment, and this is the trap: Windows
+// The page box and the zoom box must NOT get that treatment, and this is the
+// trap: Windows
 // routes a DISABLED (or read-only) EDIT's background query to
 // WM_CTLCOLORSTATIC, not to WM_CTLCOLOREDIT. The box is disabled from
 // construction until a document opens -- set_empty() runs at the end of the
@@ -381,7 +423,7 @@ LRESULT CALLBACK status_bar_subclass(HWND hwnd, UINT msg, WPARAM w,
             // WM_CTLCOLORSTATIC below, not here -- see that case.
             auto hdc = reinterpret_cast<HDC>(w);
             auto ctl = reinterpret_cast<HWND>(l);
-            if (!(impl && ctl == impl->edit)) break;
+            if (!(impl && (ctl == impl->edit || ctl == impl->zoom))) break;
             if (impl->high_contrast) {
                 // System colours track High Contrast automatically; see the
                 // WM_CTLCOLORSTATIC comment below for the full rationale.
@@ -408,8 +450,8 @@ LRESULT CALLBACK status_bar_subclass(HWND hwnd, UINT msg, WPARAM w,
             // that must track HC automatically; FindBar's palette machinery
             // gets away with a fixed RGB set only because that bar is
             // custom-drawn and never has to answer to HC.
-            if (impl && ctl == impl->edit) {
-                // Disabled page box: the standard disabled-field look.
+            if (impl && (ctl == impl->edit || ctl == impl->zoom)) {
+                // A disabled page or zoom box: the standard disabled-field look.
                 if (impl->high_contrast) {
                     SetTextColor(hdc, GetSysColor(COLOR_GRAYTEXT));
                     SetBkColor(hdc, GetSysColor(COLOR_3DFACE));
@@ -465,7 +507,7 @@ LRESULT CALLBACK status_bar_subclass(HWND hwnd, UINT msg, WPARAM w,
                     InvalidateRect(hwnd, nullptr, TRUE);
                     if (impl->edit)  InvalidateRect(impl->edit, nullptr, TRUE);
                     if (impl->label) InvalidateRect(impl->label, nullptr, FALSE);
-                    if (impl->zoom)  InvalidateRect(impl->zoom, nullptr, FALSE);
+                    if (impl->zoom)  InvalidateRect(impl->zoom, nullptr, TRUE);
                 }
             }
             break;
@@ -499,8 +541,22 @@ LRESULT CALLBACK status_bar_edit_subclass(HWND hwnd, UINT msg, WPARAM w,
                                           DWORD_PTR ref_data) {
     auto* impl = reinterpret_cast<StatusBar::Impl*>(ref_data);
     if (!impl) return DefSubclassProc(hwnd, msg, w, l);
+    // Both boxes share this procedure; only their commit and revert differ.
+    const bool is_zoom = (hwnd == impl->zoom);
 
     switch (msg) {
+        case WM_LBUTTONDOWN:
+            // The zoom box selects its whole text when a click brings the
+            // keyboard in, so typing "200" replaces "100%" rather than landing
+            // beside it. A click in a box that already has the focus places the
+            // caret as usual.
+            if (is_zoom && GetFocus() != hwnd) {
+                SetFocus(hwnd);
+                SendMessageW(hwnd, EM_SETSEL, 0, -1);
+                return 0;
+            }
+            break;
+
         case WM_GETDLGCODE:
             // Route Enter/Escape/characters here rather than to the dialog
             // manager, so WM_KEYDOWN below actually sees them.
@@ -516,7 +572,8 @@ LRESULT CALLBACK status_bar_edit_subclass(HWND hwnd, UINT msg, WPARAM w,
             // hands focus back to the canvas; WM_KILLFOCUS below then reverts.
             // (VK_RETURN is NOT in the accelerator table, so it does arrive.)
             if (w == VK_RETURN) {
-                impl->commit();
+                if (is_zoom) impl->commit_zoom();
+                else         impl->commit();
                 return 0;  // consumed
             }
             break;
@@ -540,7 +597,8 @@ LRESULT CALLBACK status_bar_edit_subclass(HWND hwnd, UINT msg, WPARAM w,
             // because the live text no longer matches what the bar last wrote.
             // Idempotent: it rewrites from cur_page, which a completed commit
             // has already updated through the owner's page-change observer.
-            impl->force_revert();
+            if (is_zoom) impl->revert_zoom();
+            else         impl->force_revert();
             break;  // fall through to the EDIT's own caret teardown
 
         case WM_MOUSEWHEEL:
@@ -624,15 +682,22 @@ StatusBar::StatusBar(HINSTANCE hInstance, HWND parent)
                  reinterpret_cast<WPARAM>(impl_->font.get()),
                  MAKELPARAM(TRUE, 0));
 
-    // #57: the zoom readout. Read-only, so a plain STATIC like the label.
+    // #57: the zoom readout, an EDIT like the page box so a percentage can be
+    // typed into it. No ES_NUMBER: "137.5%" needs the dot and the sign, and
+    // parse_zoom_input refuses anything else on commit.
     impl_->zoom = CreateWindowExW(
-        0, L"STATIC", L"",
-        WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE,
+        WS_EX_CLIENTEDGE, L"EDIT", L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_RIGHT | ES_AUTOHSCROLL,
         0, 0, 0, 0,
         impl_->hwnd, reinterpret_cast<HMENU>(kIdZoom), hInstance, nullptr);
     SendMessageW(impl_->zoom, WM_SETFONT,
                  reinterpret_cast<WPARAM>(impl_->font.get()),
                  MAKELPARAM(TRUE, 0));
+    SendMessageW(impl_->zoom, EM_SETLIMITTEXT,
+                 static_cast<WPARAM>(kEditTextMax), 0);
+    SetWindowSubclass(impl_->zoom, status_bar_edit_subclass, kEditSubclassId,
+                      reinterpret_cast<DWORD_PTR>(impl_.get()));
+    detail::repaint_frame_on_theme_change(impl_->zoom);
 
     impl_->measure();
     set_empty();
@@ -659,7 +724,8 @@ void StatusBar::set_visible(bool visible) {
         // move the focus off a child, so the caret would stay in a box nobody
         // can see and digits typed next would go into it. Same order as
         // set_empty(), which does it before EnableWindow(FALSE).
-        if (GetFocus() == impl_->edit && impl_->on_focus_out) {
+        const HWND focus = GetFocus();
+        if ((focus == impl_->edit || focus == impl_->zoom) && impl_->on_focus_out) {
             impl_->on_focus_out();
         }
         ShowWindow(impl_->hwnd, SW_HIDE);
@@ -731,6 +797,7 @@ void StatusBar::set_page(int page_index, int page_count) {
         const std::wstring text = L"/ " + std::to_wstring(page_count);
         SetWindowTextW(impl_->label, text.c_str());
     }
+    if (impl_->zoom) EnableWindow(impl_->zoom, TRUE);
     impl_->repaint();
 }
 
@@ -744,15 +811,19 @@ void StatusBar::set_empty() {
         // of its own -- the keyboard would be dead until the reader clicked the
         // canvas. Reachable: caret in the box, then Ctrl+W (an accelerator, so
         // it fires regardless of focus) closing the last tab.
-        if (GetFocus() == impl_->edit && impl_->on_focus_out) {
+        const HWND focus = GetFocus();
+        if ((focus == impl_->edit || focus == impl_->zoom) && impl_->on_focus_out) {
             impl_->on_focus_out();
         }
         impl_->write_box(L"");
         EnableWindow(impl_->edit, FALSE);
     }
     if (impl_->label) SetWindowTextW(impl_->label, L"");
-    if (impl_->zoom)  SetWindowTextW(impl_->zoom, L"");
     impl_->zoom_text.clear();
+    if (impl_->zoom) {
+        impl_->write_zoom_box(L"");
+        EnableWindow(impl_->zoom, FALSE);
+    }
     impl_->repaint();
 }
 
@@ -760,8 +831,15 @@ void StatusBar::set_zoom(float pct) {
     if (!impl_ || !impl_->zoom) return;
     std::wstring text = detail::format_zoom_pct(pct);
     if (text == impl_->zoom_text) return;
-    SetWindowTextW(impl_->zoom, text.c_str());
     impl_->zoom_text = std::move(text);
+    // The page box's rule: a focused box the reader has typed into keeps the
+    // typing; the revert on leaving it writes the then-current zoom.
+    const bool focused = (GetFocus() == impl_->zoom);
+    if (detail::should_overwrite_page_box(focused, Impl::box_text(impl_->zoom),
+                                          impl_->zoom_written)) {
+        impl_->revert_zoom();
+        if (focused) SendMessageW(impl_->zoom, EM_SETSEL, 0, -1);
+    }
     impl_->repaint();
 }
 
@@ -770,6 +848,10 @@ bool StatusBar::page_box_has_focus() const {
     // window does not move the focus off its children, so a hidden box must
     // not claim ESC.
     return impl_ && impl_->visible && impl_->edit && GetFocus() == impl_->edit;
+}
+
+bool StatusBar::zoom_box_has_focus() const {
+    return impl_ && impl_->visible && impl_->zoom && GetFocus() == impl_->zoom;
 }
 
 bool StatusBar::page_box_enabled() const {
@@ -794,6 +876,10 @@ void StatusBar::set_on_goto(OnGoto cb) {
 
 void StatusBar::set_on_focus_out(OnFocusOut cb) {
     if (impl_) impl_->on_focus_out = std::move(cb);
+}
+
+void StatusBar::set_on_zoom(OnZoom cb) {
+    if (impl_) impl_->on_zoom = std::move(cb);
 }
 
 void StatusBar::set_on_wheel(OnWheel cb) {

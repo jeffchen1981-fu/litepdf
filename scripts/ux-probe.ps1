@@ -18,6 +18,7 @@
 #   ux-probe.ps1 page-box                                 - JSON dump of the status-bar page box: present/text
 #   ux-probe.ps1 zoom-readout                             - JSON: present/text of the status bar's zoom readout
 #   ux-probe.ps1 page-box-go <n>                         - Type <n> into the page box and post VK_RETURN to it
+#   ux-probe.ps1 zoom-box-set <text>                      - Type <text> into the zoom box and post VK_RETURN to it
 #   ux-probe.ps1 canvas-wheel <delta> [count]             - Post <count> WM_MOUSEWHEEL (default 1) of <delta> to the canvas centre
 #   ux-probe.ps1 canvas-key <vk_hex>                      - Post WM_KEYDOWN/UP <vk_hex> to the canvas (Home/End/PgUp/PgDn are canvas keys)
 #   ux-probe.ps1 menu-state <id> [id...]                  - JSON: for each command id, found/grayed/checked in the main menu (after WM_INITMENUPOPUP to its submenu)
@@ -413,9 +414,18 @@ function Find-ChildByClass([IntPtr]$parent, [string]$cls) {
 function Find-Canvas([IntPtr]$main) { return Find-ChildByClass $main 'LitePDFPdfCanvas' }
 
 function Find-PageBox([IntPtr]$main) {
+  # By control id 1 (kIdEdit, src/ui/StatusBar.cpp), not by class: the zoom box (id 3) is
+  # an Edit too.
   $sb = Find-ChildByClass $main 'msctls_statusbar32'
   if ($sb -eq [IntPtr]::Zero) { return [IntPtr]::Zero }
-  return Find-ChildByClass $sb 'Edit'
+  return [W.U32]::GetDlgItem($sb, 1)
+}
+
+function Find-ZoomBox([IntPtr]$main) {
+  # Control id 3 (kIdZoom, src/ui/StatusBar.cpp).
+  $sb = Find-ChildByClass $main 'msctls_statusbar32'
+  if ($sb -eq [IntPtr]::Zero) { return [IntPtr]::Zero }
+  return [W.U32]::GetDlgItem($sb, 3)
 }
 
 function Get-WheelLines {
@@ -659,15 +669,12 @@ switch ($Action) {
     Write-Output ($obj | ConvertTo-Json -Compress)
   }
   'zoom-readout' {
-    # #254: the status bar's zoom readout, a STATIC child of the status bar with control
-    # id 3 (kIdZoom, src/ui/StatusBar.cpp). It reports the value the readout was set to,
-    # not pixels. A missing window, bar or control reports present=false with exit 0.
+    # #254: the status bar's zoom readout, the zoom box (an Edit since the zoom became
+    # editable) with control id 3 (kIdZoom, src/ui/StatusBar.cpp). It reports the text the
+    # box shows, not pixels. A missing window, bar or control reports present=false, exit 0.
     $h = Get-LitePdfHwnd
     $zoom = [IntPtr]::Zero
-    if ($h -ne [IntPtr]::Zero) {
-      $sb = Find-ChildByClass $h 'msctls_statusbar32'
-      if ($sb -ne [IntPtr]::Zero) { $zoom = [W.U32]::GetDlgItem($sb, 3) }
-    }
+    if ($h -ne [IntPtr]::Zero) { $zoom = Find-ZoomBox $h }
     if ($zoom -eq [IntPtr]::Zero) {
       Write-Output '{"present":false,"text":""}'
       exit 0
@@ -763,6 +770,19 @@ switch ($Action) {
     [void][W.U32]::SendMessage($edit, $WM_SETTEXT, [IntPtr]::Zero, [string]$Arg1)
     Post-Key $edit 0x0D
     Write-Host "Posted page-box-go $Arg1 to HWND 0x$($edit.ToInt64().ToString('X8'))"
+  }
+  'zoom-box-set' {
+    # Type <text> into the status-bar zoom box and press Enter in it, as page-box-go does
+    # for the page box. The box's subclass commits on VK_RETURN.
+    if (-not $Arg1) { Write-Error "Usage: zoom-box-set <text>"; exit 1 }
+    $h = Get-LitePdfHwnd
+    if ($h -eq [IntPtr]::Zero) { Write-Error "litepdf window not found"; exit 1 }
+    $zoom = Find-ZoomBox $h
+    if ($zoom -eq [IntPtr]::Zero) { Write-Error "zoom box not found"; exit 1 }
+    $WM_SETTEXT = 0x000C
+    [void][W.U32]::SendMessage($zoom, $WM_SETTEXT, [IntPtr]::Zero, [string]$Arg1)
+    Post-Key $zoom 0x0D
+    Write-Host "Posted zoom-box-set $Arg1 to HWND 0x$($zoom.ToInt64().ToString('X8'))"
   }
   'find-text' {
     # Set the find bar's query: WM_SETTEXT on its EDIT child, as page-box-go does for the

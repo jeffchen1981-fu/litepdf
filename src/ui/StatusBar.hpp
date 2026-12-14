@@ -2,7 +2,7 @@
 
 // ui::StatusBar -- PR-B: a msctls_statusbar32 docked at the bottom of
 // MainWindow, hosting the page indicator, the go-to-page input and the zoom
-// readout (#57).
+// box (#57; editable since the zoom input was added).
 //
 // Single part, children at fixed offsets -- no SB_SETPARTS. MainWindow owns
 // positioning: it asks for height_px() in on_layout, reserves that much at the
@@ -44,6 +44,11 @@ public:
     // The owner returns the canvas's own result, and the box hands that back
     // to the sender -- so a WM_MOUSEHWHEEL keeps the canvas's TRUE (#56).
     using OnWheel = std::function<LRESULT(UINT msg, WPARAM, LPARAM)>;
+    // A zoom was committed in the zoom box: `pct` is a DocumentView::zoom_pct()
+    // value (1.0 is 100%), parsed by detail::parse_zoom_input and NOT clamped --
+    // DocumentView::set_zoom_pct clamps, and the owner's set_zoom() then shows
+    // the value it landed on.
+    using OnZoom = std::function<void(float pct)>;
 
     StatusBar(HINSTANCE hInstance, HWND parent);
     ~StatusBar();
@@ -85,7 +90,8 @@ public:
 
     // Show the magnification (#57). `pct` is DocumentView::zoom_pct(): 1.0 is
     // "100%". Skips the write and the repaint when the formatted text has not
-    // changed, so callers may call it on every render completion.
+    // changed, so callers may call it on every render completion. Like
+    // set_page, it does not clobber a number the reader is typing into the box.
     void set_zoom(float pct);
 
     // No document (last tab closed): clear all three children and disable the box.
@@ -99,6 +105,8 @@ public:
     // reaches this control's WM_KEYDOWN and the status bar cannot claim it on
     // its own. The IDM_FIND_CLOSE arm in Task 5 asks this question instead.
     bool page_box_has_focus() const;
+    // The same for the zoom box, which ESC hands back to the canvas the same way.
+    bool zoom_box_has_focus() const;
 
     // #48: the box can take a page number -- the box exists and a document
     // with at least one page is showing. Read from the state set_page() and
@@ -115,6 +123,7 @@ public:
     void set_on_goto(OnGoto cb);
     void set_on_focus_out(OnFocusOut cb);
     void set_on_wheel(OnWheel cb);
+    void set_on_zoom(OnZoom cb);
 
 private:
     std::unique_ptr<Impl> impl_;
