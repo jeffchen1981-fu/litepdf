@@ -479,6 +479,63 @@ TEST_CASE("SearchSession extract and search take turns on the pool",
            first4 == std::vector<std::string>{"s", "x", "s", "x"}));
 }
 
+namespace {
+
+// Forwards to a real dispatcher and logs what a test cannot see from outside
+// the session: each task's start on its worker, and each discard() call with
+// the count it removed. The log is shared, so a task -- or the dispatcher,
+// leaked on a timeout (A3) -- can outlive the test's scope.
+class RecordingDispatcher final : public ISearchDispatcher {
+public:
+    struct Log {
+        std::atomic<int>         started{0};   // tasks whose run has begun
+        mutable std::mutex       m;
+        std::vector<std::size_t> discards;     // each discard()'s result, in call order
+
+        std::size_t discard_calls() const {
+            std::lock_guard<std::mutex> g(m);
+            return discards.size();
+        }
+        std::size_t discarded_since(std::size_t first_call) const {
+            std::lock_guard<std::mutex> g(m);
+            std::size_t n = 0;
+            for (std::size_t i = first_call; i < discards.size(); ++i) n += discards[i];
+            return n;
+        }
+    };
+
+    explicit RecordingDispatcher(ISearchDispatcher& inner)
+        : inner_(inner), log_(std::make_shared<Log>()) {
+        // discard() runs inside ~SearchSession, which must not throw: no
+        // allocation there.
+        log_->discards.reserve(64);
+    }
+
+    const std::shared_ptr<Log>& log() const { return log_; }
+
+    void submit(Task t) override {
+        std::function<void()> run = std::move(t.run);
+        t.run = [log = log_, run = std::move(run)] {
+            log->started.fetch_add(1, std::memory_order_acq_rel);
+            run();
+        };
+        inner_.submit(std::move(t));
+    }
+
+    std::size_t discard(const std::weak_ptr<void>& owner) override {
+        const std::size_t n = inner_.discard(owner);
+        std::lock_guard<std::mutex> g(log_->m);
+        log_->discards.push_back(n);
+        return n;
+    }
+
+private:
+    ISearchDispatcher&   inner_;
+    std::shared_ptr<Log> log_;
+};
+
+}  // namespace
+
 // Production runs ThreadPoolDispatcher(2), and a session is two owners (D8),
 // so both workers can be on one session at once (spec §3.3, R4). Step 3 of
 // ~SearchSession must then wait for the in-flight task of EACH owner. The
@@ -493,11 +550,16 @@ TEST_CASE("SearchSession extract and search take turns on the pool",
 // dropped counter, since the search's task cannot finish before the build
 // releases the lock, and the extractor's task touches only its shared state
 // after that.
+//
+// No gate opens before the destructor's two discards (Step 2) are logged:
+// Step 1's epoch bumps precede them, so the parked build can never resume
+// under its own epoch, store, and let a second build start.
 TEST_CASE("SearchSession extract with two workers the destructor waits for both in-flight tasks",
           "[search][extract][threads]") {
     using litepdf::test_kit::Events;
     using litepdf::test_kit::Gate;
     using litepdf::test_kit::GateGuard;
+    using litepdf::test_kit::poll_until;
 
     // Heap-owned so a spinning destructor's reach can be leaked (A3).
     auto gs_owner = std::make_shared<Gate>();   // the search's task parks here
@@ -510,7 +572,9 @@ TEST_CASE("SearchSession extract with two workers the destructor waits for both 
     Events& ev = *ev_owner;
     auto doc_owner  = std::make_unique<Document>(open_search_fixture());
     auto pool_owner = std::make_unique<ThreadPoolDispatcher>(2);
-    std::unique_ptr<SearchSession> s = std::make_unique<SearchSession>(*doc_owner, *pool_owner);
+    auto rec_owner  = std::make_unique<RecordingDispatcher>(*pool_owner);
+    const std::shared_ptr<RecordingDispatcher::Log> log = rec_owner->log();
+    std::unique_ptr<SearchSession> s = std::make_unique<SearchSession>(*doc_owner, *rec_owner);
     GateGuard guard(gs, gx);   // after `s`: opens both before a REQUIRE failure destroys it
 
     // Every build is counted; only the first parks.
@@ -538,7 +602,7 @@ TEST_CASE("SearchSession extract with two workers the destructor waits for both 
         REQUIRE(ev.wait_for("B"));
     };
 
-    Gate* first  = nullptr;   // opened once the delete has had 200 ms
+    Gate* first  = nullptr;   // opened once the destructor's discards are logged
     Gate* second = nullptr;   // if set, opened 200 ms after `first`
     SECTION("the extractor's task is released first") {
         park_both();
@@ -554,24 +618,31 @@ TEST_CASE("SearchSession extract with two workers the destructor waits for both 
         s->start_extraction(1, 0, 6, {}, 0);
         REQUIRE(ev.wait_for("B"));
         s->set_query(L"Lorem", SearchSession::Flags{});
-        // The pool's other worker now takes the search's first task, which
-        // waits on scan_mtx. Nothing in src marks that wait (after_reset_hook
-        // fires on this thread, before any submit), so give it a settle time.
-        // A worker that has not got there yet only makes this run weaker: the
-        // destructor then discards the search's tasks instead.
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        // The pool runs one task per owner, and the extractor's owner is in
+        // flight (parked), so the second task to start is the search's first,
+        // on the other worker (ThreadPoolDispatcher::worker_loop pops it, then
+        // calls its run). Its next step is check #1 and then scan_mtx, which
+        // the parked build holds. Unproven: the microseconds from the start to
+        // the lock wait; a task still before the lock when the destructor
+        // bumps the epoch returns at check #1 instead, still in flight.
+        REQUIRE(poll_until([&] { return log->started.load() >= 2; }));
         first = &gx;
     }
 
-    auto              destroyed = std::make_shared<std::promise<void>>();
-    std::future<void> done      = destroyed->get_future();
-    SearchSession*    raw       = s.release();
+    const std::size_t calls_before = log->discard_calls();
+    auto              destroyed    = std::make_shared<std::promise<void>>();
+    std::future<void> done         = destroyed->get_future();
+    SearchSession*    raw          = s.release();
     std::thread t([raw, destroyed] {
         delete raw;
         destroyed->set_value();
     });
     const bool early =
         done.wait_for(std::chrono::milliseconds(200)) == std::future_status::ready;
+    // Step 2's two discards, one per owner, follow Step 1's epoch bumps. No
+    // REQUIRE while `t` is joinable: a miss is checked below.
+    const bool discarded = poll_until(
+        [&] { return log->discard_calls() >= calls_before + 2; }, std::chrono::seconds(5));
     first->open();
     bool early_second = false;
     if (second) {
@@ -589,12 +660,17 @@ TEST_CASE("SearchSession extract with two workers the destructor waits for both 
         t.detach();
         (void)doc_owner.release();
         (void)pool_owner.release();
+        (void)rec_owner.release();
     }
     CHECK_FALSE(early);          // both tasks were in flight
+    CHECK(discarded);
+    // 6 of the search's 7 tasks and 5 of the extractor's 6 were still
+    // queued: exactly one task of each owner was in flight.
+    CHECK(log->discarded_since(calls_before) == 11);
     CHECK_FALSE(early_second);   // the other owner's task was still parked
     CHECK(returned);
-    // The destructor's epoch bump and discard came before the parked build
-    // resumed, so no second build started.
+    // The destructor's epoch bumps came before the parked build resumed, so
+    // no second build started.
     CHECK(builds->load() == 1);
 }
 
@@ -652,10 +728,12 @@ TEST_CASE("SearchSession extract with two workers a task superseded while waitin
     s->start_extraction(1, 0, 6, {}, 0);
     REQUIRE(ev.wait_for("D"));
     // Check #1 is an atomic load right after at_delay, and scan_mtx comes
-    // next; no hook sits between them, so give the worker a settle time to
-    // pass check #1 and block on the lock. A worker that has not got there
-    // by the cancel returns at check #1 instead: the run is then weaker,
-    // never wrong.
+    // next; nothing observable sits between them (no src seam, by decision),
+    // so this is a settle time, not a proof. Under heavy load the worker may
+    // not have passed check #1 by the cancel: it then returns at check #1,
+    // and this run passes without exercising check #1b at all -- even on a
+    // build that lacks it. That gap is bounded: check #3 still refuses any
+    // store, so a #1b regression costs one wasted build, never a stale span.
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     s->cancel_extraction();
     do_release();
