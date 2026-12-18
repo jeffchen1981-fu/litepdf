@@ -37,7 +37,9 @@ Spec gate (Full, routine):
   PR 2; the x clamp limited to choosing the page; `travel` filled by today's expression in one
   column.
 
-Issue: #167. Base: `ab2b332` (`origin/main`, Release 1.11.0; `src/` equal to `9df2f88`).
+Issue: #167. Base: `ab2b332` (`origin/main`, Release 1.11.0; `src/` equal to `9df2f88`). Code
+anchors are `ab2b332`'s. On `e556a7d` (#263) `DocumentView.cpp` moved: :260/:323/:513 are +1 and
+:561/:625/:698/:710/:720 are +30; each PR's plan re-anchors against its own base.
 Related records:
 - continuous-scroll spec `docs/superpowers/specs/2026-10-22-continuous-scroll-design.md` (#55: U3,
   §4.2, §4.6, §7.3);
@@ -427,26 +429,41 @@ The #98 slot becomes **row-wide in two columns** (one page otherwise). Five chan
    the slot then holds **every** page of the row (`DocumentView.cpp:698`, `:710` reset it after
    one page today); otherwise the left page's landing would make the right page's in-flight build
    fail rule 2 and be dropped. `text_wanted` is the worker's gate only. **Whether a page's text is
-   pending is per page**: `pending_text_page()` becomes `text_pending_for(page)`, backed by a
-   per-view set `text_pending` (at most the row's pages). A page **enters** it wherever today's
-   code stores `text_wanted = page` — both submit paths that attach `on_text`
-   (`DocumentView.cpp:561`, `:625`), so a text carried by a P0 is pending exactly as today. It
-   **leaves** it when `offer_text`/`text_for` takes that page's text. The whole set is **cleared**
-   wherever `text_wanted` becomes −1 for a reason other than a completed row (`:260`, `:323`,
-   `:513`, the row change of item 2, leaving two columns below). In one column the set holds at
-   most the current page and equals today's `text_wanted == page`, so one column is unchanged,
-   including today's residual: a text the worker skipped (rule 3) stays pending until the page
-   changes, and a press then builds it synchronously (#98 §3.4). Its two readers
+   pending is per page in two columns**: `pending_text_page()` becomes `text_pending_for(page)`.
+   **In one column it is exactly today's `text_wanted == page`** and the set below is not used:
+   today's text P0 goes to `visible_by_area.front()`, which can differ from the current page (the
+   pin, the top and bottom rules), so a set kept in one column would still hold a page that
+   today's code already treats as not pending. One column therefore keeps today's residual too: a
+   text the worker skipped (rule 3) stays pending until the page changes, and a press then builds
+   it synchronously (#98 §3.4).
+   In two columns it is backed by a per-view set `text_pending`, read and written on the UI thread
+   only (the worker reads `text_wanted` alone). Every two-column store is a current-row page
+   (item 4 and the fallback request only current-row pages), so the set holds at most the row's
+   pages. A page **enters** it wherever today's code stores `text_wanted = page` — both submit
+   paths that attach `on_text` (`DocumentView.cpp:561`, `:625`) — so a text carried by a P0 is
+   pending. The set records, per page, the submission that entered it. A page **leaves** when
+   `offer_text`/`text_for` takes that page's text, or when the worker ends that submission without
+   a text: `RenderRequest` gains `on_text_dropped`, called once when a request carrying `on_text`
+   skips or drops its text under rule 2, 3 or 4 (before or after the build; not under rule 1, the
+   engine stopping), and posted to the UI thread like `on_text`. A drop naming a submission other
+   than the page's current one changes nothing (a replaced request's late drop). Without the drop,
+   rule 3 — the left page's build skipped while the right page's P0 is still queued — would leave
+   the page pending until the row changes, the fallback would never request it, and a press would
+   build it synchronously. In one column `on_text_dropped` changes nothing. The whole set is
+   **cleared** wherever `text_wanted` becomes −1 for a reason other than a completed row (`:260`,
+   `:323`, `:513`, the row change of item 2, leaving two columns below). Its two readers
    (`PdfCanvasStrip.cpp:575`, `:953`) ask it for their own page. A row key cannot serve: with
    page 1's text pending it would report page 2 pending too.
-4. `SchedulePlan::text_on_p0` becomes the set of current-row pages in P0; the completion hook
+4. `SchedulePlan::text_on_p0` becomes, in two columns, the set of current-row pages in P0 (one
+   column: today's `visible_by_area.front()` when it is in P0); the completion hook
    (`PdfCanvasStrip.cpp:949`) fires for any page of the current row; `strip_after_change`'s fallback
    requests text for each current-row page missing from the slot.
 5. `StripRenderState::text_flag_` becomes one flag per page. `request_text` cancels the flags of
-   pages **outside the current row** (one column: every other page, today's behaviour, so
-   `test_strip_schedule.cpp:379`'s "page 5's request cancels page 4's" stays unedited).
-   `test_text_prefetch_view.cpp:231-251` asserts `pending_text_page()`; PR 3 rewrites it to
-   `text_pending_for` with the same expected values.
+   pages **outside the current row** and the page's own previous flag (one column: every earlier
+   flag, today's behaviour, so `test_strip_schedule.cpp:379`'s "page 5's request cancels page 4's"
+   stays unedited). `test_text_prefetch_view.cpp:231-251` asserts `pending_text_page()`; PR 3
+   rewrites it to `text_pending_for` with the same expected values, and adds the one-column case
+   that case never reaches (two text submissions without a page change, §5.3).
 
 **Leaving two columns.** Any change of `two_column()` (Two-Page off or on inside the strip, the
 strip left or entered) empties the slot and sets `text_wanted` to −1, whether or not the current
@@ -573,9 +590,17 @@ Canvas rig (`CanvasRig.hpp`, new `enter_two_column_strip` helper):
   request still passes rule 2; after page 2's `offer_text`, `text_wanted` is −1 and both pages
   answer `has_text_for`.
 - `text_pending_for(page)`: with page 2's text in flight, the fallback request for page 2 is not
-  submitted again; with page 1's text in flight and page 2's missing (its worker skipped text
-  under rule 3), the fallback **does** submit page 2, and a press on page 1 after both texts
-  landed leaves `sync_text_builds` unchanged.
+  submitted again; with page 1's text in flight and page 2's missing (its request ended with
+  `on_text_dropped` under rule 3), the fallback **does** submit page 2, and a press on page 1
+  after both texts landed leaves `sync_text_builds` unchanged.
+- Rule 3 drop (deterministic, engine with one worker or the view driven directly): page 2's
+  request ends with `on_text_dropped`; `text_pending_for(2)` is false and the next pass submits
+  page 2's text. A late drop naming a replaced submission leaves the newer entry pending.
+- Set cleared: page 2 entered (submitted with `on_text`, never offered), then the row changes:
+  `text_pending_for(2)` is false. Entered again, then Two-Page off inside the strip: false.
+- One column unchanged: text submissions for page A then page B with no page change give
+  `text_pending_for(A)` false and `text_pending_for(B)` true (today's `pending_text_page() == B`);
+  a drop for B leaves B pending.
 - Leaving two columns: with both texts of a row in the slot, Two-Page off inside the strip (same
   row) empties the slot and sets `text_wanted` −1; a late page-2 text completion is not offered;
   the next pass requests the current page's text once.
@@ -641,7 +666,9 @@ instead of `visible()` (PR 2); `navigate` without its horizontal pan (PR 2); the
 horizontal pan that hides the page (PR 2); the slot cleared on a spine crossing (PR 3);
 `text_wanted` reset after the first page of the row (PR 3); the extent candidate rows taken from
 `visible()` instead of rows with an on-screen page (PR 3); the pending check keyed by row instead
-of page (PR 3); the slot kept across a two → one column switch (PR 3); the top rule without its
+of page (PR 3); `on_text_dropped` ignored (PR 3); the set not cleared on a row change (PR 3); the
+set kept on leaving two columns (PR 3); the set used in one column (PR 3); the slot kept across a
+two → one column switch (PR 3); the top rule without its
 on-screen test (PR 2); the previous V kept as a range (PR 2); the snap restored in the Two-Page
 handler (PR 4).
 
