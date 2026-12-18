@@ -26,7 +26,8 @@ current page, text, selection, mode, menu): those are PRs 2–4.
 
 **Base:** `origin/main` at `e556a7d` (#261, #258 PR 1 merged). The spec commits were rebased onto
 it on `claude/issue-167-827ba9`. Neither merged PR touches this plan's files
-(`git diff --stat ab2b332 e556a7d` lists none of them). Code lines below are at `e556a7d`.
+(`git diff --stat ab2b332 e556a7d` shows only one line added to `tests/CMakeLists.txt`, which
+Task 1 locates by text, not by line). Code lines below are at `e556a7d`.
 
 ## Global Constraints
 
@@ -109,9 +110,13 @@ over these size lists × zooms `{0.25, 1.0 / 3.0, 1.0, 1.37, 2.0, 8.0}`:
 
 For each: `CHECK(l.total_height() == total)` and, with `std::mismatch` (never `CHECK(vec == vec)`
 on 10,000 entries, memory `reference_litepdf_catch2_large_buffer_output`), the first index where
-`l.top(i) != tops[i]` must be `page_count()`. Also, for 50 evenly spaced `y` in `[0, total)`:
-`position_at(y)`'s kind, page and fraction equal the #55 algorithm's (inline copy of today's
-`position_at`, `StripLayout.hpp:133-159`), and `y_of(position_at(y)) == ` today's `y_of` of it.
+`l.top(i) != tops[i]` must be `page_count()`. Also, for 50 evenly spaced `y` in `[0, total)`
+plus `y = -1`, `y = 0`, `y = total` and `y = total + 100` (the clamp and `nextafter` path):
+`position_at(y)`'s kind, page and fraction equal the #55 algorithm's with `==`, never `Approx`
+(inline copy of today's `position_at`, `StripLayout.hpp:133-159`), and
+`y_of(position_at(y)) == ` today's `y_of` of it. And for the same `y` values, `visible(y, y + h)`
+with `h` in `{1, 300, 2000}` equals the inline copy of today's `visible` (`:107-120`), `first` and
+`last` compared.
 
 - [ ] **Step 2: Run it on today's code**
 
@@ -156,7 +161,9 @@ Task 1's refactor is not committed yet), rebuild, re-run: PASS. Follow `mutation
   - `int row_count() const noexcept`
   - `int row_of(int page) const` — one column `page`; two columns `page == 0 ? 0 : (page + 1) / 2`
   - `StripRange row_pages(int row) const` — inclusive; a cover row or odd tail is `{p, p}`
-  - `double row_height(int row) const` — max of `h_pt * zoom` over the row's pages
+  - `double row_height(int row) const` — max of `h_pt * zoom` over the row's pages, the max
+    started from the row's **first page's** value (not from 0.0), so a NaN or a single page passes
+    through exactly as today's sum sees it
   - `top(i)` = the top of `row_of(i)`; `height(i)`, `width(i)` = page *i*'s own;
     `anchor(i) = top(i) − G` (unchanged formula)
   - `visible(y0, y1)` = first page of the first row whose `[top, top + row_h)` meets `[y0, y1)` to
@@ -199,7 +206,8 @@ Expected: does not compile (no three-argument constructor, no `row_count`).
 
 - [ ] **Step 3: Implement the column count and the row API**
 
-Rows from `columns`; the row height is the max over the row's pages; everything else is Task 1's
+Rows from `columns`; the row height is the max over the row's pages, started from its first
+page; everything else is Task 1's
 code reading rows.
 
 - [ ] **Step 4: Run the new tests and every strip suite**
@@ -247,7 +255,8 @@ Expected: PASS, the Task 1 probe included.
 - `"StripSchedule: to_set lists a range's pages"`: `to_set({2, 4}).pages == {2, 3, 4}`;
   `to_set({}).empty()`; `to_set({3, 3}).contains(3)` and `!contains(4)`.
 - `"StripSchedule: inferred travel is the #55 rule"`: `({5,5},{3,4})` → Up; `({0,3},{4,5})` →
-  Down; `({}, {3,4})` → Down (V empty); `({5,5}, {})` → Down.
+  Down; `({}, {3,4})` → Down (V empty); `({5,5}, {})` → **Up** (an empty P is `{0, -1}`, and
+  `-1 < 5`: today's expression, kept as is; the pass never reads travel when P is empty).
 - `"StripSchedule: a gap filled in V counts as a change"`: previous V `{2,4}`
   (`StripPageSet{{2, 4}}`), current V `{2,3,4}` → `plan.visible_changed`, and the
   `FakeSubmitter`'s `thumbnail_cancels` is 1. Same sets → not changed. Build it as
@@ -308,9 +317,11 @@ nearest prefetch page goes first"` and the split-set test must FAIL. Restore, re
 
 - [ ] **Step 1: Full suite, serial, from PowerShell**
 
-Record `& <ctest> --test-dir build -C Release -N` before Task 1 (on `e556a7d`) and now. Run
-`build\tests\Release\litepdf_unit_tests.exe` with no argument.
-Expected: every test passes; the count grew by exactly this plan's new cases.
+`ctest -N` gave **1152** on `45a808a` (main `e556a7d` plus docs). Now run the CI command,
+serially, from PowerShell:
+`& "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir build -C Release --output-on-failure`
+(running the exe directly is not the CI path: memory `reference_litepdf_ctest_ascii_test_names`).
+Expected: every test passes; the count is 1152 plus this plan's new cases.
 
 - [ ] **Step 2: Neutrality check on the diff**
 
@@ -322,7 +333,9 @@ see changes (spec §7 PR 1, "No").
 - [ ] **Step 3: PR**
 
 Push the branch and open the PR "Two-column strip (#167) PR 1/4: row model and page sets,
-behaviour unchanged". The body says PR 1 of 4 and refers to #167 without a closing keyword (the
-issue closes with PR 4). CI (`build-windows`: ctest + `smoke-test.ps1 -ExpectDev`) is the smoke
+behaviour unchanged". The body says PR 1 of 4, refers to #167 without a closing keyword (the
+issue closes with PR 4), and states the signature change (spec §4.5): `ScheduleInput.visible/prefetch/retain` are now
+`StripPageSet`, `previous_first_visible`/`previous_last_visible` became `previous_visible`, and
+`travel` is new; tests changed only how they build the input. CI (`build-windows`: ctest + `smoke-test.ps1 -ExpectDev`) is the smoke
 check: PR 1 touches no UI path a smoke row could see differently. Then the PR-merge gate (Full:
 the strip scheduler is ② cache correctness).
