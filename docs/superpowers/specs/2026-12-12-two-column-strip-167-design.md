@@ -441,15 +441,22 @@ The #98 slot becomes **row-wide in two columns** (one page otherwise). Five chan
    (item 4 and the fallback request only current-row pages), so the set holds at most the row's
    pages. A page **enters** it wherever today's code stores `text_wanted = page` — both submit
    paths that attach `on_text` (`DocumentView.cpp:561`, `:625`) — so a text carried by a P0 is
-   pending. The set records, per page, the submission that entered it. A page **leaves** when
-   `offer_text`/`text_for` takes that page's text, or when the worker ends that submission without
-   a text: `RenderRequest` gains `on_text_dropped`, called once when a request carrying `on_text`
-   skips or drops its text under rule 2, 3 or 4 (before or after the build; not under rule 1, the
-   engine stopping), and posted to the UI thread like `on_text`. A drop naming a submission other
-   than the page's current one changes nothing (a replaced request's late drop). Without the drop,
-   rule 3 — the left page's build skipped while the right page's P0 is still queued — would leave
-   the page pending until the row changes, the fallback would never request it, and a press would
-   build it synchronously. In one column `on_text_dropped` changes nothing. The whole set is
+   pending. In two columns both submit paths set `text_key` to the row key. Each text submission
+   takes the next value of a per-view serial; the set records, per page, the serial that entered
+   it, and `RenderRequest` carries it as `text_serial`. A page **leaves** when `offer_text`/
+   `text_for` takes that page's text, or when the worker ends that submission without a text:
+   `RenderRequest` gains `on_text_dropped(serial)`, called once on **every** exit of a request
+   carrying `on_text` that does not call `on_text` — a cancel checkpoint, a failed render, skip
+   rules 2–4 before or after the build, a gate refusal (`RenderEngine.cpp:189-192`), a build that
+   yields no text — except the engine stopping (rule 1), and posted to the UI thread like
+   `on_text`. A drop whose serial is not the page's current one changes nothing (a replaced
+   request's late drop). The UI handler, after removing the page, runs the fallback for it at once
+   (the completion hook's `request_text` call, `PdfCanvasStrip.cpp:953`), because the drop
+   arrives after that hook already saw the page pending (`on_complete` runs before
+   `maybe_deliver_text`, `RenderEngine.cpp:534-538`) and no later input may come. Without the
+   drop, rule 3 — the left page's build skipped while the right page's P0 is still queued — would
+   leave the page pending until the row changes, the fallback would never request it, and a press
+   would build it synchronously. In one column `on_text_dropped` changes nothing. The whole set is
    **cleared** wherever `text_wanted` becomes −1 for a reason other than a completed row (`:260`,
    `:323`, `:513`, the row change of item 2, leaving two columns below). Its two readers
    (`PdfCanvasStrip.cpp:575`, `:953`) ask it for their own page. A row key cannot serve: with
@@ -543,7 +550,9 @@ Pure headers:
   viewport tall enough to show the cover and row 1's top, `scroll_y = 0`, pan at the right end
   (page 0 not in `on_screen()`, page 2 in it) → current page 2, not 0. Last row = (left 1600 DIP
   tall, right 400), `vp_h` 300: End pins the left page (the right one lies above the viewport),
-  and the pinned page is in `on_screen()`.
+  and the pinned page is in `on_screen()`. Overlap, not area: rows above, last row = (left 280
+  tall, `0.2·vp_w` wide; right 200 tall, `0.75·vp_w` wide), `vp_h` 300: End pins the left page (an
+  area rule picks the right).
 - `PdfCanvas::switch_layout(Strip, 2, …)` from the rig leaves `strip_columns() == 2` before the
   first `strip_kick`, and a right-column page's `page_rect` is the two-column one.
 - Carry from a paged spread at Custom 200 % with held page 2 (`W > vp_w`) into two columns:
@@ -554,7 +563,9 @@ Pure headers:
   than the viewport lands with its left edge at x = 0. End: last row of equal heights → pins the
   last (right) page and pans it wholly on screen; last row (left 1600, right 400), `vp_h` 300 →
   pins the left page. A zoom ×4 after `navigate(2)` from Fit Width, and a resize narrowing the
-  viewport, leave the pinned page 2 in `on_screen()`.
+  viewport, leave the pinned page 2 in `on_screen()`. End with a last row 200 tall at `vp_h` 600,
+  then a resize to `vp_h` 300 (the top point kept, the last row now below the viewport): the pin
+  ends.
 - Current page: area rule; equal-height row → left; pan to the right column → right; bottom rule
   with only the last row's left column on screen → that left page; pin ends when a horizontal pan
   takes the pinned page off screen, kept when it stays on.
@@ -594,8 +605,11 @@ Canvas rig (`CanvasRig.hpp`, new `enter_two_column_strip` helper):
   `on_text_dropped` under rule 3), the fallback **does** submit page 2, and a press on page 1
   after both texts landed leaves `sync_text_builds` unchanged.
 - Rule 3 drop (deterministic, engine with one worker or the view driven directly): page 2's
-  request ends with `on_text_dropped`; `text_pending_for(2)` is false and the next pass submits
-  page 2's text. A late drop naming a replaced submission leaves the newer entry pending.
+  request ends with `on_text_dropped`; `text_pending_for(2)` is false and page 2's text is
+  submitted by the drop handler itself, with no further input or pass. A late drop naming a
+  replaced serial leaves the newer entry pending. A gate refusal and a cancelled render of a
+  request carrying `on_text` each call `on_text_dropped` once (engine test); the engine stopping
+  calls it never.
 - Set cleared: page 2 entered (submitted with `on_text`, never offered), then the row changes:
   `text_pending_for(2)` is false. Entered again, then Two-Page off inside the strip: false.
 - One column unchanged: text submissions for page A then page B with no page change give
@@ -666,7 +680,9 @@ instead of `visible()` (PR 2); `navigate` without its horizontal pan (PR 2); the
 horizontal pan that hides the page (PR 2); the slot cleared on a spine crossing (PR 3);
 `text_wanted` reset after the first page of the row (PR 3); the extent candidate rows taken from
 `visible()` instead of rows with an on-screen page (PR 3); the pending check keyed by row instead
-of page (PR 3); `on_text_dropped` ignored (PR 3); the set not cleared on a row change (PR 3); the
+of page (PR 3); `on_text_dropped` ignored, or its handler not running the fallback (PR 3); End by
+area instead of vertical overlap (PR 2); the pin kept after a resize leaves it vertically outside
+(PR 2); the set not cleared on a row change (PR 3); the
 set kept on leaving two columns (PR 3); the set used in one column (PR 3); the slot kept across a
 two → one column switch (PR 3); the top rule without its
 on-screen test (PR 2); the previous V kept as a range (PR 2); the snap restored in the Two-Page
