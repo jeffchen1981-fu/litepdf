@@ -154,3 +154,127 @@ TEST_CASE("StripLayout rows: one column is bit-identical to the #55 formula", "[
         check_identical({}, zoom);
     }
 }
+
+namespace {
+
+// Six pages, all 100 pt wide, two columns at zoom 1 -> rows [0] [1,2] [3,4] [5]:
+// tops 8, 216, 1024, 1532; total 1640.
+StripLayout six_pages_two_columns() {
+    return StripLayout({{100, 200}, {100, 800}, {100, 400}, {100, 300}, {100, 500}, {100, 100}},
+                       1.0, 2);
+}
+
+}  // namespace
+
+TEST_CASE("StripLayout rows: two columns pair the pages like the spread", "[ui][strip]") {
+    const StripLayout l = six_pages_two_columns();
+    CHECK(l.columns() == 2);
+    CHECK(l.row_count() == 4);
+    CHECK(l.row_pages(0).first == 0);
+    CHECK(l.row_pages(0).last == 0);
+    CHECK(l.row_pages(1).first == 1);
+    CHECK(l.row_pages(1).last == 2);
+    CHECK(l.row_pages(3).first == 5);
+    CHECK(l.row_pages(3).last == 5);
+    CHECK(l.row_of(0) == 0);
+    CHECK(l.row_of(1) == 1);
+    CHECK(l.row_of(2) == 1);
+    CHECK(l.row_of(3) == 2);
+    CHECK(l.row_of(5) == 3);
+    CHECK(StripLayout({{100, 200}}, 1.0).columns() == 1);
+}
+
+TEST_CASE("StripLayout rows: two-column tops and total", "[ui][strip]") {
+    const StripLayout l = six_pages_two_columns();
+    CHECK(l.top(0) == 8.0);
+    CHECK(l.top(1) == 216.0);
+    CHECK(l.top(2) == 216.0);
+    CHECK(l.top(3) == 1024.0);
+    CHECK(l.top(4) == 1024.0);
+    CHECK(l.top(5) == 1532.0);
+    CHECK(l.total_height() == 1640.0);
+    CHECK(l.height(2) == 400.0);
+    CHECK(l.row_height(1) == 800.0);
+    CHECK(l.row_height(2) == 500.0);
+    CHECK(l.anchor(2) == 208.0);
+}
+
+TEST_CASE("StripLayout rows: visible keeps the tall page beside a short one", "[ui][strip]") {
+    const StripLayout l = six_pages_two_columns();
+    // Below page 2's bottom (616) but inside page 1.
+    const StripRange a = l.visible(700, 800);
+    CHECK(a.first == 1);
+    CHECK(a.last == 2);
+    CHECK(l.visible(1016, 1024).empty());   // the gap between rows 1 and 2
+    const StripRange b = l.visible(1000, 1100);
+    CHECK(b.first == 1);
+    CHECK(b.last == 4);
+}
+
+TEST_CASE("StripLayout rows: positions inside a short page's empty space", "[ui][strip]") {
+    const StripLayout l = six_pages_two_columns();
+
+    const StripPos a = l.position_at(700);
+    CHECK(a.kind == StripPos::Kind::InPage);
+    CHECK(a.page == 1);
+    CHECK(a.fraction == (700.0 - 216.0) / 800.0);
+    CHECK(l.y_of(a) == Approx(700.0));
+
+    const StripPos b = l.position_at(1100);     // the right page is the tallest
+    CHECK(b.kind == StripPos::Kind::InPage);
+    CHECK(b.page == 4);
+    CHECK(b.fraction == 76.0 / 500.0);
+    CHECK(l.y_of(b) == Approx(1100.0));
+
+    const StripPos c = l.position_at(1020);
+    CHECK(c.kind == StripPos::Kind::InGapAfter);
+    CHECK(c.page == 2);
+    CHECK(c.fraction == 0.5);
+    CHECK(l.y_of(c) == Approx(1020.0));
+
+    // A position naming a short page measures by its row's height.
+    CHECK(l.y_of({StripPos::Kind::InPage, 2, 0.5}) == 616.0);
+    CHECK(l.y_of({StripPos::Kind::InPage, 3, 0.5}) == 1274.0);
+}
+
+TEST_CASE("StripLayout rows: equal heights name the left page", "[ui][strip]") {
+    const StripLayout l({{100, 100}, {100, 300}, {100, 300}}, 1.0, 2);
+    CHECK(l.position_at(l.top(1) + 10).page == 1);
+}
+
+TEST_CASE("StripLayout rows: an empty document has no rows", "[ui][strip]") {
+    const StripLayout l({}, 1.0, 2);
+    CHECK(l.total_height() == 0.0);
+    CHECK(l.row_count() == 0);
+    CHECK(l.visible(0, 100).empty());
+    const StripPos p = l.position_at(5);
+    CHECK(p.kind == StripPos::Kind::InGapAfter);
+    CHECK(p.page == -1);
+    CHECK(p.fraction == 0.0);
+}
+
+TEST_CASE("StripLayout rows: a one-page document is the cover row", "[ui][strip]") {
+    const StripLayout l({{100, 200}}, 1.0, 2);
+    CHECK(l.row_count() == 1);
+    CHECK(l.row_pages(0).first == 0);
+    CHECK(l.row_pages(0).last == 0);
+    CHECK(l.total_height() == 216.0);
+}
+
+TEST_CASE("StripLayout rows: a zero-height row", "[ui][strip]") {
+    const std::vector<StripPageSize> sizes{{100, 100}, {100, 0}, {100, 0}, {100, 100}};
+    const StripLayout two(sizes, 1.0, 2);       // rows [0] [1,2] [3]
+    CHECK(two.row_height(1) == 0.0);
+    const StripPos p = two.position_at(two.top(1));
+    CHECK(p.kind == StripPos::Kind::InGapAfter);
+    CHECK(p.page == 2);
+    CHECK(p.fraction == 0.0);
+    // visible() keeps the #55 search: a zero-height row whose top lies inside
+    // [y0, y1) counts, as a zero-height page does in one column today.
+    const StripRange v2 = two.visible(115, 117);
+    CHECK(v2.first == 1);
+    CHECK(v2.last == 2);
+    const StripRange v1 = StripLayout(sizes, 1.0).visible(115, 117);
+    CHECK(v1.first == 1);
+    CHECK(v1.last == 1);
+}
