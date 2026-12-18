@@ -38,6 +38,12 @@ Task 1 locates by text, not by line). Code lines below are at `e556a7d`.
   if `third_party\mupdf` is empty, junction it first per memory
   `reference_litepdf_build_test_commands`, "Building in a Claude worktree", and commit with
   `git add <paths>` (not `git commit -a`) while the junction exists.
+- **Every "Run" below means build first, then run.** The test exe does not compile anything: a
+  "does not compile" expectation is read from the build command's output, and a PASS read from a
+  stale exe proves nothing. Check the build's exit code and grep its log for ` error ` (thousands
+  of C4819/C4702 warnings are normal).
+- **Memory files** named below live in
+  `C:\Users\User\.claude\projects\C--Users-User-projects-litepdf\memory\`.
 - **Run tests serially, from PowerShell, at the worktree root:**
   `build\tests\Release\litepdf_unit_tests.exe "<[tags]>"`, or no argument for all. Never
   `ctest -j`.
@@ -120,7 +126,7 @@ with `h` in `{1, 300, 2000}` equals the inline copy of today's `visible` (`:107-
 
 - [ ] **Step 2: Run it on today's code**
 
-Build, run `build\tests\Release\litepdf_unit_tests.exe "StripLayout rows: one column*"`.
+Build, then run `build\tests\Release\litepdf_unit_tests.exe "StripLayout rows: one column*"`.
 Expected: PASS (it is a regression oracle; it must pass before the refactor).
 
 - [ ] **Step 3: Rebuild `StripLayout` on rows (one column only)**
@@ -189,7 +195,10 @@ columns → rows `[0] [1,2] [3,4] [5]`.
   `visible(1000, 1100)` is {1, 4}.
 - `"StripLayout rows: positions inside a short page's empty space"`: `position_at(700)` is
   `InPage{1, (700 − 216) / 800.0}`; `position_at(1100)` is `InPage{4, 76 / 500.0}` (right page
-  tallest); `position_at(1020)` is `InGapAfter{2, 0.5}`; `y_of` of each `== Approx(y)`.
+  tallest); `position_at(1020)` is `InGapAfter{2, 0.5}`; `y_of` of each `== Approx(y)`. And
+  `y_of` of a position naming a **short** page uses the row's height:
+  `y_of({StripPos::Kind::InPage, 2, 0.5}) == 616` (216 + 0.5 × 800; the page's own 400 gives
+  416), and `y_of({StripPos::Kind::InPage, 3, 0.5}) == 1274` (1024 + 0.5 × 500).
 - `"StripLayout rows: equal heights name the left page"`: heights `{100, 300, 300}` →
   `position_at(top(1) + 10).page == 1`.
 - Review Focus 2: `StripLayout({}, 1.0, 2)` → `total_height() == 0`, `row_count() == 0`,
@@ -197,12 +206,17 @@ columns → rows `[0] [1,2] [3,4] [5]`.
 - Review Focus 3: one page `{100, 200}` in two columns → `row_count() == 1`, `row_pages(0)` =
   {0, 0}, `total_height() == 216`.
 - Review Focus 4: heights `{100, 0, 0, 100}` in two columns → `row_height(1) == 0`;
-  `position_at(top(1))` is `InGapAfter{2, 0}`, and nothing divides by zero.
+  `position_at(top(1))` is `InGapAfter{2, 0}`, and nothing divides by zero. `visible(115, 117)`
+  is {1, 2}: `visible()` keeps today's search (`StripLayout.hpp:107-120`), which counts a
+  zero-height page whose top lies inside `[y0, y1)`; today's one column gives {1, 1} on the same
+  heights (assert that too). This is the search's rule, not the "intersects" wording of the spec:
+  changing it would change one column.
 
 - [ ] **Step 2: Run them to verify they fail**
 
-Run: `build\tests\Release\litepdf_unit_tests.exe "StripLayout rows: *"`
-Expected: does not compile (no three-argument constructor, no `row_count`).
+Run: `& "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" --build build --target litepdf_unit_tests --config Release`
+Expected: the build FAILS in `test_strip_layout_rows.cpp` (no three-argument constructor, no
+`row_count`).
 
 - [ ] **Step 3: Implement the column count and the row API**
 
@@ -261,15 +275,23 @@ Expected: PASS, the Task 1 probe included.
   (`StripPageSet{{2, 4}}`), current V `{2,3,4}` → `plan.visible_changed`, and the
   `FakeSubmitter`'s `thumbnail_cancels` is 1. Same sets → not changed. Build it as
   `ScheduleInput in = input({2, 4}); in.previous_visible = StripPageSet{{2, 4}};`.
-- Review Focus 5, `"StripSchedule: prefetch walks a split set in travel order"`: V `{4}`, P
-  `{1, 3}`, travel Up, `l1_capacity` 3, nothing resident → `submit_p1 == {3, 1}`; travel Down with
-  V `{0}`, P `{2, 5}` → `{2, 5}`. Build each from `input({4, 4})` (or `input({0, 0})`), then set
-  `in.prefetch = StripPageSet{{1, 3}}`, `in.travel` and `in.l1_capacity` directly.
+- Review Focus 5, `"StripSchedule: prefetch walks a split set in travel order"`, four cases,
+  each `l1_capacity` 3 and nothing resident, built as `ScheduleInput in = input(V);` then
+  `in.prefetch = StripPageSet{{...}}; in.travel = ...; in.l1_capacity = 3;`:
+  | V | P | travel | `submit_p1` |
+  |---|---|---|---|
+  | `{4, 4}` | `{1, 3}` | Up | `{3, 1}` |
+  | `{4, 4}` | `{1, 3}` | **Down** | `{1, 3}` |
+  | `{0, 0}` | `{2, 5}` | Down | `{2, 5}` |
+  | `{0, 0}` | `{2, 5}` | **Up** | `{5, 2}` |
+  The bold rows disagree with the old inference `p.last < v.first`, so a pass that ignores
+  `in.travel` (forced either way, or inferred from the sets) fails one of them.
 
 - [ ] **Step 2: Run them to verify they fail**
 
-Run: `build\tests\Release\litepdf_unit_tests.exe "StripSchedule: *"`
-Expected: does not compile (`StripPageSet`, `to_set`, `inferred_travel` undefined).
+Run: `& "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" --build build --target litepdf_unit_tests --config Release`
+Expected: the build FAILS in `test_strip_schedule.cpp` (`StripPageSet`, `to_set`,
+`inferred_travel` undefined).
 
 - [ ] **Step 3: Implement the types and the pass**
 
@@ -303,8 +325,11 @@ changed.
 
 - [ ] **Step 6: Mutation — travel must be read**
 
-Replace `in.travel == StripTravel::Up` in the submit loop with `false`: `"travelling up, the
-nearest prefetch page goes first"` and the split-set test must FAIL. Restore, rebuild, PASS.
+Three mutants, one at a time, each restored with the Edit tool before the next: replace
+`in.travel == StripTravel::Up` in the submit loop with (a) `false`, (b) `true`, (c)
+`p.pages.back() < v.pages.front()` (the old inference on sets, guarded for empty V). Each must
+make the split-set test FAIL; (a) also `"travelling up, the nearest prefetch page goes first"`.
+Restore, rebuild, PASS.
 
 - [ ] **Step 7: Commit**
 
@@ -327,7 +352,8 @@ Expected: every test passes; the count is 1152 plus this plan's new cases.
 
 `git diff origin/main --stat` lists only `StripLayout.hpp`, `StripSchedule.hpp`,
 `PdfCanvasImpl.hpp`, `PdfCanvasStrip.cpp`, the three test files and `tests/CMakeLists.txt` (plus
-the spec and this plan). No caller passes a column count. No CHANGELOG line: nothing a user can
+the spec and this plan). No production caller passes a column count (`rg "StripLayout\(" src` shows two-argument calls
+only); the three-argument calls are in `test_strip_layout_rows.cpp`. No CHANGELOG line: nothing a user can
 see changes (spec §7 PR 1, "No").
 
 - [ ] **Step 3: PR**
