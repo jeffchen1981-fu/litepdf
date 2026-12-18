@@ -204,10 +204,11 @@ ViewInput make_input(const StripLayout& layout, const std::vector<PageSize>& siz
     for (const auto& r : rest) by_area.push_back(r.second);
 
     ScheduleInput& in = out.in;
-    in.visible = v;
+    in.visible = litepdf::ui::to_set(v);
     in.visible_by_area = std::move(by_area);
-    in.prefetch = p;
-    in.retain = layout.visible(scroll_y - kVpH, scroll_y + 2 * kVpH);
+    in.prefetch = litepdf::ui::to_set(p);
+    in.travel = litepdf::ui::inferred_travel(v, p);
+    in.retain = litepdf::ui::to_set(layout.visible(scroll_y - kVpH, scroll_y + 2 * kVpH));
     in.scale = scale;
     in.invert = invert;
     in.l1_capacity = 5;
@@ -216,8 +217,7 @@ ViewInput make_input(const StripLayout& layout, const std::vector<PageSize>& siz
         const PageSize& s = sizes[static_cast<std::size_t>(page)];
         return litepdf::core::estimated_pixmap_bytes(s.width_pt, s.height_pt, scale);
     };
-    in.previous_first_visible = previous_v.first;
-    in.previous_last_visible = previous_v.last;
+    in.previous_visible = litepdf::ui::to_set(previous_v);
     out.v = v;
     out.p = p;
     return out;

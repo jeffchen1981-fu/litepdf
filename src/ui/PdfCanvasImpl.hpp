@@ -48,7 +48,7 @@ struct PageBitmapSet {
     std::uint64_t                      next_seq = 0;
     // V as of the last pass, so the next pass can tell whether V changed and the
     // queued thumbnails are to be cancelled (spec 5.2 step 4).
-    StripRange                         previous_visible;
+    StripPageSet                       previous_visible;
     // The render scale and polarity of the last pass. A change cancels every
     // Pending request and marks the Ready bitmaps stale (spec 5.2).
     float                              last_scale = 0;

@@ -107,18 +107,54 @@ inline StripRange prefetch_range(const StripLayout& l, double scroll_y, double v
     return p;
 }
 
+// A sorted, duplicate-free set of pages (#167 spec §4.5). The strip's sets are
+// contiguous in one column; in two columns V, P and retain can skip a column's
+// page, which a StripRange cannot hold.
+struct StripPageSet {
+    std::vector<int> pages;   // ascending, no duplicates
+
+    bool empty() const noexcept { return pages.empty(); }
+    std::size_t size() const noexcept { return pages.size(); }
+    bool contains(int page) const {
+        return std::binary_search(pages.begin(), pages.end(), page);
+    }
+};
+
+inline bool operator==(const StripPageSet& a, const StripPageSet& b) {
+    return a.pages == b.pages;
+}
+inline bool operator!=(const StripPageSet& a, const StripPageSet& b) { return !(a == b); }
+
+// Every page of r in order; empty for an empty range.
+inline StripPageSet to_set(StripRange r) {
+    StripPageSet s;
+    if (r.empty()) return s;
+    s.pages.reserve(static_cast<std::size_t>(r.last - r.first + 1));
+    for (int p = r.first; p <= r.last; ++p) s.pages.push_back(p);
+    return s;
+}
+
+// The #55 rule for the travel direction, read from contiguous V and P: P
+// above V means travelling up. Kept exactly, so one column's plans are
+// unchanged (#167 spec §4.5). An empty P gives Up when V starts past page 0;
+// the pass never reads the travel then.
+inline StripTravel inferred_travel(StripRange v, StripRange p) noexcept {
+    return !v.empty() && p.last < v.first ? StripTravel::Up : StripTravel::Down;
+}
+
 struct ScheduleInput {
-    StripRange visible;                 // V
+    StripPageSet visible;               // V
     std::vector<int> visible_by_area;   // V, the predicted current page first
-    StripRange prefetch;                // P, one viewport ahead in the travel direction
-    StripRange retain;                  // V plus one viewport each side
+    StripPageSet prefetch;              // P, one viewport ahead in the travel direction
+    StripPageSet retain;                // V plus one viewport each side
+    // The direction P lies in; P1 walks P nearest first along it.
+    StripTravel travel = StripTravel::Down;
     float scale = 0;
     bool invert = false;
     std::size_t l1_capacity = 0;
     std::size_t l1_budget = 0;
     std::function<std::size_t(int)> bytes_of;
-    int previous_first_visible = 0;
-    int previous_last_visible = -1;
+    StripPageSet previous_visible;      // V as of the previous pass
 };
 
 // Applied in member order; see the comment at the top of this file.
@@ -143,10 +179,8 @@ inline bool swept(const PageSlot& s) noexcept {
     return s.kind == PageStateKind::Pending && flag_set(s);
 }
 
-inline bool same_visible(StripRange v, int prev_first, int prev_last) noexcept {
-    const StripRange prev{prev_first, prev_last};
-    if (v.empty() || prev.empty()) return v.empty() == prev.empty();
-    return v.first == prev.first && v.last == prev.last;
+inline bool same_visible(const StripPageSet& v, const StripPageSet& prev) {
+    return v == prev;
 }
 
 }  // namespace strip_detail
@@ -155,9 +189,9 @@ inline bool same_visible(StripRange v, int prev_first, int prev_last) noexcept {
 inline SchedulePlan plan_strip_pass(const std::map<int, PageSlot>& slots,
                                     const ScheduleInput& in) {
     SchedulePlan plan;
-    const StripRange& v = in.visible;
-    const StripRange& p = in.prefetch;
-    const StripRange& retain = in.retain;
+    const StripPageSet& v = in.visible;
+    const StripPageSet& p = in.prefetch;
+    const StripPageSet& retain = in.retain;
 
     // spec 5.1 / 5.3 rule 5: no automatic retry. A P0 failure is forgotten once
     // the page is outside V; a P1 failure only when it enters V.
@@ -214,28 +248,28 @@ inline SchedulePlan plan_strip_pass(const std::map<int, PageSlot>& slots,
     // prefetching one page further each time; they are all counted before the
     // first submit, wherever they sit in P.
     if (!p.empty()) {
-        const std::size_t v_count = v.empty() ? 0 : static_cast<std::size_t>(v.last - v.first + 1);
+        const std::size_t v_count = v.size();
         std::size_t v_bytes = 0;
         if (in.bytes_of)
-            for (int page = v.first; page <= v.last; ++page) v_bytes += in.bytes_of(page);
+            for (int page : v.pages) v_bytes += in.bytes_of(page);
         std::size_t entries_free = in.l1_capacity > v_count ? in.l1_capacity - v_count : 0;
         std::size_t bytes_free = in.l1_budget > v_bytes ? in.l1_budget - v_bytes : 0;
 
-        // P sits on one side of V; above it means travelling up, nearest is P.last.
-        const bool upward = !v.empty() && p.last < v.first;
-        const int step = upward ? -1 : 1;
-        const int start = upward ? p.last : p.first;
-        const int end = upward ? p.first - 1 : p.last + 1;
+        // Nearest first along the travel: ascending pages travelling down,
+        // descending travelling up.
+        const bool upward = in.travel == StripTravel::Up;
         auto resident = [](PageStateKind k) {
             return k == PageStateKind::Pending || k == PageStateKind::Ready;
         };
-        for (int page = p.first; page <= p.last; ++page) {
+        for (int page : p.pages) {
             if (v.contains(page) || !resident(effective(page).kind)) continue;
             const std::size_t need = in.bytes_of ? in.bytes_of(page) : 0;
             entries_free = entries_free > 0 ? entries_free - 1 : 0;
             bytes_free = bytes_free > need ? bytes_free - need : 0;
         }
-        for (int page = start; page != end; page += step) {
+        const std::size_t count = p.size();
+        for (std::size_t k = 0; k < count; ++k) {
+            const int page = p.pages[upward ? count - 1 - k : k];
             if (v.contains(page)) continue;
             // Failed holds nothing; a resident page is already counted.
             if (effective(page).kind != PageStateKind::None) continue;
@@ -252,8 +286,7 @@ inline SchedulePlan plan_strip_pass(const std::map<int, PageSlot>& slots,
             plan.submit_p0.end())
         plan.text_on_p0 = in.visible_by_area.front();
 
-    plan.visible_changed =
-        !strip_detail::same_visible(v, in.previous_first_visible, in.previous_last_visible);
+    plan.visible_changed = !strip_detail::same_visible(v, in.previous_visible);
     return plan;
 }
 
