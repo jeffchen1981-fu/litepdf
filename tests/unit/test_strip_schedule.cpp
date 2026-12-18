@@ -60,17 +60,17 @@ private:
 // scale 1, no invert, L1 5 entries / 1 GiB, 1 MiB per page, previous V empty.
 ScheduleInput input(StripRange v, StripRange p = {}, StripRange retain = {0, 1000}) {
     ScheduleInput in;
-    in.visible = v;
+    in.visible = to_set(v);
     for (int i = v.first; i <= v.last; ++i) in.visible_by_area.push_back(i);
-    in.prefetch = p;
-    in.retain = retain;
+    in.prefetch = to_set(p);
+    in.retain = to_set(retain);
+    in.travel = inferred_travel(v, p);
     in.scale = 1.0f;
     in.invert = false;
     in.l1_capacity = 5;
     in.l1_budget = kGiB;
     in.bytes_of = [](int) { return kMiB; };
-    in.previous_first_visible = 0;
-    in.previous_last_visible = -1;
+    in.previous_visible = StripPageSet{};
     return in;
 }
 
@@ -169,8 +169,7 @@ TEST_CASE("StripSchedule: pages leaving V and P are cancelled and their flags se
     CHECK_FALSE(f1->load());
 
     ScheduleInput in = input({5, 6}, {}, {0, 10});
-    in.previous_first_visible = 0;
-    in.previous_last_visible = 1;
+    in.previous_visible = to_set({0, 1});
     const SchedulePlan plan = s.run_pass(in, out);
 
     CHECK(f0->load());
@@ -194,8 +193,7 @@ TEST_CASE("StripSchedule: a pending page whose flag was set outside is swept and
     out.submitted[0].flag->store(true);  // an outside cancel, no completion
 
     ScheduleInput in = input({0, 0});
-    in.previous_first_visible = 0;
-    in.previous_last_visible = 0;
+    in.previous_visible = to_set({0, 0});
     const SchedulePlan plan = s.run_pass(in, out);
 
     CHECK(plan.sweep == std::vector<int>{0});
@@ -220,8 +218,7 @@ TEST_CASE("StripSchedule: a P1 page entering V is promoted", "[ui][strip]") {
     CHECK(s.slot(1)->priority == 1);
 
     ScheduleInput in = input({1, 1});
-    in.previous_first_visible = 0;
-    in.previous_last_visible = 0;
+    in.previous_visible = to_set({0, 0});
     const SchedulePlan plan = s.run_pass(in, out);
 
     CHECK(p1_flag->load());
@@ -257,8 +254,7 @@ TEST_CASE("StripSchedule: a page that failed at P1 gets one P0 when it enters V,
         CHECK(s.slot(3)->kind == PageStateKind::Failed);
 
         ScheduleInput in = input({5, 5}, {}, {0, 10});
-        in.previous_first_visible = 3;
-        in.previous_last_visible = 3;
+        in.previous_visible = to_set({3, 3});
         const SchedulePlan left = s.run_pass(in, out);
         CHECK(has(left.fail_reset, 3));
         REQUIRE(s.slot(3) != nullptr);
@@ -292,8 +288,7 @@ TEST_CASE("StripSchedule: two quick scale changes keep the stale bitmap", "[ui][
     CHECK(is_stale(*s.slot(0), 3.0f, false));
 
     in.scale = 3.0f;
-    in.previous_first_visible = 0;
-    in.previous_last_visible = 0;
+    in.previous_visible = to_set({0, 0});
     s.run_pass(in, out);
     CHECK(s.slot(0)->kind == PageStateKind::Pending);
     CHECK(s.slot(0)->has_stale_bitmap);
@@ -308,15 +303,13 @@ TEST_CASE("StripSchedule: thumbnails are cancelled only when V changes", "[ui][s
     CHECK(first.visible_changed);
 
     ScheduleInput same = input({0, 1});
-    same.previous_first_visible = 0;
-    same.previous_last_visible = 1;
+    same.previous_visible = to_set({0, 1});
     const SchedulePlan second = s.run_pass(same, out);
     CHECK_FALSE(second.visible_changed);
     CHECK(out.thumbnail_cancels == 1);
 
     ScheduleInput moved = input({1, 2});
-    moved.previous_first_visible = 0;
-    moved.previous_last_visible = 1;
+    moved.previous_visible = to_set({0, 1});
     const SchedulePlan third = s.run_pass(moved, out);
     CHECK(third.visible_changed);
     CHECK(out.thumbnail_cancels == 2);
@@ -447,8 +440,7 @@ TEST_CASE("StripSchedule: an identical second pass adds no prefetch", "[ui][stri
     CHECK(first.submit_p1 == std::vector<int>{4});
 
     ScheduleInput again = input({0, 3}, {4, 5});
-    again.previous_first_visible = 0;
-    again.previous_last_visible = 3;
+    again.previous_visible = to_set({0, 3});
     const SchedulePlan second = s.run_pass(again, out);
     CHECK(second.submit_p1.empty());
     CHECK(second.submit_p0.empty());
@@ -509,8 +501,7 @@ TEST_CASE("StripSchedule: a page that failed at P0 and left V into P is prefetch
     FakeSubmitter out;
     s.slots()[4] = failed(0);
     ScheduleInput in = input({5, 5}, {4, 4}, {0, 10});
-    in.previous_first_visible = 4;
-    in.previous_last_visible = 4;
+    in.previous_visible = to_set({4, 4});
     const SchedulePlan plan = s.run_pass(in, out);
     CHECK(has(plan.fail_reset, 4));
     CHECK(plan.submit_p1 == std::vector<int>{4});
@@ -547,20 +538,86 @@ TEST_CASE("StripSchedule: a failed prefetch is not retried while it stays in P",
     CHECK(s.slot(1)->kind == PageStateKind::Failed);
 
     ScheduleInput again = input({0, 0}, {1, 1});
-    again.previous_first_visible = 0;
-    again.previous_last_visible = 0;
+    again.previous_visible = to_set({0, 0});
     const SchedulePlan second = s.run_pass(again, out);
     CHECK_FALSE(has(second.fail_reset, 1));
     CHECK(s.slot(1)->kind == PageStateKind::Failed);
     CHECK(submits_of_1() == 0);
 
     ScheduleInput entered = input({1, 1});
-    entered.previous_first_visible = 0;
-    entered.previous_last_visible = 0;
+    entered.previous_visible = to_set({0, 0});
     const SchedulePlan third = s.run_pass(entered, out);
     CHECK(has(third.fail_reset, 1));
     CHECK(third.submit_p0 == std::vector<int>{1});
     CHECK(submits_of_1() == 1);
     CHECK(out.submitted.back().page == 1);
     CHECK(out.submitted.back().priority == 0);
+}
+
+// #167 PR 1: page sets and explicit travel (spec §4.5 Types).
+
+TEST_CASE("StripSchedule: to_set lists a range's pages", "[ui][strip]") {
+    CHECK(to_set({2, 4}).pages == std::vector<int>{2, 3, 4});
+    CHECK(to_set({}).empty());
+    const StripPageSet one = to_set({3, 3});
+    CHECK(one.size() == 1);
+    CHECK(one.contains(3));
+    CHECK_FALSE(one.contains(4));
+}
+
+TEST_CASE("StripSchedule: inferred travel is the #55 rule", "[ui][strip]") {
+    CHECK(inferred_travel({5, 5}, {3, 4}) == StripTravel::Up);
+    CHECK(inferred_travel({0, 3}, {4, 5}) == StripTravel::Down);
+    CHECK(inferred_travel({}, {3, 4}) == StripTravel::Down);   // V empty
+    // An empty P is {0, -1} and -1 < 5: today's expression, kept as is. The
+    // pass never reads travel when P is empty.
+    CHECK(inferred_travel({5, 5}, {}) == StripTravel::Up);
+}
+
+TEST_CASE("StripSchedule: a gap filled in V counts as a change", "[ui][strip]") {
+    {
+        StripRenderState s;
+        FakeSubmitter out;
+        ScheduleInput in = input({2, 4});
+        in.previous_visible = StripPageSet{{2, 4}};
+        const SchedulePlan plan = s.run_pass(in, out);
+        CHECK(plan.visible_changed);
+        CHECK(out.thumbnail_cancels == 1);
+    }
+    {
+        StripRenderState s;
+        FakeSubmitter out;
+        ScheduleInput in = input({2, 4});
+        in.previous_visible = StripPageSet{{2, 3, 4}};
+        const SchedulePlan plan = s.run_pass(in, out);
+        CHECK_FALSE(plan.visible_changed);
+        CHECK(out.thumbnail_cancels == 0);
+    }
+}
+
+TEST_CASE("StripSchedule: prefetch walks a split set in travel order", "[ui][strip]") {
+    struct Case {
+        StripRange v;
+        std::vector<int> p;
+        StripTravel travel;
+        std::vector<int> want;
+    };
+    // The second and fourth cases disagree with the old inference
+    // p.last < v.first, so a pass that ignores in.travel fails one of them.
+    const Case cases[] = {
+        {{4, 4}, {1, 3}, StripTravel::Up, {3, 1}},
+        {{4, 4}, {1, 3}, StripTravel::Down, {1, 3}},
+        {{0, 0}, {2, 5}, StripTravel::Down, {2, 5}},
+        {{0, 0}, {2, 5}, StripTravel::Up, {5, 2}},
+    };
+    for (const Case& c : cases) {
+        StripRenderState s;
+        FakeSubmitter out;
+        ScheduleInput in = input(c.v);
+        in.prefetch = StripPageSet{c.p};
+        in.travel = c.travel;
+        in.l1_capacity = 3;
+        const SchedulePlan plan = s.run_pass(in, out);
+        CHECK(plan.submit_p1 == c.want);
+    }
 }
