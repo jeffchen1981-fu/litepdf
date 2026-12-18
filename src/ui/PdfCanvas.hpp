@@ -391,13 +391,12 @@ public:
     // the strip is not laid out.
     bool on_selection_drained(const std::vector<int>& pages, bool cleared);
 
-    // Put the painted selection on the clipboard (Edit > Copy): a live drag's,
-    // else the active view's. Touches the clipboard not at all when there is no
-    // selection.
-    void copy_selection_to_clipboard() const;
+    // The live drag's copy text, as selection_copy_text builds it (#168 spec 3.4): a
+    // stale gesture's range, which outgrew the committed selection. nullopt when there
+    // is no live selection. May throw std::bad_alloc; the caller catches (#258 D13).
+    std::optional<std::string> live_copy_text() const;
 
-    // Whether a live drag selection exists -- the one copy_selection_to_clipboard
-    // prefers. Part of Edit > Copy's enable state, which must match the dispatch.
+    // Whether a live drag selection exists -- the one live_copy_text prefers. Part of Edit > Copy's enable state, which must match the dispatch.
     bool has_live_selection() const noexcept;
 
 private:

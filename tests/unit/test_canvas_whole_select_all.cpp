@@ -13,7 +13,9 @@
 #include <vector>
 
 #include "CanvasRig.hpp"
+#include "core/SelectionRange.hpp"
 #include "core/TextSelection.hpp"
+#include "ui/Clipboard.hpp"
 #include "search_session_test_access.hpp"
 #include "ui/PendingCopy.hpp"
 #include "ui/detail/ExtractionDrain.hpp"
@@ -23,16 +25,20 @@ using namespace canvas_rig;
 using litepdf::core::PageSpan;
 using litepdf::core::SearchSessionTestAccess;
 using litepdf::core::TextSelection;
+using litepdf::ui::ClipboardWrite;
 using litepdf::ui::CopyAction;
+using litepdf::ui::CopyDecision;
 using litepdf::ui::CopyError;
 using litepdf::ui::CopyStep;
 using litepdf::ui::DrainResult;
 using litepdf::ui::LandedOutcome;
 using litepdf::ui::PendingCopy;
 using litepdf::ui::PostCoalescer;
+using litepdf::ui::begin_copy;
 using litepdf::ui::drain_every_view;
 using litepdf::ui::drain_extraction;
 using litepdf::ui::make_coalesced_poster;
+using litepdf::ui::write_clipboard_text;
 
 namespace {
 
@@ -41,6 +47,8 @@ constexpr const char* kStrip1000 = "tests/fixtures/strip-1000.pdf";
 constexpr const char* kPageSize  = "tests/fixtures/page-size.pdf";
 // One US Letter page with an empty content stream (plan ruling 6).
 constexpr const char* kBlank1    = "tests/fixtures/blank-1page.pdf";
+// Seven pages, all text.
+constexpr const char* kSearch    = "tests/fixtures/search.pdf";
 
 // strip-1000.pdf's line on page index i - 1.
 std::string T(int n) { return "Strip page " + std::to_string(n) + " of 1000."; }
@@ -343,4 +351,157 @@ TEST_CASE("PdfCanvas single page select all is unchanged", "[ui][canvas][selecti
     REQUIRE(rig.canvas().can_select_all());
     rig.canvas().select_all();
     CHECK_FALSE(rig.view().selection().has_value());
+}
+
+// ---- begin_copy (#258 D13/D15, spec 3.5) ----
+
+TEST_CASE("ExtractionDrain begin_copy waits for an incomplete selection then copies once",
+          "[ui][canvas][selection]") {
+    Rig rig(kWidth, kHeight, Layout::Single, kSearch, Dispatch::Deferred);
+    rig.enter_strip();
+
+    // A whole [0, 1] selection holding page 0's span only.
+    TextSelection sel;
+    sel.anchor = {0, {}};
+    sel.extent = {1, {}};
+    sel.mode   = litepdf::core::SelectMode::Chars;
+    sel.whole  = true;
+    const auto text0 = rig.view().text_for(0);
+    litepdf::core::SpanEnds ends;
+    REQUIRE(litepdf::core::span_ends(sel, 0, text0, ends));
+    sel.spans[0] = litepdf::core::materialize_span(text0, ends, sel.mode, true);
+    rig.view().set_selection(std::move(sel));
+    rig.view().start_extraction(0, {});   // exactly page 1 is queued
+
+    PendingCopy pc;
+    const auto start = begin_copy(rig.view(), pc, false, std::nullopt, 0);
+    CHECK(start.decision == CopyDecision::Wait);
+    CHECK(start.steps == std::vector<CopyStep>{{CopyAction::BeginWait}, {CopyAction::StartTimer}});
+    CHECK(pc.active());
+
+    rig.deferred().run_all();
+    const DrainResult r = drain_extraction(rig.view(), &pc, 10);
+    int writes = 0;
+    for (const CopyStep& st : r.steps) {
+        if (st.action == CopyAction::WriteClipboard) ++writes;
+    }
+    CHECK(writes == 1);
+    REQUIRE(rig.view().selection().has_value());
+    CHECK(rig.view().selection()->complete());
+    const std::string joined = litepdf::core::join_text(*rig.view().selection());
+    const std::string t0     = rig.view().selection()->span(0)->text_utf8;
+    const std::string t1     = rig.view().selection()->span(1)->text_utf8;
+    CHECK_FALSE(t1.empty());
+    CHECK(joined == t0 + "\r\n" + t1);
+}
+
+TEST_CASE("ExtractionDrain begin_copy does nothing while printing", "[ui][canvas][selection]") {
+    Rig rig(kWidth, kHeight, Layout::Single, kStrip1000, Dispatch::Deferred);
+    rig.enter_strip();
+    rig.canvas().select_all();   // incomplete: 1 of 1000 pages
+    REQUIRE(rig.view().selection().has_value());
+    REQUIRE_FALSE(rig.view().selection()->complete());
+
+    PendingCopy pc;
+    auto r = begin_copy(rig.view(), pc, true, std::nullopt, 0);
+    CHECK(r.decision == CopyDecision::Nothing);
+    CHECK(r.steps.empty());
+    CHECK_FALSE(pc.active());
+
+    rig.deferred().run_all();
+    drain(rig);
+    REQUIRE(rig.view().selection()->complete());
+    r = begin_copy(rig.view(), pc, true, std::nullopt, 0);
+    CHECK(r.decision == CopyDecision::Nothing);
+    CHECK(r.steps.empty());
+    CHECK_FALSE(pc.active());
+
+    // D15 holds for the live drag's text too.
+    r = begin_copy(rig.view(), pc, true, std::string("live"), 0);
+    CHECK(r.decision == CopyDecision::Nothing);
+}
+
+TEST_CASE("ExtractionDrain begin_copy copies a complete selection at once",
+          "[ui][canvas][selection]") {
+    Rig rig(kWidth, kHeight, Layout::Single, kStrip1000);
+    rig.enter_strip();
+    const auto text = rig.view().text_for(0);
+    litepdf::core::SelPoint first, last;
+    REQUIRE(text.full_range(first, last));
+    TextSelection sel;   // drag-shaped: one page, the page's own ends
+    sel.anchor = {0, first};
+    sel.extent = {0, last};
+    sel.mode   = litepdf::core::SelectMode::Chars;
+    litepdf::core::SpanEnds ends;
+    REQUIRE(litepdf::core::span_ends(sel, 0, text, ends));
+    sel.spans[0] = litepdf::core::materialize_span(text, ends, sel.mode, true);
+    rig.view().set_selection(std::move(sel));
+    REQUIRE(rig.view().selection()->complete());
+
+    PendingCopy pc;
+    const auto r = begin_copy(rig.view(), pc, false, std::nullopt, 0);
+    CHECK(r.decision == CopyDecision::CopyNow);
+    CHECK(r.text == litepdf::core::join_text(*rig.view().selection()));
+    CHECK(r.text == T(1));
+    CHECK(r.steps.empty());
+    CHECK_FALSE(pc.active());
+}
+
+TEST_CASE("ExtractionDrain begin_copy copies a stale gesture's live text",
+          "[ui][canvas][selection]") {
+    Rig rig(kWidth, kHeight, Layout::Single, kStrip1000);
+    rig.view().set_zoom_pct(0.4f);
+    rig.enter_strip();
+    rig.canvas().strip_navigate(3);
+
+    auto box_mid = [&](std::size_t page, const char* word) {
+        const Document doc = open_fixture(kStrip1000);
+        Document::SearchFlags flags;
+        flags.match_case = true;
+        flags.whole_word = true;
+        const auto hits = doc.page_hits(page, word, flags);
+        REQUIRE(hits.size() == 1);
+        const auto r = Access::strip_page_rect(rig.canvas(), static_cast<int>(page));
+        const double zoom = Access::strip_layout(rig.canvas()).zoom_pct();
+        const float px = (hits[0].ul_x + hits[0].ur_x) * 0.5f;
+        const float py = (hits[0].ul_y + hits[0].ll_y) * 0.5f;
+        return std::pair<int, int>{static_cast<int>(r.x + px * zoom),
+                                   static_cast<int>(r.y + py * zoom)};
+    };
+    const auto at = box_mid(3, "page");
+    const auto to = box_mid(4, "of");
+
+    Access::left_down(rig.canvas(), at.first, at.second);
+    Access::left_up(rig.canvas(), at.first, at.second);
+    Access::left_double(rig.canvas(), at.first, at.second);   // Words: commits the word
+    Access::mouse_move(rig.canvas(), to.first, to.second);
+    lose_capture_silently(rig.canvas());
+    REQUIRE(rig.canvas().has_live_selection());
+    REQUIRE(rig.view().selection().has_value());
+
+    PendingCopy pc;
+    const auto live = rig.canvas().live_copy_text();
+    REQUIRE(live.has_value());
+    const auto r = begin_copy(rig.view(), pc, false, live, 0);
+    CHECK(r.decision == CopyDecision::CopyNow);
+    CHECK(r.text == *live);
+    CHECK_FALSE(r.text.empty());
+    CHECK(r.text != litepdf::core::join_text(*rig.view().selection()));
+}
+
+TEST_CASE("ExtractionDrain begin_copy with no selection does nothing", "[ui][canvas][selection]") {
+    Rig rig(kWidth, kHeight, Layout::Single, kStrip1000);
+    rig.enter_strip();
+    REQUIRE_FALSE(rig.view().selection().has_value());
+    CHECK_FALSE(rig.canvas().live_copy_text().has_value());
+
+    PendingCopy pc;
+    const auto r = begin_copy(rig.view(), pc, false, std::nullopt, 0);
+    CHECK(r.decision == CopyDecision::Nothing);
+    CHECK(r.steps.empty());
+    CHECK_FALSE(pc.active());
+}
+
+TEST_CASE("Clipboard empty text touches nothing", "[ui][clipboard]") {
+    CHECK(write_clipboard_text(nullptr, "") == ClipboardWrite::Empty);
 }

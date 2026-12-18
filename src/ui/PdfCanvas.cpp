@@ -917,11 +917,9 @@ std::string PdfCanvas::selection_copy_text() const {
     return {};
 }
 
-void PdfCanvas::copy_selection_to_clipboard() const {
-    if (!impl_ || !impl_->view || !hwnd_) return;
-    const std::string text = selection_copy_text();
-    if (text.empty()) return;
-    set_clipboard_text(hwnd_, text);
+std::optional<std::string> PdfCanvas::live_copy_text() const {
+    if (!impl_ || !impl_->view || !has_live_selection()) return std::nullopt;
+    return litepdf::core::join_text(live_with_end_text());
 }
 
 bool PdfCanvas::has_live_selection() const noexcept {

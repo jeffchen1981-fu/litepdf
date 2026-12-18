@@ -1,6 +1,7 @@
 #include "ui/detail/ExtractionDrain.hpp"
 
 #include <cstdio>
+#include <new>
 #include <optional>
 #include <utility>
 
@@ -52,9 +53,19 @@ DrainResult drain_extraction(core::DocumentView& view, PendingCopy* pending,
             progress.landed = static_cast<int>(sel->spans.size());
             progress.total  = sel->hi_page() - sel->lo_page() + 1;
         }
-        out.steps = pending->landed({&view, view.selection_generation()}, out.outcome, progress,
-                                    now_ms);
-        fed = true;
+        // landed() allocates and can throw std::bad_alloc, and absorb_extracted() has already
+        // consumed the extractor's one-time terminal end. Letting the throw escape would skip
+        // step 4's clear and leave an incomplete selection that nothing extracts. So the feed
+        // is dropped (fed stays false) and step 4 runs: a Failed clears the selection, which
+        // bumps the generation, and the copy's next drain (the 100 ms timer) takes the
+        // backstop close tail.
+        try {
+            out.steps = pending->landed({&view, view.selection_generation()}, out.outcome,
+                                        progress, now_ms);
+            fed = true;
+        } catch (const std::bad_alloc&) {
+            out.steps.clear();
+        }
     }
 
     // 4. Only then clear. Complete-and-empty mirrors commit_live_selection: keeping an empty
@@ -68,6 +79,39 @@ DrainResult drain_extraction(core::DocumentView& view, PendingCopy* pending,
         view.clear_selection();
         out.cleared = true;
     }
+    return out;
+}
+
+CopyStart begin_copy(const core::DocumentView& view, PendingCopy& pending, bool print_running,
+                     std::optional<std::string> live_text, std::uint64_t now_ms) {
+    CopyStart out;
+    if (print_running) return out;      // D15: every branch, the live drag's included
+    if (pending.active()) return out;
+    if (live_text) {
+        if (live_text->empty()) return out;
+        out.decision = CopyDecision::CopyNow;
+        out.text     = std::move(*live_text);
+        return out;
+    }
+    const auto& sel = view.selection();
+    if (!sel) return out;
+    if (sel->complete()) {
+        try {
+            out.text = core::join_text(*sel);
+        } catch (const std::bad_alloc&) {
+            out.decision = CopyDecision::Error;
+            out.error    = CopyError::NoMemory;
+            out.text.clear();
+            return out;
+        }
+        if (out.text.empty()) return out;
+        out.decision = CopyDecision::CopyNow;
+        return out;
+    }
+    const CopyProgress progress{static_cast<int>(sel->spans.size()),
+                                sel->hi_page() - sel->lo_page() + 1};
+    out.steps    = pending.start({&view, view.selection_generation()}, false, progress, now_ms);
+    out.decision = CopyDecision::Wait;
     return out;
 }
 

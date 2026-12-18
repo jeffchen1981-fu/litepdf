@@ -12,6 +12,7 @@
 #include "core/SearchSession.hpp"
 #include "core/TabList.hpp"
 #include "core/Version.hpp"          // #60 build identity
+#include "ui/Clipboard.hpp"
 #include "ui/ColdStartTimer.hpp"
 #include "ui/PasswordDialog.hpp"  // Phase 8 Task 1
 #include "ui/password_retry.hpp"  // Phase 8 Task 1
@@ -2229,7 +2230,14 @@ LRESULT MainWindow::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                         SendMessageW(edit, WM_COPY, 0, 0);
                         return 0;
                     }
-                    if (canvas_) canvas_->copy_selection_to_clipboard();
+                    // Temporary (#258 PR 2 Task 4): Task 6 replaces this with begin_copy.
+                    if (canvas_) {
+                        if (auto t = canvas_->live_copy_text()) {
+                            litepdf::ui::write_clipboard_text(hwnd, *t);
+                        } else if (auto* v = active_view(); v && v->selection()) {
+                            litepdf::ui::write_clipboard_text(hwnd, litepdf::core::join_text(*v->selection()));
+                        }
+                    }
                     return 0;
                 case IDM_EDIT_SELECT_ALL:
                     if (HWND edit = focused_edit_control()) {

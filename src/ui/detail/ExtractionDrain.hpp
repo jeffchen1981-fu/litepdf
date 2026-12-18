@@ -6,6 +6,8 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
+#include <string>
 #include <vector>
 
 #include <windows.h>
@@ -29,6 +31,24 @@ struct DrainResult {
 // selection's cumulative progress; 4. only then clear the selection on CompleteEmpty or Failed;
 // 5. return. The caller performs `steps` after this returns, and shows any error box last.
 DrainResult drain_extraction(core::DocumentView& view, PendingCopy* pending, std::uint64_t now_ms);
+
+// #258 D13/D15, spec 3.5: what Ctrl+C does. Pure, so a unit test reaches every branch.
+enum class CopyDecision { Nothing, CopyNow, Wait, Error };
+
+struct CopyStart {
+    CopyDecision          decision = CopyDecision::Nothing;
+    std::string           text;                         // CopyNow
+    std::vector<CopyStep> steps;                        // Wait: PendingCopy::start's
+    CopyError             error = CopyError::NoMemory;  // Error
+};
+
+// In order: print_running -> Nothing (D15, every branch); a copy already waiting -> Nothing; a
+// live drag's text (`live_text`, a stale gesture's, which outgrew the committed selection) ->
+// CopyNow with it, Nothing if empty; no selection -> Nothing; a complete selection -> its
+// joined text (a bad_alloc -> Error), Nothing if empty, else CopyNow; otherwise Wait, with
+// `pending.start` called on this view's identity.
+CopyStart begin_copy(const core::DocumentView& view, PendingCopy& pending, bool print_running,
+                     std::optional<std::string> live_text, std::uint64_t now_ms);
 
 struct ViewDrain {
     core::DocumentView* view;
