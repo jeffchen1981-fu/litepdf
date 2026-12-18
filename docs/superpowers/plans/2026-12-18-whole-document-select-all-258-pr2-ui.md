@@ -53,7 +53,9 @@ Line numbers below are at `e556a7d`; re-check any cited line with `git grep -n` 
   -RedirectStandardError -Wait -PassThru`.
 - **Fixtures** (all exist): `strip-1000.pdf` (page index i holds `Strip page <i+1> of 1000.`),
   `page-size.pdf` (2 pages, no text), `search.pdf` (7 pages, all text), `rotation-marker.pdf`
-  (`kMarker`: page 1 has no text), `spread-pairs.pdf`.
+  (`kMarker`: page 1 has no text), `spread-pairs.pdf`. **New in Task 3:** `blank-1page.pdf` (one
+  US Letter page, empty content stream: the only one-page text-less document; `sample.svg` has
+  text and `sample.png` is refused at open).
 
 ## Plan rulings (what the spec and PR 1 leave to this plan, decided here)
 
@@ -74,20 +76,31 @@ Line numbers below are at `e556a7d`; re-check any cited line with `git grep -n` 
    `WM_USER_COPY_CANCEL(serial)` to the owner; `PendingCopy::cancel(serial)` ignores a serial that
    is not the live copy's. Nothing is destroyed inside the dialog's own procedure. The spec's D15
    point (Cancel never goes through the main window's `WM_COMMAND`) holds: the guard is on
-   `WM_COMMAND` only.
+   `WM_COMMAND` only. **Accepted races:** a completion drained before the posted Cancel arrives
+   wins (the clipboard is written, the Cancel's serial is then stale and ignored); a Cancel whose
+   `PostMessageW` fails (a full queue) does nothing, the dialog stays, and the reader can press
+   Cancel again or wait for the copy to end.
 5. **The 400 ms clock** is `GetTickCount64()`, passed into `PendingCopy` as `now_ms`; the threshold
    is `kCopyDialogDelayMs = 400`.
-6. **The D6 test document** (spec §5.2, "the plan decides"): `page-size.pdf` on the rig's default
-   **inline** dispatcher. Extraction then finishes inside `start_extraction`, so only `select_all()`'s
-   own drain can clear the selection: that is the completion step the test pins.
+6. **The D6 test document** (spec §5.2, "the plan decides" between a fixture and a rig-built
+   document): a **fixture**, `blank-1page.pdf`, generated in Task 3, on the rig's default **inline**
+   dispatcher. One page means zero extraction tasks: `SearchSession::start_extraction` records
+   `Completed` with no observer call (PR 1 ruling 6), so only `select_all()`'s own drain can clear
+   the selection. That is the completion step the test pins. (`page-size.pdf` has two pages, so its
+   one task takes the ordinary path: it stays as the no-text test's document.)
 7. **`OpenClipboard` is retried:** up to 5 attempts, 20 ms apart (at most 80 ms on the UI thread).
    A copy now shows a box on failure (D13), so one transient lock by another process must not.
 8. **Focus restore** is a runbook line only (spec §7). Note: a pending copy never starts with an
    EDIT focused (that Ctrl+C takes the edit-control branch), so the saved focus is the canvas, a
    pane, or a find-bar button.
 9. **D16 value for the smoke row:** `LITEPDF_EXTRACT_DELAY_MS = 10`. strip-1000 then needs at least
-   10 s of sleeps on the one extractor owner, against about 2.5 s without the hook, which makes
-   the "hook ignored" mutation killable by a lower-bound time check (Task 7).
+   10 s of sleeps on the one extractor owner, against about 2.5 s without the hook. Row 46 checks
+   that the copy dialog is **still present 3 s after the Copy** (Task 7 step 3b): with the hook the
+   copy cannot end before 10 s; without it the extraction has ended by then on this machine. A total
+   elapsed-time lower bound is not used: the probe calls between the Copy and the clipboard take
+   seconds of their own, so it would pass with the hook ignored. The kill is local-only (a slow CI
+   runner may still be extracting at 3 s without the hook); a survivor there is recorded, not a
+   failure.
 10. **The §7 Win32 checks** are settled by a probe step in Task 7 before the row is final; the
     plan says what to do for each answer.
 11. **CHANGELOG:** an `[Unreleased]` entry under `### Changed` (Task 7), per the ship convention for
@@ -102,10 +115,10 @@ Line numbers below are at `e556a7d`; re-check any cited line with `git grep -n` 
 | 3 | A MuPDF-side allocation failure becomes an empty span and `Completed` | **Accepted** as spec R11 (Task 7 adds it to §4). MuPDF reports out-of-memory as `FZ_ERROR_SYSTEM`, shared with I/O errors, and `TextPageAccess::build` is `noexcept` by design (#168 D7); the synchronous copy path (`TextPage::copy`, `Document.cpp:1211`) already behaves the same, so whole-document copy is no worse than a drag. |
 | 4 | `Failed` has no reason | **Ruling 3**: one message for all causes. |
 | 5 | `start_extraction` skips `current_page()`, not the page that holds a span | **Fixed** (Task 1): `DocumentView::start_extraction(int built_page, const std::vector<int>& visible)`. `select_all()` passes the page it built, so the skipped page is always the one with a span. It is the only start site. |
-| 6 | One FB2 tab can park both pool workers | **Accepted** inside R4/R5 (Task 7 adds a sentence to R4): the blocked worker waits for at most one page build under `scan_mtx`, the same bound R3 states for a tab close. |
+| 6 | One FB2 tab can park both pool workers | **Accepted** inside R4/R5 (Task 7 adds a sentence to R4): the blocked worker waits while the other holds `scan_mtx` for one page build, and that build first waits for its Scan hold, which `PriorityGate` bounds at `kScanAfterRenders` Render holds plus any Foreground holds (`src/core/PriorityGate.hpp`, the admission comment). |
 | 7 | `DocumentView::search()` exposes the raw extractor | **Narrowed for the UI**: `DocumentView::set_on_extraction_update` (Task 1) is the only extractor call `src/ui` makes besides `start_extraction`/`absorb_extracted` on the view. `search()` itself stays (find bar). Task 6 Step 9 checks it with `git grep`. |
 | 8 | PR 1 ruling 10 deferrals | Strip-1000 time: Row 19 prints it, the PR body records it (Task 7). `IsDialogMessageW`/`TranslateAcceleratorW`: ruling 10. Focus restore: ruling 8. Message number: ruling 1. Submit error text: ruling 2. |
-| 9 | The D16 env read is killed only by the smoke row | Task 7's row, with ruling 9's lower-bound check. |
+| 9 | The D16 env read is killed only by the smoke row | Task 7's row, with ruling 9's still-present-at-3-s check (step 3b). |
 
 ## #261/#262 check
 
@@ -115,6 +128,20 @@ open handlers, the message loop and the accelerator table are as the spec cites 
 shifted by about +13). The new zoom EDIT is a standard `Edit`, so Ctrl+C there takes the
 edit-control branch and never starts a pending copy. Smoke: `Start-StripLaunch` now posts Fit Width
 after open; the rows below use it unchanged.
+
+## Plan gate record (2026-12-18)
+
+Full tier, routine: Opus slot-1 on `0cd827a` (5 Important, fixed in `cd0153e`), then Codex
+gpt-6.1-terra@medium, gpt-6.2-sol@high and gpt-5.6-luna@max on `cd0153e`, fixes held until all
+three returned and applied here as one batch. Verified and fixed: the uninitialised
+`extraction_gate_`; the unsound Row 46 lower bound (now step 3b); the off-screen failure test's
+isolation; `select_all` committing before a throw; `CopyEffects` throws; commands allowed during
+the clipboard write (the `Closing` state); the narrowing braces; the print check before
+`live_copy_text`; the one-page zero-task test (`blank-1page.pdf`); mutation 6's honest scope; the
+new verb's checked post; `Stop-LitePDF` before the clipboard restore; the R4 bound; the null
+`tab_at`; the `CopyProgressDlg` call sites; the zero-page probe; a join-failure box test.
+Accepted with a ruling: the Cancel races (ruling 4). Adopted as a simplification, not a defect:
+`WM_ENDSESSION` cancels for both `wParam` values.
 
 ## Review Focus
 
@@ -191,9 +218,9 @@ after open; the rows below use it unchanged.
 
   class PendingCopy {
   public:
-      bool active() const noexcept;
-      bool allows_command() const noexcept;            // !active()
-      bool translates_accelerators() const noexcept;   // !active()
+      bool active() const noexcept;                    // Waiting
+      bool allows_command() const noexcept;            // Idle only (not Waiting, not Closing)
+      bool translates_accelerators() const noexcept;   // Idle only
       bool dialog_shown() const noexcept;
       std::uint32_t serial() const noexcept;           // the live copy's; 0 when idle
       CopyIdentity identity() const noexcept;
@@ -204,23 +231,29 @@ after open; the rows below use it unchanged.
       std::vector<CopyStep> cancel(std::uint32_t serial);
       std::vector<CopyStep> interrupted();
       std::vector<CopyStep> setup_failed();
+      void closed() noexcept;                          // Closing -> Idle; perform_copy_steps calls it
   };
 
   struct CopyEffects {                       // MainWindow implements it; tests fake it
+      // Every member is noexcept: a throw between begin_wait and enable_owner would leave the
+      // owner disabled. An implementation catches its own failures and reports them by result.
       virtual ~CopyEffects() = default;
-      virtual void begin_wait() = 0;         // save GetFocus, SetFocus(nullptr), disable owner
-      virtual bool start_timer() = 0;        // false: could not
-      virtual bool show_dialog() = 0;        // false: could not
-      virtual void update_progress(CopyProgress p) = 0;
-      virtual std::optional<CopyError> write_clipboard() = 0;
-      virtual void stop_timer() = 0;
-      virtual void enable_owner() = 0;
-      virtual void close_dialog() = 0;
-      virtual void restore_focus() = 0;
+      virtual void begin_wait() noexcept = 0;   // save GetFocus, SetFocus(nullptr), disable owner
+      virtual bool start_timer() noexcept = 0;  // false: could not
+      virtual bool show_dialog() noexcept = 0;  // false: could not (allocation included)
+      virtual void update_progress(CopyProgress p) noexcept = 0;
+      virtual std::optional<CopyError> write_clipboard() noexcept = 0;
+      virtual void stop_timer() noexcept = 0;
+      virtual void enable_owner() noexcept = 0;
+      virtual void close_dialog() noexcept = 0;
+      virtual void restore_focus() noexcept = 0;
   };
   // Runs `steps` in order. A start_timer or show_dialog that fails feeds setup_failed(), runs
-  // its steps, and drops the rest of the original steps. Never shows a box: returns the one error to show, which the caller
-  // shows LAST (D12 step 5) -- a write_clipboard error, else a ShowError step's.
+  // its steps, and drops the rest of the original steps. After the last step, a copy left
+  // Closing is closed() (so commands stay refused through WriteClipboard and the close tail:
+  // EmptyClipboard and EnableWindow send messages, and a sent message can re-enter). Never shows
+  // a box: returns the one error to show, which the caller shows LAST (D12 step 5) -- a
+  // write_clipboard error, else a ShowError step's.
   std::optional<CopyError> perform_copy_steps(PendingCopy& pc, std::vector<CopyStep> steps,
                                               CopyEffects& fx);
   ```
@@ -240,7 +273,10 @@ after open; the rows below use it unchanged.
   - `cancel(serial)`: the live serial → the close tail; otherwise nothing.
   - `interrupted()`: active → the close tail; idle → nothing.
   - `setup_failed()`: active → the close tail + `ShowError(CouldNotWait)`.
-  - Every ending returns to idle. `progress()` is the last `CopyProgress` given.
+  - States: `Idle`, `Waiting`, `Closing`. `start` goes Idle → Waiting; every ending goes Waiting →
+    `Closing` (so `active()` is false at once and a late `landed`/`cancel`/`interrupted` returns
+    nothing); `closed()` goes Closing → Idle. `start` is refused unless Idle. `progress()` is the
+    last `CopyProgress` given.
 
 - [ ] **Step 1: Write the tests** (one per spec §5.3 rule; `t0 = 1000`, a helper `close_tail(bool
   shown)` builds the expected tail):
@@ -265,16 +301,25 @@ after open; the rows below use it unchanged.
   - `PendingCopy each interruption cancels the copy`: one `SECTION` per spec §3.6 entry point
     (`WM_DESTROY`, `WM_QUERYENDSESSION`, `WM_ENDSESSION`, `WM_USER_OPEN_OK`, `WM_USER_OPEN_FAILED`,
     `WM_USER_PASSWORD_PROMPT`, `WM_DROPFILES`, tab close), each `interrupted()` == close tail and
-    idle after. (One function serves them all; the sections name the hooks Task 6 wires.)
+    `!active()` after, and idle once `closed()`. (One function serves them all; the sections name the hooks Task 6 wires.)
   - `PendingCopy setup failure closes and reports`.
+  - `PendingCopy commands stay refused until the close tail has run`: after `landed(id,
+    CompleteText, ...)`, `!active()` but `!allows_command()` and `!translates_accelerators()`,
+    and `start` is empty; after `closed()`, all three allow. And `perform_copy_steps` on those
+    steps leaves `allows_command()` true, with the fake recording that `allows_command()` was
+    false while its `write_clipboard` ran.
   - `PendingCopy perform shows a clipboard failure once and last`: a recording fake whose
     `write_clipboard` returns `ClipboardUnavailable`; `perform_copy_steps` on the `CompleteText`
     steps returns `ClipboardUnavailable`; the fake's call log ends with `restore_focus`.
   - `PendingCopy perform reports a failed extraction once`: `Failed` steps return `NoMemory`, and
     the fake recorded no `write_clipboard`.
+  - `PendingCopy perform shows a join failure once`: the fake's `write_clipboard` returns
+    `NoMemory` (MainWindow's `bad_alloc` from `join_text`): result `NoMemory`, and the steps hold
+    no `ShowError` (spec §5.3: a clipboard write failure and a `bad_alloc` each show one box).
   - `PendingCopy perform turns a failed timer into a setup failure`: fake `start_timer` returns
-    false; result `CouldNotWait`; `!pc.active()`; the log has `enable_owner` and `restore_focus`
-    after `begin_wait`.
+    false; result `CouldNotWait`; `!pc.active()` and `pc.allows_command()`; the log has
+    `enable_owner` and `restore_focus` after `begin_wait`. Same for a fake `show_dialog` that
+    returns false at the 400 ms tick.
 - [ ] **Step 2: Build; expect compile failures.**
 - [ ] **Step 3: Implement** `PendingCopy.cpp` to the sequences above.
 - [ ] **Step 4: Run** `"[ui][copy]"`. Expected: all pass.
@@ -294,6 +339,7 @@ after open; the rows below use it unchanged.
 - Modify: `tests/unit/CanvasRig.hpp:285-324, 506` (the dispatcher option)
 - Test: `tests/unit/test_canvas_cross_page_selection.cpp:136-175` (the tests at `:136` and `:166`), new
   `tests/unit/test_canvas_whole_select_all.cpp` (tag `[ui][canvas][selection]`; register it)
+- Create: `scripts/generate-blank-page-fixture.py`, `tests/fixtures/blank-1page.pdf` (ruling 6)
 
 **Interfaces:**
 - Consumes: Task 1's `start_extraction(built_page, visible)`; Task 2's types.
@@ -323,8 +369,9 @@ after open; the rows below use it unchanged.
      `stderr` line `litepdf: extraction completed with %zu of %d pages` (carry-over 1); else
      `Running`;
   3. if `pending && pending->active()`: `steps = pending->landed({&view,
-     view.selection_generation()}, outcome, {landed, total}, now_ms)`, where `landed` is
-     `spans.size()` and `total` is `hi - lo + 1` (both 0 with no selection);
+     view.selection_generation()}, outcome, {landed, total}, now_ms)`, where `landed` is the
+     selection's cumulative `static_cast<int>(view.selection()->spans.size())` (not this drain's
+     `pages`) and `total` is `hi - lo + 1` (both 0 with no selection);
   4. **then** `CompleteEmpty` or `Failed` → `view.clear_selection()` and `cleared = true`; a `Failed` that fed no
      active copy logs one `stderr` line `litepdf: whole-document text extraction failed` (R6);
   5. return.
@@ -338,8 +385,14 @@ after open; the rows below use it unchanged.
     3. `text_for(current)`; paged keeps today's early return when `full_range` fails; the strip
        does not (R8: the page gets an empty span). `page_span(..., true)` inside
        `try`/`catch (const std::bad_alloc&)` → return with no change;
-    4. `set_selection`;
-    5. strip only: `view->start_extraction(current, strip_visible_pages())`;
+    4. strip only, **before** committing anything: `visible = strip_visible_pages()` inside the
+       same `bad_alloc` catch as step 3 (return with no change);
+       then `set_selection`;
+    5. strip only: `view->start_extraction(current, visible)` inside `try`/`catch (...)`: on any
+       throw (`SearchSession::start_extraction`'s `discard()` runs outside its own `try`, and a
+       mutex can throw `std::system_error`), `view->clear_selection()` (which bumps the
+       generation and cancels), invalidate, and return, so no whole selection is left incomplete
+       with nothing extracting it;
     6. `drain_extraction(*view, nullptr, GetTickCount64())` once (D6);
     7. invalidate.
   - `bool on_selection_drained(const std::vector<int>& pages, bool cleared);` — invalidates and
@@ -371,12 +424,21 @@ after open; the rows below use it unchanged.
     `on_selection_drained({0}, false)` is true at the top of the strip; `on_selection_drained({900},
     false)` is false; `on_selection_drained({900}, true)` is true.
   - `PdfCanvas a failure far off screen still repaints the cleared highlight`: strip-1000,
-    `select_all()`; `before_build` throws `std::bad_alloc` on page 500; `run_all()`;
-    `r = drain_extraction(view, nullptr, 0)`: `r.outcome == Failed`, `r.cleared`, no selection, and
-    `on_selection_drained(r.pages, r.cleared)` is true although no page in `r.pages` is on screen.
-  - The `page_count() > 0` guard (spec §5.2) has no fixture: no document opens with zero pages
-    into a laid-out strip, and `can_select_all()` already refuses a strip that is not laid out. It
-    is a review item, recorded in the PR body.
+    `select_all()` at the top. First run the visible pages' tasks alone: D7 queues them first, so
+    `deferred().run(i)` for slots `i = 0 .. k - 1`, `k` the visible pages other than the built one
+    (a slot is never removed, so the index advances); drain once (those pages
+    land, `Running`). Then install `before_build` throwing `std::bad_alloc` on page 500, `run_all()`,
+    and `r = drain_extraction(view, nullptr, 0)`: every page in `r.pages` is past `visible().last`
+    (REQUIRE it, so the test isolates the `cleared` path), `r.outcome == Failed`, `r.cleared`, no
+    selection; `on_selection_drained(r.pages, false)` is false and
+    `on_selection_drained(r.pages, r.cleared)` is true.
+  - The `page_count() > 0` guard (spec §5.2): `generate-blank-page-fixture.py` also writes a
+    scratch zero-page PDF (`/Pages` with `/Kids []` `/Count 0`) to `%TEMP%`, not to
+    `tests/fixtures`. Try it once on the inline rig: if it opens and `enter_strip()` leaves
+    `can_select_all()` true, add `PdfCanvas strip select all on a zero-page document builds
+    nothing` (no selection, no queued task) and commit the fixture; otherwise the guard is
+    unreachable from a test (the open fails, or the strip is not laid out and `can_select_all()`
+    refuses) and stays a review item. Record which in the PR body.
   - `PdfCanvas a second select all on a whole document is a no-op`: `select_all()` twice; the
     generation is unchanged after the second, and `deferred().queued()` is still 999.
   - `PdfCanvas single page select all follows the page` (inline rig, `Layout::Single`, strip-1000):
@@ -405,18 +467,27 @@ after open; the rows below use it unchanged.
   - `ExtractionDrain a document with no text is cleared on completion` (`page-size.pdf`): after
     `select_all()` the selection exists and Copy would be enabled (`selection().has_value()`); run
     all; drain gives `CompleteEmpty` and the selection is gone.
-  - `PdfCanvas strip select all completes at build time` (**inline** rig, `page-size.pdf`, ruling 6):
-    after `select_all()` returns, there is no selection.
+  - `PdfCanvas strip select all completes at build time` (**inline** rig, `blank-1page.pdf`, ruling
+    6): `can_select_all()` is true; after `select_all()` returns, there is no selection.
+  - `ExtractionDrain a one-page whole selection completes with no task` (deferred rig,
+    `blank-1page.pdf`): set a whole `[0, 0]` selection with page 0's empty span directly,
+    `start_extraction(0, {})`: `deferred().queued() == 0`; drain gives `CompleteEmpty`, `cleared`,
+    and no selection (the zero-task path without `select_all`).
   - `PdfCanvas single page select all is unchanged` (inline rig, `Layout::Single`, `kMarker`, page 1):
     no selection, as today.
-- [ ] **Step 3: Build; expect compile failures.**
+- [ ] **Step 3: Write the fixture generator** `scripts/generate-blank-page-fixture.py`, by hand
+  like `generate-page-size-fixture.py` (standard library only, no timestamps, no `/ID`, xref
+  offsets from the bytes written): one page, `/MediaBox [0 0 612 792]`, an empty content stream.
+  Run `python -I scripts/generate-blank-page-fixture.py`; run it again and check the bytes are
+  identical. Also write the scratch zero-page PDF described above.
+- [ ] **Step 3b: Build; expect compile failures.**
 - [ ] **Step 4: Implement** `ExtractionDrain.{hpp,cpp}`, the rig option, `select_all`,
   `on_selection_drained`, `strip_visible_pages`. Update `select_all`'s and `can_select_all`'s
   header comments (the strip selects the document, #258 D3).
 - [ ] **Step 5: Run** `"[ui][canvas]"`, `"[ui][copy]"`, `"[core][view]"`. Expected: all pass.
 - [ ] **Step 6: Commit**
   ```
-  git add src/ui/detail/ExtractionDrain.hpp src/ui/detail/ExtractionDrain.cpp src/ui/PdfCanvas.hpp src/ui/PdfCanvas.cpp tests/unit/CanvasRig.hpp tests/unit/test_canvas_cross_page_selection.cpp tests/unit/test_canvas_whole_select_all.cpp CMakeLists.txt tests/CMakeLists.txt
+  git add src/ui/detail/ExtractionDrain.hpp src/ui/detail/ExtractionDrain.cpp src/ui/PdfCanvas.hpp src/ui/PdfCanvas.cpp tests/unit/CanvasRig.hpp tests/unit/test_canvas_cross_page_selection.cpp tests/unit/test_canvas_whole_select_all.cpp CMakeLists.txt tests/CMakeLists.txt scripts/generate-blank-page-fixture.py tests/fixtures/blank-1page.pdf
   git commit -m "feat: Select All in the strip selects the whole document (#258, PR 2/2)"
   ```
 
@@ -446,7 +517,8 @@ after open; the rows below use it unchanged.
   text → `CopyNow` with it (`Nothing` if empty); no selection → `Nothing`; `complete()` →
   `join_text` inside `try`/`catch (const std::bad_alloc&)` → `Error`, empty → `Nothing`, else
   `CopyNow`; otherwise `Wait` with `pending.start({&view, selection_generation()}, false,
-  {spans.size(), hi - lo + 1}, now_ms)`.
+  {static_cast<int>(spans.size()), hi - lo + 1}, now_ms)` (the cast: a `size_t` in a braced
+  `int` initialiser is a narrowing error).
 - Produces, in `Clipboard.hpp` (replaces `set_clipboard_text`):
   `enum class ClipboardWrite { Written, Empty, NoMemory, Unavailable };`
   `ClipboardWrite write_clipboard_text(HWND owner, std::string_view utf8) noexcept;` — empty text
@@ -536,7 +608,9 @@ after open; the rows below use it unchanged.
 
 **Interfaces:**
 - Consumes: everything above.
-- Adds to `MainWindow` (private): `std::shared_ptr<PostCoalescer> extraction_gate_`,
+- Adds to `MainWindow` (private): `std::shared_ptr<PostCoalescer> extraction_gate_ =
+  std::make_shared<PostCoalescer>();` (initialised in the class, as `search_update_gate_` is at
+  `MainWindow.hpp:269-270`),
   `PendingCopy pending_copy_`, `std::unique_ptr<CopyProgressDlg> copy_dlg_`,
   `HWND copy_saved_focus_ = nullptr`, `static constexpr UINT_PTR kCopyWaitTimer = 0xC0DF;`, and
   `void on_canvas_copy(); void drain_all_tabs(); void cancel_pending_copy();
@@ -554,16 +628,20 @@ after open; the rows below use it unchanged.
   the active one, `canvas_->on_selection_drained(pages, cleared)`; then `run_copy_steps(steps, view)`,
   keeping the first error. After the loop, `show_copy_error` for that error (D12 step 5).
 - [ ] **Step 3: Copy.** `IDM_EDIT_COPY`'s canvas branch calls `on_canvas_copy()`, which returns at
-  once without a canvas or an active view (a posted copy with no tab); then the live text
+  once without a canvas or an active view (a posted copy with no tab), **and while
+  `print_running_`** (D15: before `live_copy_text()` reads any page text; `begin_copy` keeps its own
+  check for the tests); then the live text
   (`canvas_->live_copy_text()` inside `try`/`catch (const std::bad_alloc&)` → `NoMemory` box),
   `begin_copy(*view, pending_copy_, print_running_, live, GetTickCount64())`; `CopyNow` →
   `write_clipboard_text`, mapping `NoMemory`/`Unavailable` to their boxes; `Error` → its box;
   `Wait` → `run_copy_steps(steps, view)`, then its error box if any.
 - [ ] **Step 4: The effects.** `begin_wait`: `copy_saved_focus_ = GetFocus(); SetFocus(nullptr);
   EnableWindow(hwnd_, FALSE);`. `start_timer`: `SetTimer(hwnd_, kCopyWaitTimer, 100, nullptr) != 0`.
-  `show_dialog`: make `copy_dlg_` with `pending_copy_.serial()`, `set_progress(pending_copy_.progress())`,
-  return `is_valid()` (reset it when invalid). `update_progress`: `copy_dlg_->set_progress` when
-  present. `write_clipboard`: `join_text(*view->selection())` in `try` (`bad_alloc` → `NoMemory`),
+  `show_dialog`: inside `try`/`catch (...)` (→ `false`), `copy_dlg_ =
+  std::make_unique<CopyProgressDlg>(hwnd_, WM_USER_COPY_CANCEL, pending_copy_.serial())`; when
+  `!is_valid()` reset it and return false; else `set_progress(p.landed, p.total)` with `p =
+  pending_copy_.progress()`, return true. `update_progress(p)`: `copy_dlg_->set_progress(p.landed, p.total)`
+  when present. `write_clipboard`: `join_text(*view->selection())` in `try` (`bad_alloc` → `NoMemory`),
   then `write_clipboard_text` mapped (`Written`/`Empty` → no error). `stop_timer`: `KillTimer`.
   `enable_owner`: `EnableWindow(hwnd_, TRUE)`. `close_dialog`: `copy_dlg_.reset()`.
   `restore_focus`: `SetFocus(copy_saved_focus_)` when `IsWindow`, then clear it.
@@ -584,10 +662,12 @@ after open; the rows below use it unchanged.
   `InitCommonControlsEx` gains `ICC_PROGRESS_CLASS`.
 - [ ] **Step 7: The interruptions** (spec §3.6): `cancel_pending_copy()` is
   `run_copy_steps(pending_copy_.interrupted(), nullptr)` (never an error). Call it first in
-  `WM_DESTROY`, `WM_QUERYENDSESSION`, `WM_ENDSESSION` (when `w`), `WM_USER_OPEN_OK`,
+  `WM_DESTROY`, `WM_QUERYENDSESSION`, `WM_ENDSESSION` (for both `wParam` values, outside the
+  existing `if (w)`, which keeps only `on_clean_exit`), `WM_USER_OPEN_OK`,
   `WM_USER_OPEN_FAILED`, `WM_USER_PASSWORD_PROMPT`, `WM_DROPFILES`, and in `on_tab_close_request`
-  when `pending_copy_.identity().view == tabs_->tab_at(index)->view.get()`, after the
-  `print_running_` check. One comment at `cancel_pending_copy` lists the sites and spec §3.6's
+  after the `print_running_` check, when `auto* t = tabs_->tab_at(index); t &&
+  pending_copy_.identity().view == t->view.get()` (`tab_at` returns null for a negative or stale
+  index; `close_tab` bounds-checks later). One comment at `cancel_pending_copy` lists the sites and spec §3.6's
   reason (a nested box on a disabled owner).
 - [ ] **Step 8: Build `litepdf` and run the whole unit suite.** Expected: links; all pass.
 - [ ] **Step 9: Debug read**: `git grep -n "take_extracted\|search().start_extraction\|search().cancel_extraction\|search().set_on_extraction_update" src/ui` prints nothing (carry-over 7).
@@ -609,7 +689,11 @@ after open; the rows below use it unchanged.
   - `copy-dialog-state` → one JSON line `{present, title, owner_enabled}`: `present` is a visible
     top-level `#32770` of litepdf's thread whose `GW_OWNER` is the main window and whose title
     starts with `Copying`; `owner_enabled` is `IsWindowEnabled(main)`.
-  - `copy-dialog-esc` → `Post-Key` `VK_ESCAPE` (0x1B) to that dialog; exit 2 when there is none.
+  - `copy-dialog-esc` → posts `WM_KEYDOWN`/`WM_KEYUP` `VK_ESCAPE` (0x1B) to that dialog and
+    checks both `PostMessageW` results; exit 2 when there is no dialog, exit 3 when a post fails
+    (unlike `send-cmd` and `Post-Key`, which discard the result: a lost Esc must not read as a
+    surviving mutant). Row 46's `send-cmd` calls stay as they are; each is followed by a state wait
+    (`tab-enum`) that fails on a lost post.
 
 - [ ] **Step 1: Add the verbs, build `litepdf`, and run the §7 probes** (ruling 10), wrapped, by hand
   on strip-1000 with `LITEPDF_EXTRACT_DELAY_MS=10`; record each answer in the PR body:
@@ -641,25 +725,29 @@ after open; the rows below use it unchanged.
      (read the id from `resources/MainMenu.rc.h`); wait for active 0.
   3. Select All, Copy; note the time; wait (5 s) for `copy-dialog-state.present`, else fail ("the
      copy dialog did not appear: the D16 hook or the 400 ms timer is broken").
+  3b. Sleep until 3 s after the Copy; `copy-dialog-state.present` is still true, else fail ("the
+     copy ended within 3 s: LITEPDF_EXTRACT_DELAY_MS was ignored"; ruling 9).
   4. `send-cmd` IDM_TAB_NEXT, then `copy-dialog-esc`.
   5. Wait (5 s) for `owner_enabled` and not `present`.
   6. `tab-enum` active is still 0; the clipboard is the marker.
-  7. Copy again; poll (60 s) until the clipboard differs from the marker; 1,000 lines as Row 19;
-     the time from step 3's Copy to now is at least 8 s (ruling 9: 1,000 x 10 ms of sleeps, minus
-     slack; kills "the D16 hook ignored").
+  7. Copy again; poll (60 s) until the clipboard differs from the marker; 1,000 lines as Row 19.
   8. `send-cmd` IDM_TAB_NEXT; wait for active 1; put a fresh marker on the clipboard (tab 1 holds the
      same text as tab 0, so step 7's text cannot tell a cancelled copy from a finished one); Select
      All, Copy; wait for `present`; `Send-ForwardedFile` search.pdf; wait (10 s) for `owner_enabled`
      and not `present`; the clipboard still equals the fresh marker; `tab-enum` count is 3 (spec: a
      second instance's open cancels, through `WM_USER_OPEN_OK`). Under mutation 9 either the wait
      times out or a copy that survived finishes and overwrites the marker: both fail the step.
-  `Stop-LitePDF` at the end.
+  `Stop-LitePDF` at the end, and **first** in the `finally`, before the clipboard is restored: on a
+  failure path a copy may still be waiting, and it would overwrite the restored clipboard when it
+  ends.
 - [ ] **Step 5: Runbook lines** in `docs/SMOKE-MANUAL-RUNBOOK.md` (spec §5.4): a real Ctrl+Tab
   during the wait does nothing; focus returns to where it was (a pane, the canvas); Alt+Tab away and
   back while the dialog shows; F11 with the dialog showing; and the probe pair from Step 1 if it is
   runbook-only.
-- [ ] **Step 6: Spec §4**: R4 gains "One FB2 tab can occupy both pool workers this way; the blocked
-  one waits for at most one page build (carry-over 6)." New R11: "A MuPDF allocation failure while a
+- [ ] **Step 6: Spec §4**: R4 gains "One FB2 tab can occupy both pool workers this way: the blocked
+  one waits while the other holds `scan_mtx` for one page build, and that build first waits for
+  its Scan hold, which `PriorityGate` bounds at `kScanAfterRenders` Render holds plus any
+  Foreground holds (carry-over 6)." New R11: "A MuPDF allocation failure while a
   page's text is built leaves that page empty and does not fail the extraction: MuPDF reports it
   like an I/O error, and the drag's own copy (`TextPage::copy`) already behaves the same. The
   clipboard can then miss a page's text." Add a dated line to the spec's status block: PR 2 plan
@@ -690,14 +778,17 @@ after open; the rows below use it unchanged.
   3. `begin_copy` checks `print_running` only on the incomplete branch → `ExtractionDrain begin_copy does nothing while printing`;
   4. `begin_copy` ignores `live_text` → `ExtractionDrain begin_copy copies a stale gesture's live text`;
   5. `PendingCopy::landed` ignores the identity → `PendingCopy ignores a landed input from another view or an older generation`;
-  6. `drain_every_view` drains only `views[0]` → `ExtractionDrain one spans-landed message is queued for every view`;
-  7. no `drain_extraction` call in `select_all()` → `PdfCanvas strip select all completes at build time`;
+  6. `drain_every_view` drains only `views[0]` → `ExtractionDrain one spans-landed message is queued for every view`.
+     This kills the helper only: `MainWindow::drain_all_tabs` building a vector of the active view
+     alone would survive every test (no test builds a `MainWindow`). That wiring, like the rest of
+     Task 6 outside Row 46, is a review item (spec R10); say so in the PR body;
+  7. no `drain_extraction` call in `select_all()` → `PdfCanvas strip select all completes at build time` (one page, zero tasks);
   8. D4 keyed on `whole` alone → `PdfCanvas single page select all follows the page`;
   9. no cancel in `WM_USER_OPEN_OK` → Row 46 step 8 (smoke, wrapped);
   10. no `WM_COMMAND` guard → Row 46 step 6;
   11. the accelerator skip removed **and** `IsDialogMessageW` moved after the accelerators → Row 46
       step 5, or recorded runbook-only per Task 7 Step 1;
-  12. `extract_delay_from_env` returns 0 → Row 46 step 7's lower bound.
+  12. `extract_delay_from_env` returns 0 → Row 46 step 3b (local-only, ruling 9).
   Record each as killed (with the failing test or row) or survived in the PR body.
 - [ ] **Step 3: PR-merge gate** (risk-tiered-review, Full; `~/.claude/scripts/codex-quota.sh` first).
 - [ ] **Step 4: Ask the user before pushing.** Then push and open the PR: title `feat: Select All
