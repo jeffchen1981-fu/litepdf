@@ -103,7 +103,7 @@ Line numbers below are at `e556a7d`; re-check any cited line with `git grep -n` 
 | 4 | `Failed` has no reason | **Ruling 3**: one message for all causes. |
 | 5 | `start_extraction` skips `current_page()`, not the page that holds a span | **Fixed** (Task 1): `DocumentView::start_extraction(int built_page, const std::vector<int>& visible)`. `select_all()` passes the page it built, so the skipped page is always the one with a span. It is the only start site. |
 | 6 | One FB2 tab can park both pool workers | **Accepted** inside R4/R5 (Task 7 adds a sentence to R4): the blocked worker waits for at most one page build under `scan_mtx`, the same bound R3 states for a tab close. |
-| 7 | `DocumentView::search()` exposes the raw extractor | **Narrowed for the UI**: `DocumentView::set_on_extraction_update` (Task 1) is the only extractor call `src/ui` makes besides `start_extraction`/`absorb_extracted` on the view; Task 8 checks it with `git grep`. `search()` itself stays (find bar). |
+| 7 | `DocumentView::search()` exposes the raw extractor | **Narrowed for the UI**: `DocumentView::set_on_extraction_update` (Task 1) is the only extractor call `src/ui` makes besides `start_extraction`/`absorb_extracted` on the view. `search()` itself stays (find bar). Task 6 Step 9 checks it with `git grep`. |
 | 8 | PR 1 ruling 10 deferrals | Strip-1000 time: Row 19 prints it, the PR body records it (Task 7). `IsDialogMessageW`/`TranslateAcceleratorW`: ruling 10. Focus restore: ruling 8. Message number: ruling 1. Submit error text: ruling 2. |
 | 9 | The D16 env read is killed only by the smoke row | Task 7's row, with ruling 9's lower-bound check. |
 
@@ -143,8 +143,10 @@ after open; the rows below use it unchanged.
   - `void start_extraction(int built_page, const std::vector<int>& visible_pages);` — replaces
     PR 1's one-argument form. No-op unless the selection has a value and `whole`; otherwise
     `search().start_extraction(selection_generation(), lo, hi, visible_pages, built_page)`.
-  - `void set_on_extraction_update(SearchSession::OnUpdate cb);` — forwards to
-    `search().set_on_extraction_update`.
+  - `void set_on_extraction_update(std::function<void()> cb);` — forwards to
+    `search().set_on_extraction_update`. The parameter is spelled `std::function<void()>`, not
+    `SearchSession::OnUpdate`: `DocumentView.hpp` only forward-declares `SearchSession` (PR 1
+    ruling 4), so the nested alias cannot be named there. Add `<functional>` if missing.
   - `AbsorbResult absorb_extracted();` — unchanged contract, plus: any exception while taking or
     inserting is caught and reported as `end == ExtractionEnd::Failed` (pages inserted so far are
     returned). `out.pages` is reserved to the batch size before the loop. The function becomes
@@ -216,8 +218,8 @@ after open; the rows below use it unchanged.
       virtual void close_dialog() = 0;
       virtual void restore_focus() = 0;
   };
-  // Runs `steps` in order. A start_timer or show_dialog that fails feeds setup_failed() and
-  // runs its steps too. Never shows a box: returns the one error to show, which the caller
+  // Runs `steps` in order. A start_timer or show_dialog that fails feeds setup_failed(), runs
+  // its steps, and drops the rest of the original steps. Never shows a box: returns the one error to show, which the caller
   // shows LAST (D12 step 5) -- a write_clipboard error, else a ShowError step's.
   std::optional<CopyError> perform_copy_steps(PendingCopy& pc, std::vector<CopyStep> steps,
                                               CopyEffects& fx);
@@ -288,9 +290,9 @@ after open; the rows below use it unchanged.
 - Create: `src/ui/detail/ExtractionDrain.hpp`, `src/ui/detail/ExtractionDrain.cpp`
 - Modify: `CMakeLists.txt`, `tests/CMakeLists.txt` (add `ExtractionDrain.cpp` beside `PendingCopy.cpp`)
 - Modify: `src/ui/PdfCanvas.hpp:366-393`, `src/ui/PdfCanvas.cpp:785-845` (`can_select_all`'s
-  comment, `select_all`, a new `on_selection_spans_landed`, a private `strip_visible_pages`)
+  comment, `select_all`, a new `on_selection_drained`, a private `strip_visible_pages`)
 - Modify: `tests/unit/CanvasRig.hpp:285-324, 506` (the dispatcher option)
-- Test: `tests/unit/test_canvas_cross_page_selection.cpp:127-150`, new
+- Test: `tests/unit/test_canvas_cross_page_selection.cpp:136-175` (the tests at `:136` and `:166`), new
   `tests/unit/test_canvas_whole_select_all.cpp` (tag `[ui][canvas][selection]`; register it)
 
 **Interfaces:**
@@ -301,6 +303,7 @@ after open; the rows below use it unchanged.
       std::vector<int>      pages;                       // spans inserted by this drain
       LandedOutcome         outcome = LandedOutcome::Running;
       std::vector<CopyStep> steps;                       // from PendingCopy::landed, if fed
+      bool                  cleared = false;             // step 4 cleared the selection
   };
   DrainResult drain_extraction(core::DocumentView& view, PendingCopy* pending, std::uint64_t now_ms);
   struct ViewDrain { core::DocumentView* view; DrainResult result; };
@@ -322,7 +325,7 @@ after open; the rows below use it unchanged.
   3. if `pending && pending->active()`: `steps = pending->landed({&view,
      view.selection_generation()}, outcome, {landed, total}, now_ms)`, where `landed` is
      `spans.size()` and `total` is `hi - lo + 1` (both 0 with no selection);
-  4. **then** `CompleteEmpty` or `Failed` → `view.clear_selection()`; a `Failed` that fed no
+  4. **then** `CompleteEmpty` or `Failed` → `view.clear_selection()` and `cleared = true`; a `Failed` that fed no
      active copy logs one `stderr` line `litepdf: whole-document text extraction failed` (R6);
   5. return.
 - `drain_every_view` calls `drain_extraction` for every non-null view, in order.
@@ -339,9 +342,10 @@ after open; the rows below use it unchanged.
     5. strip only: `view->start_extraction(current, strip_visible_pages())`;
     6. `drain_extraction(*view, nullptr, GetTickCount64())` once (D6);
     7. invalidate.
-  - `bool on_selection_spans_landed(const std::vector<int>& pages);` — invalidates and returns true
-    when any page is on screen: in the strip, inside `strip_view.visible()`; paged, the current page.
-    False when not laid out.
+  - `bool on_selection_drained(const std::vector<int>& pages, bool cleared);` — invalidates and
+    returns true when `cleared` (the old highlight must go, R6, wherever its pages are) or when any
+    page is on screen: in the strip, inside `strip_view.visible()`; paged, the current page. Otherwise
+    false, and false for pages when not laid out.
   - private `std::vector<int> strip_visible_pages() const;` — `visible().first .. last`, empty when
     the strip is not shown or not laid out.
 - Produces, on `canvas_rig::Rig`: a last constructor parameter `Dispatch dispatch = Dispatch::Inline`
@@ -364,8 +368,12 @@ after open; the rows below use it unchanged.
     `CompleteText`; `Access::selection_copy_text` (or the existing friend route the file uses) splits
     on `"\r\n"` into 1,000 lines, line i == `Strip page <i+1> of 1000.`.
   - `PdfCanvas a landed page on screen repaints and one off screen does not`:
-    `on_selection_spans_landed({0})` is true at the top of the strip; `on_selection_spans_landed({900})`
-    is false.
+    `on_selection_drained({0}, false)` is true at the top of the strip; `on_selection_drained({900},
+    false)` is false; `on_selection_drained({900}, true)` is true.
+  - `PdfCanvas a failure far off screen still repaints the cleared highlight`: strip-1000,
+    `select_all()`; `before_build` throws `std::bad_alloc` on page 500; `run_all()`;
+    `r = drain_extraction(view, nullptr, 0)`: `r.outcome == Failed`, `r.cleared`, no selection, and
+    `on_selection_drained(r.pages, r.cleared)` is true although no page in `r.pages` is on screen.
   - The `page_count() > 0` guard (spec §5.2) has no fixture: no document opens with zero pages
     into a laid-out strip, and `can_select_all()` already refuses a strip that is not laid out. It
     is a review item, recorded in the PR body.
@@ -403,7 +411,7 @@ after open; the rows below use it unchanged.
     no selection, as today.
 - [ ] **Step 3: Build; expect compile failures.**
 - [ ] **Step 4: Implement** `ExtractionDrain.{hpp,cpp}`, the rig option, `select_all`,
-  `on_selection_spans_landed`, `strip_visible_pages`. Update `select_all`'s and `can_select_all`'s
+  `on_selection_drained`, `strip_visible_pages`. Update `select_all`'s and `can_select_all`'s
   header comments (the strip selects the document, #258 D3).
 - [ ] **Step 5: Run** `"[ui][canvas]"`, `"[ui][copy]"`, `"[core][view]"`. Expected: all pass.
 - [ ] **Step 6: Commit**
@@ -453,7 +461,8 @@ after open; the rows below use it unchanged.
 - [ ] **Step 1: Write the tests:**
   - `ExtractionDrain begin_copy waits for an incomplete selection then copies once`
     (deferred rig on `search.pdf`): `set_selection` of a whole `[0, 1]` selection holding page 0's
-    span (`page_span` of `view().text_for(0)` with text), then `view().start_extraction(0, {})`, so
+    span (`span_ends` + `materialize_span(..., true)` from `core/SelectionRange.hpp` on
+    `view().text_for(0)`; `page_span` is file-local to `PdfCanvas.cpp`), then `view().start_extraction(0, {})`, so
     exactly page 1 is queued: `begin_copy` gives `Wait` and steps
     `{BeginWait, StartTimer}`; nothing else; `run_all()`; `drain_extraction(view, &pc, 10)`'s steps
     contain `WriteClipboard` exactly once, and `join_text(*view.selection())` holds both pages' texts
@@ -462,13 +471,16 @@ after open; the rows below use it unchanged.
     selection and an incomplete one each give `Nothing` with no steps, and `!pc.active()`.
   - `ExtractionDrain begin_copy copies a complete selection at once`: a drag-shaped complete selection
     → `CopyNow` with `join_text`'s text, no steps.
-  - `ExtractionDrain begin_copy copies a stale gesture's live text`: build the stale double-click
-    drag the way `test_canvas_cross_page_selection.cpp:183` does; `begin_copy(view, pc, false,
+  - `ExtractionDrain begin_copy copies a stale gesture's live text`: build a stale double-click
+    drag from the file's pieces: the double click that commits the word (`:190`), a Words drag past
+    it (`:405`), then `lose_capture_silently` (`:510-518`); `begin_copy(view, pc, false,
     rig.canvas().live_copy_text(), 0)` gives `CopyNow` with the live text, which differs from
     `join_text(committed)` (the press-time word).
   - `ExtractionDrain begin_copy with no selection does nothing`.
   - `Clipboard empty text touches nothing`: `write_clipboard_text(nullptr, "") == ClipboardWrite::Empty`.
-    (The other branches need the user's clipboard: they are covered by the smoke rows.)
+    (The other branches need the user's clipboard. The smoke rows reach only `Written` and `Empty`;
+    `NoMemory` and `Unavailable` are a review item, and their boxes are covered through Task 2's
+    `perform_copy_steps` fakes.)
 - [ ] **Step 2: Build; expect compile failures.**
 - [ ] **Step 3: Implement.** `MainWindow.cpp:2232` calls `copy_selection_to_clipboard`, which this
   task removes: replace that line with
@@ -539,9 +551,10 @@ after open; the rows below use it unchanged.
 - [ ] **Step 2: The drain.** `WM_USER_EXTRACTION_UPDATE`: `extraction_gate_->release()` first, then
   `drain_all_tabs()`. `drain_all_tabs()` builds the vector of every tab's view, calls
   `drain_every_view(views, &pending_copy_, GetTickCount64())`, and for each result: if the view is
-  the active one, `canvas_->on_selection_spans_landed(pages)`; then `run_copy_steps(steps, view)`,
+  the active one, `canvas_->on_selection_drained(pages, cleared)`; then `run_copy_steps(steps, view)`,
   keeping the first error. After the loop, `show_copy_error` for that error (D12 step 5).
-- [ ] **Step 3: Copy.** `IDM_EDIT_COPY`'s canvas branch calls `on_canvas_copy()`: the live text
+- [ ] **Step 3: Copy.** `IDM_EDIT_COPY`'s canvas branch calls `on_canvas_copy()`, which returns at
+  once without a canvas or an active view (a posted copy with no tab); then the live text
   (`canvas_->live_copy_text()` inside `try`/`catch (const std::bad_alloc&)` → `NoMemory` box),
   `begin_copy(*view, pending_copy_, print_running_, live, GetTickCount64())`; `CopyNow` →
   `write_clipboard_text`, mapping `NoMemory`/`Unavailable` to their boxes; `Error` → its box;
@@ -606,11 +619,14 @@ after open; the rows below use it unchanged.
   - **CRLF:** `Set-Clipboard "a`r`nb"; (Get-Clipboard -Raw).Contains("`r`n")` on PowerShell 5.1.
     If false, Row 19 splits on `"\r?\n"` and says why.
   - **Foreground:** whether the dialog is `GetForegroundWindow()` after it shows (information only).
-  - **Disabled-window accelerators:** with a copy pending, temporarily remove the
-    `translates_accelerators()` check and post `WM_KEYDOWN VK_ESCAPE` to the canvas: if the find bar
-    state changes (open it first), `TranslateAcceleratorW` still translates for a disabled `hwnd_`
-    and the §5.5 pair is killable by the Esc step; otherwise record the pair as runbook-only.
-    Restore the check.
+  - **Disabled-window accelerators (the §5.5 pair):** apply the pair itself — remove the
+    `translates_accelerators()` check **and** move `IsDialogMessageW` after `TranslateAcceleratorW`
+    — rebuild, start a pending copy (find bar closed, focus on the canvas), run `copy-dialog-esc`,
+    and read `copy-dialog-state` for 5 s. If the owner stays disabled, the accelerator swallowed Esc
+    (`TranslateAcceleratorW` still translates for a disabled `hwnd_`, and the `WM_COMMAND` guard then
+    drops `IDM_FIND_CLOSE`): the pair is killable by Row 46 step 5. If the copy still ends, record the
+    pair as runbook-only. Restore both and rebuild. (The find bar is no oracle here: the guard drops
+    `IDM_FIND_CLOSE`, and an open find bar's EDIT would take Ctrl+C.)
 - [ ] **Step 2: Row 19, updated** (spec §5.4): strip-1000, Ctrl+G 30, Select All, Copy; poll the
   clipboard every 100 ms until it differs from the marker, 60 s deadline; split on CRLF; 1,000
   lines; line 1 `Strip page 1 of 1000.`, line 1000 `Strip page 1000 of 1000.`, the page numbers
@@ -631,10 +647,12 @@ after open; the rows below use it unchanged.
   7. Copy again; poll (60 s) until the clipboard differs from the marker; 1,000 lines as Row 19;
      the time from step 3's Copy to now is at least 8 s (ruling 9: 1,000 x 10 ms of sleeps, minus
      slack; kills "the D16 hook ignored").
-  8. `send-cmd` IDM_TAB_NEXT; wait for active 1; Select All, Copy; wait for `present`;
-     `Send-ForwardedFile` search.pdf; wait (10 s) for `owner_enabled` and not `present`; the
-     clipboard still equals step 7's text; `tab-enum` count is 3 (spec: a second instance's open
-     cancels, through `WM_USER_OPEN_OK`).
+  8. `send-cmd` IDM_TAB_NEXT; wait for active 1; put a fresh marker on the clipboard (tab 1 holds the
+     same text as tab 0, so step 7's text cannot tell a cancelled copy from a finished one); Select
+     All, Copy; wait for `present`; `Send-ForwardedFile` search.pdf; wait (10 s) for `owner_enabled`
+     and not `present`; the clipboard still equals the fresh marker; `tab-enum` count is 3 (spec: a
+     second instance's open cancels, through `WM_USER_OPEN_OK`). Under mutation 9 either the wait
+     times out or a copy that survived finishes and overwrites the marker: both fail the step.
   `Stop-LitePDF` at the end.
 - [ ] **Step 5: Runbook lines** in `docs/SMOKE-MANUAL-RUNBOOK.md` (spec §5.4): a real Ctrl+Tab
   during the wait does nothing; focus returns to where it was (a pane, the canvas); Alt+Tab away and
