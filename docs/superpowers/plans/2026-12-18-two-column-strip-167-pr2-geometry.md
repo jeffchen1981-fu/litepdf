@@ -30,7 +30,9 @@ PR 2: §4.3, §4.4, §4.5 "Behaviour (PR 2)" and "L1 entry cap", §4.6, §4.7, �
 `switch_layout` signature of §4.1, §4.12 (rotation needs nothing new beyond §4.9's turned edges),
 §5.2 and the PR 2 mutants of §5.6. Not in this PR: the text slot, selection and `two_column()`
 (§4.10, §4.11, PR 3), and the mode, menu, preference and strip → strip carry (§4.1, §4.8, PR 4).
-The two Light-review commits `bb42171` and `c6361b5` change only §4.10 and its tests (PR 3).
+The two Light-review commits `bb42171` and `c6361b5` change §4.10 and its tests (PR 3), and
+also add two PR 2 tests to §5.2 (End by vertical overlap; a resize that ends the pin) and their
+two §5.6 mutants. Task 4 carries both.
 
 **Base and branch.** Written against PR 1's head `c6361b5` (code at `5873e06`), whose PR #264 is
 not merged yet. Execution starts after #264 merges: branch `claude/issue-167-pr2` off
@@ -50,7 +52,9 @@ the previous merge; this plan was written early at the user's request.
   A comma inside a test name must be escaped as `\,` in the filter. Never `ctest -j`.
 - **One column is unchanged.** Every existing test keeps its expected values. The only edits
   allowed in existing tests are the `switch_layout` call sites gaining a `1` (Task 6). Anything
-  else failing in an existing test is a behaviour change and a stop.
+  else failing in an existing test is a behaviour change and a stop. A changed signature keeps
+  its old form callable where existing tests call it (Task 5's three-argument
+  `scroll_hit_into_view`, Task 2's two-argument `build`).
 - **One-column code paths are today's code, not a re-derivation.** Each new two-column behaviour
   sits behind `columns_ == 2` (viewport) or `impl_->strip_columns == 2` (canvas).
 - **Constants:** gap and gutter `G = kStripGapDip` (8 DIP); `kStripFitTolDip` (1e-3);
@@ -95,6 +99,7 @@ the previous merge; this plan was written early at the user's request.
   `void DocumentView::set_l1_capacity(std::size_t n);`
   `struct EffectiveLayout { LayoutKind kind; int columns; };`
   `inline constexpr std::size_t kTwoColumnL1Capacity = 10;`
+  `inline constexpr std::size_t kOneColumnL1Capacity = 5;`
   `std::size_t l1_capacity_for(const EffectiveLayout& e) noexcept;`
   `effective_layout` keeps returning `LayoutKind` until PR 4.
 
@@ -124,7 +129,11 @@ while `l1_map.size() > n`. The #159 pin and the byte budget are untouched. Updat
 comment (#49 paragraph) to say the count cap can change. `DocumentView::set_l1_capacity`: stores
 `n` in `impl_->l1_capacity` (what `l1_capacity()` reports and the scheduler reads) and forwards to
 the cache. `l1_capacity_for` returns `kTwoColumnL1Capacity` for `kind == Strip && columns == 2`,
-else `DocumentView::kDefaultL1Capacity` (spec §4.5, D5).
+else `kOneColumnL1Capacity` (spec §4.5, D5). `EffectiveLayout.hpp` stays free of Win32 and
+MuPDF (its header comment): it does not include `core/DocumentView.hpp`. The tie to
+`DocumentView::kDefaultL1Capacity` is a `static_assert(kOneColumnL1Capacity ==
+DocumentView::kDefaultL1Capacity)` in `test_document_view_l1_limits.cpp`, which already
+includes `DocumentView.hpp`.
 
 - [ ] **Step 4: Run** `"[cache]"`, `"[core][view][strip]"`, `"l1_capacity_for*"`: PASS.
 
@@ -179,11 +188,15 @@ else `DocumentView::kDefaultL1Capacity` (spec §4.5, D5).
   viewport 1000×2000 (the strip shorter than the viewport): `can_pan()` false,
   `page_rect(1).x == 0`, `page_rect(2).x + 496 == 1000`.
 - `StripColumns: a wider neighbouring row widens W` — cover 500 pt wide, row 1 pages 1000 pt
-  wide, all 300 pt tall, zoom `0.992` (the cover at `(1000 - 8) / 2`), viewport 1000×300: at
-  scroll 0 with row 1 in `visible()`, `can_pan()` is true and `pan_x_by(-1e9)` gives
-  `pan_x_eff() == 1000 - 2 * (4 + 992)` (spec §4.3: the fit is of the current row only).
-- `StripColumns: a cover row does not move the spine` — cover 300 wide alone in `visible()`,
-  viewport 1000: `page_rect(0).x == 500 - 4 - 300` (against the spine, not centred).
+  wide, all 300 pt tall, zoom `0.992` (the cover at `(1000 - 8) / 2`), viewport 1000×300. At
+  scroll 0 row 1 starts at 8 + 297.6 + 8 = 313.6, outside `visible()`: `pan_x_by(-1e9)` gives
+  `pan_x_eff() == Approx(0)` (W fits). Then `scroll_to(100)` (row 1 now in `visible()`):
+  `pan_x_by(-1e9)` gives `pan_x_eff() == Approx(1000 - 2 * (4 + 992))` (spec §4.3: the fit is of
+  the current row only). `can_pan()` is not asserted (the strip is taller than the viewport,
+  so it is true for a vertical reason).
+- `StripColumns: a cover row does not move the spine` — cover 300×2000, pages 1, 2 300×400,
+  viewport 1000×1000, scroll 0 (only the cover in `visible()`): `page_rect(0).x == 500 - 4 - 300`
+  (against the spine; a centred cover would be at 350).
 - `StripColumns: on_screen drops a column panned off and a short page scrolled past` —
   (a) pages 600×400, viewport 500×400, `scroll_to(top(1))`: pan 0 → `on_screen() == {1}`;
   `pan_x_by(-1e9)` → `{2}`, while `visible()` is `{1, 2}` both times. (b) row 1 = (300×1600,
@@ -203,8 +216,13 @@ else `DocumentView::kDefaultL1Capacity` (spec §4.5, D5).
 
 - [ ] **Step 4: Run** `"StripColumns:*"` and `"[strip]"`: PASS, every existing case unedited.
 
-- [ ] **Step 5: Mutant** — `content_width()`'s two-column branch fed from `on_screen()`'s pages
-  instead of `visible()` (spec §5.6): the pan-clamp test FAILS. Restore; PASS.
+- [ ] **Step 5: Mutant** — the pan clamp fed from `on_screen()` instead of `visible()` (spec
+  §5.6). Applied literally it recurses (`on_screen` → `page_rect` → `content_width`), so apply
+  it as: in `pan_x_eff()` and `pan_x_by` only, replace `content_width()` with
+  `two_column_content_width` over the pages that pass `on_screen()`'s rect test against rects
+  computed with the unmutated `content_width()` (a local copy of the test, not a call to
+  `pan_x_eff()`). The pan-clamp test FAILS (at the right end no page is on screen, so the
+  mutant's W is G and the pan snaps to 0). Restore; PASS.
 
 - [ ] **Step 6: Commit** `feat(strip): two-column horizontal model and on_screen (#167)`.
 
@@ -262,10 +280,12 @@ else `DocumentView::kDefaultL1Capacity` (spec §4.5, D5).
   background trim reads `on_screen()` through `visible_by_area`).
 - `StripColumns: P walks up in descending order` — cover 300×300, row 1 = (300×200, 300×1600),
   viewport 1000×500, `scroll_to(end)` then `scroll_to(716)` (travel Up): `prefetch == {0, 1}`;
-  then `plan_strip_pass(in, state)` on an input filled from these sets (cap 10, budget 1 GiB,
-  1 MiB a page) gives `submit_p1 == {1, 0}`.
+  then `plan_strip_pass({}, in)` (no slots yet) on an input filled from these sets (cap 10,
+  budget 1 GiB, 1 MiB a page) gives `submit_p1 == {1, 0}`.
 
-`test_strip_schedule.cpp` (the file's `input()` helper and `FakeSubmitter`):
+`test_strip_schedule.cpp` (the file's `input()` helper and `FakeSubmitter`; `input()` takes
+ranges, so every split V below is set after the call: `in.visible = StripPageSet{{2, 4}}` and
+`in.visible_by_area = {2, 4}`, and a split retain likewise `in.retain = StripPageSet{{2, 4}}`):
 - `StripSchedule: a split V does not count the page between` — page 3 Pending at P1 from a first
   pass (V `{2}`, P `{3}`); second pass V `{2, 4}`:
   (a) retain contains 3, P `{}` → 3 in `cancel`, not in `release`, not in `submit_p0`;
@@ -277,9 +297,9 @@ else `DocumentView::kDefaultL1Capacity` (spec §4.5, D5).
   given bytes, travel Down; V `{1, 2}`, P `{3, 4}`: 489, 275, 191, 122 MiB → `submit_p1.size()`
   0, 1, 2, 2; V `{1, 2, 3, 4}`, P `{5, 6}`: 0, 0, 1, 2 (spec §4.5 table). If a row disagrees, stop
   and report it: the spec's table is the claim under test.
-- `StripSchedule: filling a gap in V cancels thumbnails once` — `StripRenderState::run_pass`
-  with previous V `{2, 4}` then V `{2, 3, 4}` → `thumbnail_cancels == 1`; the same input again →
-  still 1.
+- The gap-filled V case (previous `{2, 4}`, V `{2, 3, 4}` → `visible_changed`, one
+  `cancel_thumbnails`) is already PR 1's `StripSchedule: a gap filled in V counts as a change`
+  (`test_strip_schedule.cpp:577-596`); no new test.
 
 - [ ] **Step 2: Build; expect a compile failure** (`schedule_sets` unknown).
 
@@ -293,7 +313,7 @@ else `DocumentView::kDefaultL1Capacity` (spec §4.5, D5).
   "`on_screen()` replaced by `visible()` in scheduling"): "V is the on-screen set" FAILS;
   (b) prefetch tested per row instead of per page: "prefetch is tested per page" FAILS;
   (c) `same_visible` comparing first and last only (spec §5.6 "previous V kept as a range"):
-  "filling a gap in V cancels thumbnails once" FAILS. Restore each; PASS.
+  PR 1's "a gap filled in V counts as a change" FAILS. Restore each; PASS.
 
 - [ ] **Step 6: Commit** `feat(strip): two-column V, P and retain for the scheduler (#167)`.
 
@@ -353,8 +373,11 @@ else `DocumentView::kDefaultL1Capacity` (spec §4.5, D5).
 - `StripColumns: End pins by vertical overlap` — (a) last row of equal heights, pages 950 wide,
   viewport 1000 → pins `n − 1`, `pinned()`, its `page_rect` inside `[0, 1000)`; (b) last row =
   (300×1600, 300×400), viewport 1000×300 → pins the left page, which is in `on_screen()`;
-  (c) rows above, last row = (200×280, 750×200), viewport 1000×300 → pins the left page (an area
-  rule picks the right).
+  (c) rows above, last row = (200×280, 750×200), viewport 1000×300, `scroll_to` the end and
+  `pan_x_by(-1e9)` (the right end: the right page wholly on screen,
+  area 150,000 against the left page's at most 56,000), then `key(End)` → pins the left page
+  (an area rule picks the right; at pan 0 the right page is mostly off screen and an area rule
+  would pick the left too).
 - `StripColumns: navigation brings its page on screen` — rows of 950-wide pages, viewport 1000,
   pan 0: `navigate(2)` → 2 in `on_screen()` and `page_rect(2)` inside `[0, 1000)`; rows of
   1500-wide pages: `navigate(2)` → `page_rect(2).x == 0`.
@@ -399,8 +422,9 @@ else `DocumentView::kDefaultL1Capacity` (spec §4.5, D5).
 - Produces: `float hit_left_pt(const Hit&, Rotation, float view_w_pt, float view_h_pt) noexcept;`
   and `hit_right_pt(…)` beside `hit_top_pt`, from `hit_view_rect` (`x` and `x + w`).
 - Produces: `bool StripViewport::scroll_hit_into_view(int page, double q_top_pt,
-  double q_bottom_pt, double q_left_pt, double q_right_pt);` — the y step as today; then, in two
-  columns only, the quad's viewport x-extent (`page_rect(page).x + q_left_pt · zoom` to
+  double q_bottom_pt, double q_left_pt, double q_right_pt);` beside today's three-argument form,
+  which stays as it is (y only; `test_strip_viewport.cpp:85`, `:90`, `:95` call it unedited) —
+  the y step as today; then, in two columns only, the quad's viewport x-extent (`page_rect(page).x + q_left_pt · zoom` to
   `… + q_right_pt · zoom`) is kept if inside `[24, vp_w − 24]`, else the pan centres it; then the
   clamp. Returns whether y or the pan moved. Both callers pass the four edges.
 
@@ -455,7 +479,8 @@ else `DocumentView::kDefaultL1Capacity` (spec §4.5, D5).
   `view_.set_continuous(true)`, `view_.set_l1_capacity(l1_capacity_for({LayoutKind::Strip, 2}))`,
   `canvas_->switch_layout(LayoutKind::Strip, 2, true)`, `strip_kick(KickReason::Layout)`.
   Access readers as needed: `strip_columns`, `strip_on_screen`, `strip_viewport_w`,
-  `strip_viewport_h`, `strip_current_page`.
+  `strip_viewport_h`, `strip_current_page`. The view's `dual_page` is true in this rig, so its
+  text prefetch stays off until PR 3 (`wants_text_prefetch`); no PR 2 test reads text.
 
 - [ ] **Step 1: Write the failing tests** (`test_canvas_two_column_strip.cpp`, `[ui][canvas]`,
   fixture `kPairs`: cover 420×595, (1) 420×400, (2) 420×1600, (3) 420×1600, (4) 420×400)
@@ -469,16 +494,23 @@ else `DocumentView::kDefaultL1Capacity` (spec §4.5, D5).
   current page stays 2; the same from the cover row (current 0): `page_rect(0).w` equal to it.
   Fit Page with current page **1** (the short page, so a fit from the current page alone would
   overflow page 2): `page_rect(2).h == Approx(min((vp_w - 8) / 2 * 1600 / 420, vp_h))`, current
-  page 1. (kPairs' pages are all 420 pt wide, so only Fit Page tells a pair fit from a one-page
-  fit; `spread-unequal.pdf` never pairs.)
+  page 1. Fit Page from the cover row (current 0, pair −1, a pair of one):
+  `page_rect(0).h == Approx(min((vp_w - 8) / 2 * 595 / 420, vp_h))` and the current page stays 0.
+  (kPairs' pages are all 420 pt wide, so only Fit Page tells a pair fit from a one-page fit;
+  `spread-unequal.pdf`, which spec §5.2 names for the pair case, has only a cover and an odd
+  tail and never pairs, so the pair cases use kPairs.)
 - `PdfCanvas two-column: a carry from the spread keeps a right page on screen` —
   `enter_spread_from(rig, 2, 0.0)` (the spread holds page 2), zoom set to the spread's zoom × 2 so
   that `W > vp_w`, then `enter_two_column_strip()`: current page 2, `strip_pinned`, 2 in
   `strip_on_screen`.
 - `PdfCanvas two-column: paint draws both pages of a row and leaves the cover row's right column`
-  — land the cover and pages 1, 2; `painted_pixel` at the centre of `page_rect(1)` and of
-  `page_rect(2)` is `kWhite`; at the cover row's right column (y = `page_rect(0)`'s vertical
-  centre, x = `page_rect(2).x + 50`, the right column's start) it is `kChrome`.
+  — at scroll 0, land the cover; at y = `page_rect(0).y + 40` (REQUIRE it below `kHeight`),
+  `painted_pixel` at x = `page_rect(0).x + page_rect(0).w / 2` is `kWhite` and at
+  x = `page_rect(2).x + 50` (the right column's start; `page_rect(2).x` does not depend on y) is
+  `kChrome`. Then `Access::strip_scroll_to(*canvas, {1, 0.0})` and land pages 1 and 2: at
+  y = `page_rect(1).y + 40` (REQUIRE it inside `[0, kHeight)`), the pixel at each page's
+  horizontal centre is `kWhite`. `painted_pixel` has no bounds check, so every probe is
+  REQUIREd inside the target first.
 - `PdfCanvas two-column: the cap of ten keeps more than five pages` — `kLarge`, two columns, a
   zoom at which `strip_on_screen` holds 6 to 10 pages (REQUIRE it); land each; every one answers
   `view().l1_contains(p)`; `view().set_l1_capacity(5)` → exactly 5 of them do.
