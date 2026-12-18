@@ -36,8 +36,8 @@ two §5.6 mutants. Task 4 carries both.
 
 **Base and branch.** Written against PR 1's head `c6361b5` (code at `5873e06`), whose PR #264 is
 not merged yet. Execution starts after #264 merges: branch `claude/issue-167-pr2` off
-`origin/main`, then re-check every `file:line` below with `git grep` (a squash merge keeps the
-content, so lines move only if #264 changed before merging). The spec says each PR's plan follows
+`origin/main`, then re-check every `file:line` below with `git grep` (#264 changing before it
+merges, or any other commit landing on `main` first, can move them). The spec says each PR's plan follows
 the previous merge; this plan was written early at the user's request.
 
 ## Global Constraints
@@ -50,8 +50,9 @@ the previous merge; this plan was written early at the user's request.
   A PASS from a stale exe proves nothing; a "does not compile" result is read from the build log.
 - **Tests run serially from PowerShell:** `build\tests\Release\litepdf_unit_tests.exe "<filter>"`.
   A comma inside a test name must be escaped as `\,` in the filter. Never `ctest -j`.
-- **One column is unchanged.** Every existing test keeps its expected values. The only edits
-  allowed in existing tests are the `switch_layout` call sites gaining a `1` (Task 6). Anything
+- **One column is unchanged.** Every existing test keeps its expected values. New test cases
+  may be added to existing test files (Tasks 1, 3, 5 do); the only edits allowed inside existing
+  test cases are the `switch_layout` call sites gaining a `1` (Task 6). Anything
   else failing in an existing test is a behaviour change and a stop. A changed signature keeps
   its old form callable where existing tests call it (Task 5's three-argument
   `scroll_hit_into_view`, Task 2's two-argument `build`).
@@ -197,6 +198,9 @@ includes `DocumentView.hpp`.
 - `StripColumns: a cover row does not move the spine` — cover 300×2000, pages 1, 2 300×400,
   viewport 1000×1000, scroll 0 (only the cover in `visible()`): `page_rect(0).x == 500 - 4 - 300`
   (against the spine; a centred cover would be at 350).
+- `StripColumns: an odd tail sits in the left column` — cover and pages 1, 2, 3 all 300×400,
+  viewport 1000×2000: `column_of(3) == 0`, `page_rect(3).x == 196` (against the spine, like the
+  cover), and `column_of(1) == 0`, `column_of(2) == 1`.
 - `StripColumns: on_screen drops a column panned off and a short page scrolled past` —
   (a) pages 600×400, viewport 500×400, `scroll_to(top(1))`: pan 0 → `on_screen() == {1}`;
   `pan_x_by(-1e9)` → `{2}`, while `visible()` is `{1, 2}` both times. (b) row 1 = (300×1600,
@@ -219,7 +223,9 @@ includes `DocumentView.hpp`.
 - [ ] **Step 5: Mutant** — the pan clamp fed from `on_screen()` instead of `visible()` (spec
   §5.6). Applied literally it recurses (`on_screen` → `page_rect` → `content_width`), so apply
   it as: in `pan_x_eff()` and `pan_x_by` only, replace `content_width()` with
-  `two_column_content_width` over the pages that pass `on_screen()`'s rect test against rects
+  `2 · (G/2 + the max width over the pages that pass on_screen()'s rect test)` (a maximum over
+  those pages themselves, not over their enclosing `StripRange`, which would bring back the
+  pages between) against rects
   computed with the unmutated `content_width()` (a local copy of the test, not a call to
   `pan_x_eff()`). The pan-clamp test FAILS (at the right end no page is on screen, so the
   mutant's W is G and the pan snaps to 0). Restore; PASS.
@@ -275,13 +281,18 @@ includes `DocumentView.hpp`.
 - `StripColumns: retain keeps the far column within one viewport width` — pages 600×400,
   viewport 500×400, pan 0: `retain.contains(2)`; pages 2000×400 instead: `!retain.contains(2)`,
   `retain.contains(1)`.
+- `StripColumns: visible_by_area orders on-screen pages by area` — cover 300×300, row 1 =
+  (300×400, 300×200), viewport 1000×1000, scroll 0, unpinned: `visible_by_area() == {1, 0, 2}`
+  (areas 120,000, 90,000, 60,000); after `navigate(2)` (pinned, on screen): `{2, 1, 0}`.
 - `StripColumns: the background trim keeps on-screen pages only` — pages 600×400, viewport
   500×400, pan 0, `scroll_to(top(1))`: `retained_for_background(10) == {1}` (spec §4.4: the
   background trim reads `on_screen()` through `visible_by_area`).
-- `StripColumns: P walks up in descending order` — cover 300×300, row 1 = (300×200, 300×1600),
-  viewport 1000×500, `scroll_to(end)` then `scroll_to(716)` (travel Up): `prefetch == {0, 1}`;
-  then `plan_strip_pass({}, in)` (no slots yet) on an input filled from these sets (cap 10,
-  budget 1 GiB, 1 MiB a page) gives `submit_p1 == {1, 0}`.
+- `StripColumns: P walks up in descending order` — cover 300×300, row 1 = (300×1600, 300×200),
+  viewport 1000×500, `scroll_to(end)` then `scroll_to(716)` (travel Up): `visible == {1}`,
+  `prefetch == {0, 2}` (page 2, the short page of the row straddling the viewport top, lies in
+  the band above), `travel == Up`; then `plan_strip_pass({}, in)` (no slots yet) on an input
+  filled from these sets (cap 10, budget 1 GiB, 1 MiB a page) gives `submit_p1 == {2, 0}`.
+  (`inferred_travel` on these sets says Down, since 2 < 1 is false, and would give `{0, 2}`.)
 
 `test_strip_schedule.cpp` (the file's `input()` helper and `FakeSubmitter`; `input()` takes
 ranges, so every split V below is set after the call: `in.visible = StripPageSet{{2, 4}}` and
@@ -292,7 +303,8 @@ ranges, so every split V below is set after the call: `in.visible = StripPageSet
   (b) retain `{2, 4}` → 3 in `release`;
   (c) P `{3}` → 3 in neither.
   And with cap 3, V `{2, 4}`, P `{5}` (nothing Pending) → `submit_p1 == {5}` (a range V of three
-  pages would leave no room).
+  pages would leave no room); and with cap 10, budget 3 MiB, 1 MiB a page, V `{2, 4}`, P `{5}` →
+  `submit_p1 == {5}` (`v_bytes` over the set is 2 MiB; counting page 3 leaves no bytes).
 - `StripSchedule: the two-column L1 table at cap 10` — budget `kGiB`, cap 10, every page the
   given bytes, travel Down; V `{1, 2}`, P `{3, 4}`: 489, 275, 191, 122 MiB → `submit_p1.size()`
   0, 1, 2, 2; V `{1, 2, 3, 4}`, P `{5, 6}`: 0, 0, 1, 2 (spec §4.5 table). If a row disagrees, stop
@@ -361,7 +373,10 @@ ranges, so every split V below is set after the call: `in.visible = StripPageSet
   - Update the "INPUT vs CURRENT PAGE" comment: in two columns a horizontal input that takes the
     pinned page off screen ends the pin (spec §4.7, amending #55 §4.6).
 
-- [ ] **Step 1: Write the failing tests** (`test_strip_columns.cpp`)
+- [ ] **Step 1: Write the failing tests** (`test_strip_columns.cpp`). `pan_x_by`, `scroll_to`
+  and `set_viewport` do not derive the current page (the viewport's "INPUT vs CURRENT PAGE"
+  contract, `StripViewport.hpp:12`): every test calls `recompute_current()` after each input and
+  before reading `current_page()`, as the canvas does.
 
 - `StripColumns: the current page follows the pan` — cover and rows 1, 2 of 600×400, viewport
   500×400, `scroll_to(top(1))`, `recompute_current()`: pan 0 → 1; `pan_x_by(-1e9)` → 2;
@@ -369,7 +384,16 @@ ranges, so every split V below is set after the call: `in.visible = StripPageSet
 - `StripColumns: the top rule needs page 0 on screen` — cover and rows 1–3 of 600×300, viewport
   500×400, scroll 0, `pan_x_by(-1e9)`: `on_screen() == {2}` and the current page is 2.
 - `StripColumns: the bottom rule takes the last row's on-screen page` — the same strip, `scroll_to`
-  the end, pan 0 → the last row's left page.
+  the end, pan 0 → the last row's left page. And one where the area rule disagrees: cover
+  600×500, row 1 = (200×40, 600×40), viewport 500×400, `scroll_to` the end (164), pan 0: the
+  cover's visible area is 172,000 and page 1's 4,000, and the current page is 1.
+- `StripColumns: the current page is by area, not height` — cover 100×100, row 1 = (200×280,
+  750×200), row 2 = (100×100, 100×100), viewport 1000×300, `scroll_to(top(1))` (116, away from
+  both ends), `pan_x_by(-1e9)`: left visible height 280 against right 200, areas 56,000 against
+  150,000, and the current page is 2.
+- `StripColumns: Home brings the cover on screen` — cover and rows 1, 2 of 600×400, viewport
+  500×400, `scroll_to(top(2))`, `pan_x_by(-1e9)` (the cover's column off screen), `key(Home)` →
+  `current_page() == 0`, `pinned()`, 0 in `on_screen()`.
 - `StripColumns: End pins by vertical overlap` — (a) last row of equal heights, pages 950 wide,
   viewport 1000 → pins `n − 1`, `pinned()`, its `page_rect` inside `[0, 1000)`; (b) last row =
   (300×1600, 300×400), viewport 1000×300 → pins the left page, which is in `on_screen()`;
@@ -381,11 +405,13 @@ ranges, so every split V below is set after the call: `in.visible = StripPageSet
 - `StripColumns: navigation brings its page on screen` — rows of 950-wide pages, viewport 1000,
   pan 0: `navigate(2)` → 2 in `on_screen()` and `page_rect(2)` inside `[0, 1000)`; rows of
   1500-wide pages: `navigate(2)` → `page_rect(2).x == 0`.
-- `StripColumns: a pinned page survives zoom and resize` — pages 496 wide (Fit Width at 1000),
-  `navigate(2)`, `relayout(4.0)` → `pinned()`, 2 in `on_screen()`; then `set_viewport(600, h)` →
-  the same.
-- `StripColumns: a resize that leaves the pinned page below ends the pin` — last row 200 tall,
-  viewport 1000×600, `key(End)`, then `set_viewport(1000, 300)` → `pinned()` false.
+- `StripColumns: a pinned page survives zoom and resize` — pages 496 wide (Fit Width at 1000):
+  (a) `navigate(2)`, `relayout(4.0)` → `pinned()`, 2 in `on_screen()`; (b) separately,
+  `navigate(2)` at zoom 1, then `set_viewport(400, h)` (page 2 at x = 504 before the repair, so
+  the resize itself must pan) → `pinned()`, `page_rect(2).x == 0`.
+- `StripColumns: a resize that leaves the pinned page below ends the pin` — cover 300×400,
+  row 1 = (300×200, 300×200), viewport 1000×600: `key(End)` (scroll 24, the last row at
+  viewport y 392), then `set_viewport(1000, 300)` (the top point kept) → `pinned()` false.
 - `StripColumns: a horizontal pan ends the pin only off screen` — pages 600 wide, viewport 500,
   `navigate(1)`: `pan_x_by(-50)` → `pinned()`; `pan_x_by(-1e9)` → not pinned.
 - `StripColumns: one column keeps the pin on a horizontal pan` — one column, page 1 5000 wide,
@@ -435,6 +461,16 @@ ranges, so every split V below is set after the call: `in.visible = StripPageSet
 - `StripColumns: a hit in the off-screen column is panned on screen` — pages 600×400, viewport
   500×400, pan 0, a hit on page 2 at x 100..160 pt → after the call the quad's viewport x-extent
   lies inside `[24, 476]` and `current_page() == 2`, pinned.
+
+- `PdfCanvas two-column: a rotated hit is panned on screen by its turned edges`
+  (`test_canvas_rotation.cpp`, beside the strip section of the existing `marker_hit` test, same
+  `kMarker` fixture and `marker_hit`): `set_zoom_pct(2.0f)`, `enter_two_column_strip()`,
+  `strip_navigate(kMarkWordPage)`, land it, `rig.rotate(true)`, then pan to whichever end puts
+  the word's page out of `strip_on_screen` (REQUIRE it), then `scroll_into_view(h)`. With
+  `turned_x0 = page_rect(p).x + hit_left_pt(h, R90, …) · zoom` and `turned_x1` likewise: REQUIRE
+  the pan strictly inside its clamp range, then `(turned_x0 + turned_x1) / 2 ==
+  Approx(vp_w / 2).margin(1)` (centred by the turned edges; raw x edges would centre a different
+  span). This also covers the canvas caller passing the four edges.
 
 - [ ] **Step 2: Build; expect a compile failure.**
 - [ ] **Step 3: Implement**; the one-column behaviour of `scroll_hit_into_view` is today's (the
@@ -490,8 +526,11 @@ ranges, so every split V below is set after the call: `in.visible = StripPageSet
   `page_rect(2).x == page_rect(1).x + page_rect(1).w + 8` and both `y` are equal.
 - `PdfCanvas two-column: Fit Width and Fit Page fit the half slot without a snap` — Fit Width
   (`set_zoom_mode_fit_width()`, `apply_viewport()`, `strip_kick(KickReason::Zoom)`) with the
-  current page 2 (via `Access::navigate`): `page_rect(2).w == Approx((vp_w - 8) / 2)` and the
-  current page stays 2; the same from the cover row (current 0): `page_rect(0).w` equal to it.
+  current page 2 (via `Access::navigate`): `view().current_page() == 2` right after
+  `apply_viewport()` and before the kick (a snap there would be written back by the kick's
+  `strip_after_change`), then `page_rect(2).w == Approx((vp_w - 8) / 2)` and the current page
+  stays 2 (kPairs' equal widths cannot show whether Fit Width read the pair; Fit Page below
+  does); the same from the cover row (current 0): `page_rect(0).w` equal to it.
   Fit Page with current page **1** (the short page, so a fit from the current page alone would
   overflow page 2): `page_rect(2).h == Approx(min((vp_w - 8) / 2 * 1600 / 420, vp_h))`, current
   page 1. Fit Page from the cover row (current 0, pair −1, a pair of one):
@@ -500,9 +539,10 @@ ranges, so every split V below is set after the call: `in.visible = StripPageSet
   `spread-unequal.pdf`, which spec §5.2 names for the pair case, has only a cover and an odd
   tail and never pairs, so the pair cases use kPairs.)
 - `PdfCanvas two-column: a carry from the spread keeps a right page on screen` —
-  `enter_spread_from(rig, 2, 0.0)` (the spread holds page 2), zoom set to the spread's zoom × 2 so
-  that `W > vp_w`, then `enter_two_column_strip()`: current page 2, `strip_pinned`, 2 in
-  `strip_on_screen`.
+  `view().set_zoom_pct(2.0f)` (Custom 200 %, spec §5.2), `enter_spread_from(rig, 2, 0.0)` (the
+  spread holds page 2), then `enter_two_column_strip()`: current page 2, `strip_pinned`, and
+  `page_rect(2)` wholly inside `[0, strip_viewport_w)` (at pan 0 it would sit at x = 848..1688,
+  half off screen, so only the carry's horizontal step passes this).
 - `PdfCanvas two-column: paint draws both pages of a row and leaves the cover row's right column`
   — at scroll 0, land the cover; at y = `page_rect(0).y + 40` (REQUIRE it below `kHeight`),
   `painted_pixel` at x = `page_rect(0).x + page_rect(0).w / 2` is `kWhite` and at
@@ -534,8 +574,8 @@ ranges, so every split V below is set after the call: `in.visible = StripPageSet
   Expected: every test passes; the count is the baseline plus this PR's new cases.
 - [ ] **Step 2: Neutrality.** `git diff origin/main -- tests/unit` shows no edited line in an
   existing test other than the ten `switch_layout` call sites (and the new helper and readers in
-  `CanvasRig.hpp`). `rg "switch_layout\(LayoutKind::Strip, 2" src` finds nothing (the app never
-  asks for two columns in this PR).
+  `CanvasRig.hpp`). `git grep -n "switch_layout(" -- src` lists the production calls, and each
+  passes a literal `1` as `columns` (the app never asks for two columns in this PR).
 - [ ] **Step 3: Push and open the PR** (skill `github-outward-actions`), title
   `Two-column strip (#167) PR 2/4: geometry, scheduling, current page and fit, rig only`. The body
   says PR 2 of 4, refers to #167 with no closing keyword, states the signature changes
