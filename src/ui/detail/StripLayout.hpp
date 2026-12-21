@@ -102,6 +102,13 @@ public:
         return page == 0 ? 0 : (page + 1) / 2;
     }
 
+    // The column page i sits in: 0 left, 1 right (#167 spec 4.3). Always 0 in
+    // one column; the cover and an odd tail sit in the left column, so only
+    // page 2r of a two-page row is right.
+    int column_of(int page) const noexcept {
+        return columns_ == 2 && page > 0 && page % 2 == 0 ? 1 : 0;
+    }
+
     // The pages of row r, inclusive; a cover row or an odd tail is {p, p}.
     StripRange row_pages(int row) const { return {row_first_[idx(row)], row_last_page(row)}; }
 

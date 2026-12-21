@@ -20,6 +20,13 @@
 // Callers must also call recompute_current() after restore, relayout and
 // apply_carry, which move the view without deriving the current page (a pin
 // that apply_carry sets keeps its page through the recompute).
+//
+// TWO COLUMNS (#167). build(..., 2) lays the pages out in rows of two
+// (StripLayout). The horizontal model then has its own branch (spec 4.3,
+// StripColumns.hpp): the content is symmetric about a spine, W wide, and every
+// page sits against the spine. visible() stays the y-only set and feeds the
+// geometry; on_screen() is the both-axes subset (spec 4.4). One column keeps
+// every path below exactly as it was.
 
 #include <algorithm>
 #include <cstddef>
@@ -28,6 +35,7 @@
 #include <vector>
 
 #include "ui/detail/StripCarry.hpp"
+#include "ui/detail/StripColumns.hpp"
 #include "ui/detail/StripLayout.hpp"
 #include "ui/detail/StripSchedule.hpp"
 #include "ui/detail/StripScroll.hpp"
@@ -38,11 +46,6 @@ namespace litepdf::ui {
 // The margin a search hit keeps from the viewport's top and bottom edge to count
 // as fully visible: the one paged mode's scroll_into_view uses.
 inline constexpr double kStripHitMarginDip = kHitMarginDip;
-
-// A page's rectangle relative to the viewport's top-left corner, in DIPs.
-struct StripPageRect {
-    double x = 0, y = 0, w = 0, h = 0;
-};
 
 enum class StripKey { LineUp, LineDown, PageUp, PageDown, Home, End, Left, Right };
 
@@ -57,12 +60,15 @@ public:
         desired_pan_x_ = 0;
         tracker_.reset();
         travel_ = StripTravel::Down;
+        columns_ = 1;
     }
 
-    // A fresh layout: scroll 0, no pan, unpinned.
-    void build(std::vector<StripPageSize> sizes, double zoom_pct) {
+    // A fresh layout: scroll 0, no pan, unpinned. `columns` is 1 or 2 (#167);
+    // anything else is 1.
+    void build(std::vector<StripPageSize> sizes, double zoom_pct, int columns = 1) {
         sizes_ = std::move(sizes);
-        layout_ = StripLayout(sizes_, zoom_pct);
+        columns_ = columns == 2 ? 2 : 1;
+        layout_ = StripLayout(sizes_, zoom_pct, columns_);
         scroll_y_ = 0;
         desired_pan_x_ = 0;
         tracker_.reset();
@@ -71,6 +77,7 @@ public:
 
     bool has_layout() const noexcept { return layout_.page_count() > 0; }
     const StripLayout& layout() const noexcept { return layout_; }
+    int columns() const noexcept { return columns_; }
 
     // spec 4.5: the viewport-top point stays put across a zoom change, and the
     // desired pan scales with the pages. False, and nothing touched, when the
@@ -79,7 +86,7 @@ public:
         if (!has_layout() || zoom_pct == layout_.zoom_pct()) return false;
         const StripPos top = layout_.position_at(scroll_y_);
         const double ratio = layout_.zoom_pct() > 0 ? zoom_pct / layout_.zoom_pct() : 1.0;
-        layout_ = StripLayout(sizes_, zoom_pct);
+        layout_ = StripLayout(sizes_, zoom_pct, columns_);
         scroll_y_ = relayout_scroll(top, layout_, vp_h_);
         desired_pan_x_ *= ratio;
         return true;
@@ -109,7 +116,7 @@ public:
 
     bool pan_x_by(double dx) {
         const double before = pan_x_eff();
-        desired_pan_x_ = apply_pan_x_delta(desired_pan_x_, dx, layout_.widest(visible()), vp_w_);
+        desired_pan_x_ = apply_pan_x_delta(desired_pan_x_, dx, content_width(), vp_w_);
         return pan_x_eff() != before;
     }
 
@@ -208,17 +215,40 @@ public:
     }
 
     double pan_x_eff() const {
-        return effective_pan_x(desired_pan_x_, layout_.widest(visible()), vp_w_);
+        return effective_pan_x(desired_pan_x_, content_width(), vp_w_);
     }
 
-    // spec 4.2, relative to the viewport.
+    // spec 4.2, relative to the viewport. Two columns: against the spine
+    // (#167 spec 4.3).
     StripPageRect page_rect(int page) const {
         StripPageRect r;
         r.w = layout_.width(page);
         r.h = layout_.height(page);
-        r.x = page_x(r.w, layout_.widest(visible()), pan_x_eff(), vp_w_);
+        if (columns_ == 2) {
+            r.x = two_column_page_x(layout_.column_of(page), r.w,
+                                    two_column_spine_x(content_width(), pan_x_eff(), vp_w_));
+        } else {
+            r.x = page_x(r.w, layout_.widest(visible()), pan_x_eff(), vp_w_);
+        }
         r.y = layout_.top(page) - scroll_y_;
         return r;
+    }
+
+    // #167 spec 4.4: the pages whose rect meets the viewport on both axes,
+    // ascending. In one column it is defined as visible()'s pages, with no
+    // horizontal test (a narrower page can sit wholly off screen at an extreme
+    // pan there, and today's scheduling counts it).
+    std::vector<int> on_screen() const {
+        std::vector<int> out;
+        const StripRange v = visible();
+        for (int p = v.first; p <= v.last; ++p) {
+            if (columns_ == 2) {
+                const StripPageRect r = page_rect(p);
+                if (!(r.x < vp_w_ && r.x + r.w > 0 && r.y < vp_h_ && r.y + r.h > 0)) continue;
+            }
+            out.push_back(p);
+        }
+        return out;
     }
 
     // spec 7.1: the page of V whose page_rect contains the viewport-relative point
@@ -267,8 +297,7 @@ public:
     // spec 6.1: something to pan, vertically or horizontally. A page within
     // kStripFitTolDip of the viewport width fits (StripScroll.hpp).
     bool can_pan() const {
-        return layout_.total_height() > vp_h_ ||
-               layout_.widest(visible()) > vp_w_ + kStripFitTolDip;
+        return layout_.total_height() > vp_h_ || content_width() > vp_w_ + kStripFitTolDip;
     }
 
     // spec 7.3.
@@ -315,6 +344,14 @@ public:
     }
 
 private:
+    // What the horizontal pan clamps against: the widest page of visible() in
+    // one column, the two-column content width W there (spec 4.3). Both read
+    // visible(), never on_screen() (spec 4.4: an x-filtered set would oscillate).
+    double content_width() const {
+        return columns_ == 2 ? two_column_content_width(layout_, visible())
+                             : layout_.widest(visible());
+    }
+
     // Clamps and applies a target scroll, setting the travel from its direction.
     // True when scroll_y moved.
     bool move_to(double y) {
@@ -346,6 +383,7 @@ private:
     double desired_pan_x_ = 0;
     CurrentPageTracker tracker_;
     StripTravel travel_ = StripTravel::Down;
+    int columns_ = 1;
 };
 
 }  // namespace litepdf::ui

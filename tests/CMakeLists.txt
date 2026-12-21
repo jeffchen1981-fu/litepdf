@@ -114,6 +114,7 @@ target_sources(litepdf_unit_tests PRIVATE
     unit/test_mupdf_error_state.cpp    # #146 rule outside Document
     unit/test_strip_layout.cpp         # #55 PR 1 Task 1
     unit/test_strip_layout_rows.cpp    # #167 PR 1
+    unit/test_strip_columns.cpp        # #167 PR 2
     unit/test_strip_scroll.cpp         # #55 PR 1 Task 2
     unit/test_strip_carry.cpp          # #55 PR 1 Task 3
     unit/test_strip_schedule.cpp       # #55 PR 1 Task 4
