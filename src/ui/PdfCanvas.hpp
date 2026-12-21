@@ -396,15 +396,18 @@ public:
     // is no live selection. May throw std::bad_alloc; the caller catches (#258 D13).
     std::optional<std::string> live_copy_text() const;
 
-    // Whether a live drag selection exists -- the one live_copy_text prefers. Part of Edit > Copy's enable state, which must match the dispatch.
+    // Whether a live drag selection exists -- the one live_copy_text prefers. Part of
+    // Edit > Copy's enable state, which must match the dispatch.
     bool has_live_selection() const noexcept;
 
 private:
     friend struct PdfCanvasTestAccess;   // tests/unit/CanvasRig.hpp
 
-    // The text Edit > Copy puts on the clipboard (#168, spec §3.4): a live
-    // drag's, else the active view's committed selection, else "". Apart from
-    // the clipboard, so tests can assert it without touching the user's.
+    // The text Copy would put on the clipboard for a complete selection (#168, spec
+    // 3.4): a live drag's, else the active view's committed selection, else "". Kept
+    // for tests (no production caller), apart from the clipboard. For an incomplete
+    // whole-document selection it returns a partial join. Edit > Copy itself goes
+    // through live_copy_text + begin_copy (ExtractionDrain), which waits (#258).
     std::string selection_copy_text() const;
 
     // #258 D7: the strip pages on screen, visible().first .. last, which the

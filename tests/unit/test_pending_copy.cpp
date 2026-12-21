@@ -156,6 +156,15 @@ TEST_CASE("PendingCopy a newer generation closes the copy", "[ui][copy]") {
     }
 }
 
+TEST_CASE("PendingCopy a newer generation while the dialog shows closes the dialog",
+          "[ui][copy]") {
+    Started s;
+    CHECK(s.pc.tick(t0 + 400) == Steps{{CopyAction::ShowDialog}, {CopyAction::UpdateProgress}});
+    CHECK(s.pc.dialog_shown());
+    CHECK(s.pc.landed({&view_a, 2}, LandedOutcome::Running, {3, 3}, t0 + 450) == close_tail(true));
+    CHECK_FALSE(s.pc.active());
+}
+
 TEST_CASE("PendingCopy ignores a landed input from another view or an older generation",
           "[ui][copy]") {
     PendingCopy pc;
