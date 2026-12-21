@@ -12,6 +12,7 @@
 #include "core/Document.hpp"
 #include "core/DocumentView.hpp"
 #include "core/PageCache.hpp"
+#include "ui/detail/EffectiveLayout.hpp"
 
 using litepdf::app::InlineDispatcher;
 using litepdf::core::Document;
@@ -41,4 +42,20 @@ TEST_CASE("DocumentView: l1 limits report the constructor values", "[core][view]
         CHECK(view.l1_capacity() == 5);
         CHECK(view.l1_budget_bytes() == litepdf::core::kDefaultL1BudgetBytes);
     }
+}
+
+// (#167) EffectiveLayout.hpp stays free of Win32, so it names its own one-column
+// cap; this ties it to the view's default.
+static_assert(litepdf::ui::kOneColumnL1Capacity == DocumentView::kDefaultL1Capacity,
+              "l1_capacity_for's one-column cap must match DocumentView's default");
+
+TEST_CASE("DocumentView: set_l1_capacity changes the reported cap", "[core][view][strip]") {
+    InlineDispatcher disp;
+    Document doc;
+    REQUIRE_FALSE(doc.open(kFixture).has_value());
+    DocumentView view(std::move(doc), disp);
+    view.set_l1_capacity(10);
+    CHECK(view.l1_capacity() == 10);
+    view.set_l1_capacity(5);
+    CHECK(view.l1_capacity() == 5);
 }

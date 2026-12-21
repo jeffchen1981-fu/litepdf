@@ -49,7 +49,8 @@ inline constexpr std::size_t kDefaultL1BudgetBytes = std::size_t{1} << 30;
 /// `l1_budget_bytes` of pixmap samples. A new entry evicts LRU entries
 /// until both hold. The newest entry is always kept, even one larger than
 /// the whole budget on its own, so such a page is still cached -- alone; a
-/// zero `l1_capacity` still caches nothing.
+/// zero `l1_capacity` still caches nothing. (#167) The entry cap can change
+/// after construction (set_l1_capacity): the two-column strip holds 10.
 class PageCache {
 public:
     PageCache(std::size_t l1_capacity, std::size_t l2_capacity, fz_context* ctx,
@@ -74,6 +75,11 @@ public:
     // unlike get_pixmap it neither refreshes the entry's LRU recency nor keeps
     // the pixmap: a scheduler query must not reorder L1.
     bool l1_contains(int page_num, float scale, bool invert) const;
+
+    // (#167) Changes the L1 entry cap. Shrinking evicts from the LRU tail until
+    // at most `n` entries remain; the byte budget and the #159 pin are
+    // untouched. Zero caches nothing from then on, as at construction.
+    void set_l1_capacity(std::size_t n);
 
     // L2 — display list, zoom-independent, keyed by page_num.
     // (Phase 8 D8) L2 stays single-key — display lists are polarity-

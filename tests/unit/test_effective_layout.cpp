@@ -70,3 +70,13 @@ TEST_CASE("EffectiveLayout: a same-index tab switch only reschedules",
     CHECK(tab_switch_reason(2, 1) == KickReason::TabSwitch);
     CHECK(tab_switch_reason(0, 3) == KickReason::TabSwitch);
 }
+
+TEST_CASE("l1_capacity_for: ten for a two-column strip, five otherwise", "[ui][strip]") {
+    using litepdf::ui::EffectiveLayout;
+    using litepdf::ui::LayoutKind;
+    using litepdf::ui::l1_capacity_for;
+    CHECK(l1_capacity_for(EffectiveLayout{LayoutKind::Strip, 2}) == 10);
+    CHECK(l1_capacity_for(EffectiveLayout{LayoutKind::Strip, 1}) == 5);
+    CHECK(l1_capacity_for(EffectiveLayout{LayoutKind::PagedSpread, 1}) == 5);
+    CHECK(l1_capacity_for(EffectiveLayout{LayoutKind::PagedSingle, 1}) == 5);
+}

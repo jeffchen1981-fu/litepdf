@@ -12,6 +12,25 @@ namespace litepdf::ui {
 
 enum class LayoutKind { PagedSingle, PagedSpread, Strip };
 
+// (#167) A layout and its column count: only the strip has two columns.
+// effective_layout returns the kind alone until the two-column mode ships.
+struct EffectiveLayout {
+    LayoutKind kind;
+    int columns;
+};
+
+// (#167, spec 4.5 D5) The L1 entry cap per layout: a two-column strip shows
+// up to twice the pages. The one-column value is DocumentView's default
+// (static_assert in test_document_view_l1_limits.cpp; this header stays free
+// of Win32 and MuPDF, so it does not include DocumentView.hpp).
+inline constexpr std::size_t kTwoColumnL1Capacity = 10;
+inline constexpr std::size_t kOneColumnL1Capacity = 5;
+
+inline std::size_t l1_capacity_for(const EffectiveLayout& e) noexcept {
+    return e.kind == LayoutKind::Strip && e.columns == 2 ? kTwoColumnL1Capacity
+                                                          : kOneColumnL1Capacity;
+}
+
 // Spread wins over the continuous-scroll preference; the strip needs the
 // preference and a document format that passed the sizing gate (spec 4.4).
 // No view (no document, or a tab that failed to open) is always paged.
