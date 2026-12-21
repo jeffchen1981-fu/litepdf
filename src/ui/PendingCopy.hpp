@@ -76,7 +76,10 @@ public:
 
 private:
     enum class State { Idle, Waiting, Closing };
-    std::vector<CopyStep> end_copy();  // the close tail; Waiting -> Closing
+    // Every method builds its whole returned vector first, then changes state ("build, then
+    // commit"): a bad_alloc leaves the object as it was, never Waiting/Closing without steps.
+    static std::vector<CopyStep> close_tail(bool dialog_shown);  // touches no state
+    void to_closing() noexcept;                                  // Waiting -> Closing
     bool due(std::uint64_t now_ms) const noexcept {
         return now_ms >= start_ms_ && now_ms - start_ms_ >= kCopyDialogDelayMs;
     }
@@ -106,7 +109,9 @@ struct CopyEffects {  // MainWindow implements it; tests fake it
 
 // Runs `steps` in order. A start_timer or show_dialog that fails feeds setup_failed(), runs its
 // steps, and drops the rest of the original steps. After the last step, a copy left Closing is
-// closed() (so commands stay refused through WriteClipboard and the close tail). Never shows a
+// closed() (so commands stay refused through WriteClipboard and the close tail); a list that did
+// not end the copy (a nested interruption's empty list during Closing) leaves the state alone.
+// Never shows a
 // box: returns the one error to show, which the caller shows LAST (D12 step 5): a write_clipboard
 // error, else a ShowError step's (including setup failure's CouldNotWait).
 std::optional<CopyError> perform_copy_steps(PendingCopy& pc, std::vector<CopyStep> steps,

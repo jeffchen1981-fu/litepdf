@@ -217,6 +217,20 @@ TEST_CASE("PendingCopy commands stay refused until the close tail has run", "[ui
     }
 }
 
+TEST_CASE("PendingCopy a nested interruption during the close keeps commands refused",
+          "[ui][copy]") {
+    int tok = 0;
+    PendingCopy pc;
+    FakeEffects fake;
+    pc.start({&tok, 1}, false, {0, 2}, 0);
+    const Steps steps = pc.landed({&tok, 1}, LandedOutcome::CompleteText, {2, 2}, 0);
+    // A sent message arrives while the outer close tail is still running.
+    perform_copy_steps(pc, pc.interrupted(), fake);
+    CHECK_FALSE(pc.allows_command());
+    perform_copy_steps(pc, steps, fake);
+    CHECK(pc.allows_command());
+}
+
 TEST_CASE("PendingCopy perform shows a clipboard failure once and last", "[ui][copy]") {
     Started s;
     FakeEffects fx;

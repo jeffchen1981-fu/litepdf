@@ -4,76 +4,100 @@
 
 namespace litepdf::ui {
 
-std::vector<CopyStep> PendingCopy::end_copy() {
+std::vector<CopyStep> PendingCopy::close_tail(bool dialog_shown) {
     std::vector<CopyStep> steps{{CopyAction::StopTimer}, {CopyAction::EnableOwner}};
-    if (dialog_shown_) steps.push_back({CopyAction::CloseDialog});
+    if (dialog_shown) steps.push_back({CopyAction::CloseDialog});
     steps.push_back({CopyAction::RestoreFocus});
+    return steps;
+}
+
+void PendingCopy::to_closing() noexcept {
     state_ = State::Closing;
     dialog_shown_ = false;
-    return steps;
 }
 
 std::vector<CopyStep> PendingCopy::start(CopyIdentity id, bool print_running, CopyProgress p,
                                          std::uint64_t now_ms) {
     if (print_running || state_ != State::Idle) return {};
-    state_ = State::Waiting;
+    std::vector<CopyStep> steps{{CopyAction::BeginWait}, {CopyAction::StartTimer}};
+    state_ = State::Waiting;  // build, then commit: nothing below can throw
     dialog_shown_ = false;
     ++serial_;
     start_ms_ = now_ms;
     id_ = id;
     progress_ = p;
-    return {{CopyAction::BeginWait}, {CopyAction::StartTimer}};
+    return steps;
 }
 
 std::vector<CopyStep> PendingCopy::tick(std::uint64_t now_ms) {
     if (!active() || dialog_shown_ || !due(now_ms)) return {};
+    std::vector<CopyStep> steps{{CopyAction::ShowDialog}, {CopyAction::UpdateProgress}};
     dialog_shown_ = true;
-    return {{CopyAction::ShowDialog}, {CopyAction::UpdateProgress}};
+    return steps;
 }
 
 std::vector<CopyStep> PendingCopy::landed(CopyIdentity from, LandedOutcome o, CopyProgress p,
                                           std::uint64_t now_ms) {
     if (!active() || from.view != id_.view || from.generation < id_.generation) return {};
-    if (from.generation > id_.generation) return end_copy();  // the backstop (spec 3.5)
-    progress_ = p;
+    if (from.generation > id_.generation) {  // the backstop (spec 3.5)
+        std::vector<CopyStep> steps = close_tail(dialog_shown_);
+        to_closing();
+        return steps;
+    }
+    // Build, then commit: the returned vector is complete before any state changes.
+    std::vector<CopyStep> steps;
+    bool show_dialog = false;
+    bool close = false;
     switch (o) {
-    case LandedOutcome::Running: {
-        if (dialog_shown_) return {{CopyAction::UpdateProgress}};
-        if (!due(now_ms)) return {};
-        dialog_shown_ = true;
-        return {{CopyAction::ShowDialog}, {CopyAction::UpdateProgress}};
-    }
-    case LandedOutcome::CompleteText: {
-        std::vector<CopyStep> steps{{CopyAction::WriteClipboard}};
-        for (const CopyStep& s : end_copy()) steps.push_back(s);
-        return steps;
-    }
+    case LandedOutcome::Running:
+        if (dialog_shown_) {
+            steps = {{CopyAction::UpdateProgress}};
+        } else if (due(now_ms)) {
+            steps = {{CopyAction::ShowDialog}, {CopyAction::UpdateProgress}};
+            show_dialog = true;
+        }
+        break;
+    case LandedOutcome::CompleteText:
+        steps = close_tail(dialog_shown_);
+        steps.insert(steps.begin(), CopyStep{CopyAction::WriteClipboard});
+        close = true;
+        break;
     case LandedOutcome::CompleteEmpty:
-        return end_copy();
-    case LandedOutcome::Failed: {
-        std::vector<CopyStep> steps = end_copy();
+        steps = close_tail(dialog_shown_);
+        close = true;
+        break;
+    case LandedOutcome::Failed:
+        steps = close_tail(dialog_shown_);
         steps.push_back({CopyAction::ShowError, CopyError::NoMemory});
-        return steps;
+        close = true;
+        break;
     }
-    }
-    return {};
+    progress_ = p;
+    if (show_dialog) dialog_shown_ = true;
+    if (close) to_closing();
+    return steps;
 }
 
 std::vector<CopyStep> PendingCopy::cancel(std::uint32_t serial) {
     if (!active() || serial != serial_) return {};
-    return end_copy();
+    std::vector<CopyStep> steps = close_tail(dialog_shown_);
+    to_closing();
+    return steps;
 }
 
 std::vector<CopyStep> PendingCopy::interrupted() {
     if (!active()) return {};
-    return end_copy();
+    std::vector<CopyStep> steps = close_tail(dialog_shown_);
+    to_closing();
+    return steps;
 }
 
 std::vector<CopyStep> PendingCopy::setup_failed(bool dialog_failed) {
     if (!active()) return {};
-    if (dialog_failed) dialog_shown_ = false;  // flagged at emission; it never came up
-    std::vector<CopyStep> steps = end_copy();
+    // dialog_failed: flagged at emission, but it never came up, so there is nothing to close.
+    std::vector<CopyStep> steps = close_tail(dialog_shown_ && !dialog_failed);
     steps.push_back({CopyAction::ShowError, CopyError::CouldNotWait});
+    to_closing();
     return steps;
 }
 
@@ -85,6 +109,7 @@ std::optional<CopyError> perform_copy_steps(PendingCopy& pc, std::vector<CopySte
                                             CopyEffects& fx) {
     std::optional<CopyError> clipboard_error;
     std::optional<CopyError> step_error;
+    bool ended = false;  // the steps ran the close tail's EnableOwner: the copy is over
 
     // Runs one list; a setup failure runs its own steps and drops the rest of this list.
     auto run = [&](const std::vector<CopyStep>& list, auto&& self) -> void {
@@ -110,7 +135,10 @@ std::optional<CopyError> perform_copy_steps(PendingCopy& pc, std::vector<CopySte
                 break;
             }
             case CopyAction::StopTimer: fx.stop_timer(); break;
-            case CopyAction::EnableOwner: fx.enable_owner(); break;
+            case CopyAction::EnableOwner:
+                fx.enable_owner();
+                ended = true;
+                break;
             case CopyAction::CloseDialog: fx.close_dialog(); break;
             case CopyAction::RestoreFocus: fx.restore_focus(); break;
             case CopyAction::ShowError:
@@ -120,7 +148,9 @@ std::optional<CopyError> perform_copy_steps(PendingCopy& pc, std::vector<CopySte
         }
     };
     run(steps, run);
-    pc.closed();  // no-op unless the copy is Closing
+    // Only a list that ran the close tail ends the copy. A nested interruption during Closing
+    // gets {} from interrupted(); closing here would drop the guard while the outer tail runs.
+    if (ended) pc.closed();
     return clipboard_error ? clipboard_error : step_error;
 }
 
