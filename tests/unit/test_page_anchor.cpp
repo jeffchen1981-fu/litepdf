@@ -158,3 +158,20 @@ TEST_CASE("PageAnchor clear drops a pending anchor", "[ui][anchor]") {
     REQUIRE_FALSE(slot.applied());
     REQUIRE(slot.take(4).kind == PageAnchor::Kind::None);
 }
+
+// #167 PR 2: the strip pans a two-column hit on screen by its drawn x edges.
+TEST_CASE("PageAnchor hit_left_pt and hit_right_pt give the drawn edges", "[ui][anchor]") {
+    litepdf::core::SearchSession::Hit h = make_hit(0, 200.0f);
+    h.geom.ul_x = 100.0f;
+    h.geom.ll_x = 100.0f;
+    h.geom.ur_x = 160.0f;
+    h.geom.lr_x = 160.0f;
+    using litepdf::core::Rotation;
+    CHECK(litepdf::ui::hit_left_pt(h, Rotation{0}, 600.0f, 800.0f) == 100.0f);
+    CHECK(litepdf::ui::hit_right_pt(h, Rotation{0}, 600.0f, 800.0f) == 160.0f);
+    // At 90 degrees the view is the turned page: 800 wide, 600 tall.
+    const litepdf::core::ViewRect v = litepdf::ui::hit_view_rect(h, Rotation{1}, 800.0f, 600.0f);
+    REQUIRE(v.x != 100.0f);
+    CHECK(litepdf::ui::hit_left_pt(h, Rotation{1}, 800.0f, 600.0f) == v.x);
+    CHECK(litepdf::ui::hit_right_pt(h, Rotation{1}, 800.0f, 600.0f) == v.x + v.w);
+}

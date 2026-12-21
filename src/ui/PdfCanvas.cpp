@@ -524,9 +524,11 @@ void PdfCanvas::scroll_into_view(const litepdf::core::SearchSession::Hit& h) {
         const litepdf::core::Rotation rot = view_rotation();
         const float q_min_y_pt = hit_top_pt(h, rot, size.width_pt, size.height_pt);
         const float q_max_y_pt = hit_bottom_pt(h, rot, size.width_pt, size.height_pt);
-        impl_->strip_view.scroll_hit_into_view(static_cast<int>(h.page),
-                                               static_cast<double>(q_min_y_pt),
-                                               static_cast<double>(q_max_y_pt));
+        impl_->strip_view.scroll_hit_into_view(
+            static_cast<int>(h.page), static_cast<double>(q_min_y_pt),
+            static_cast<double>(q_max_y_pt),
+            static_cast<double>(hit_left_pt(h, rot, size.width_pt, size.height_pt)),
+            static_cast<double>(hit_right_pt(h, rot, size.width_pt, size.height_pt)));
         strip_after_change();
         return;
     }

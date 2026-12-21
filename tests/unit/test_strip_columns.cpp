@@ -388,3 +388,26 @@ TEST_CASE("StripColumns: one column keeps the pin on a horizontal pan", "[ui][st
     v.pan_x_by(-1e9);
     CHECK(v.pinned());
 }
+
+// ---- Task 5: a search hit into view on both axes (spec 4.8) ----
+
+TEST_CASE("StripColumns: a hit in the off-screen column is panned on screen", "[ui][strip]") {
+    StripViewport v = make2(same(3, 600, 400), 500, 400);
+    REQUIRE_FALSE(contains(v.on_screen(), 2));
+    v.scroll_hit_into_view(2, 200, 212, 100, 160);
+    const double x0 = v.page_rect(2).x + 100;
+    const double x1 = v.page_rect(2).x + 160;
+    CHECK(x0 >= 24);
+    CHECK(x1 <= 500 - 24);
+    v.recompute_current();
+    CHECK(v.current_page() == 2);
+    CHECK(v.pinned());
+}
+
+TEST_CASE("StripColumns: one column ignores a hit's x edges", "[ui][strip]") {
+    StripViewport v;
+    v.set_viewport(500, 400);
+    v.build({{600, 400}, {600, 400}}, 1.0);
+    v.scroll_hit_into_view(1, 200, 212, 400, 460);
+    CHECK(v.pan_x_eff() == 0);
+}

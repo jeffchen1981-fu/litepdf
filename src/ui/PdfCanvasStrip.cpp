@@ -280,7 +280,9 @@ void PdfCanvas::switch_layout(LayoutKind next, bool carry_position) {
         impl_->strip_view.scroll_hit_into_view(
             static_cast<int>(landing_hit->page),
             hit_top_pt(*landing_hit, rot, size.width_pt, size.height_pt),
-            hit_bottom_pt(*landing_hit, rot, size.width_pt, size.height_pt));
+            hit_bottom_pt(*landing_hit, rot, size.width_pt, size.height_pt),
+            hit_left_pt(*landing_hit, rot, size.width_pt, size.height_pt),
+            hit_right_pt(*landing_hit, rot, size.width_pt, size.height_pt));
     }
     if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
 }

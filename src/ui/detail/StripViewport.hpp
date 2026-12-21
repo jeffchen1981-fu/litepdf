@@ -211,6 +211,26 @@ public:
         return scrolled;
     }
 
+    // #167 spec 4.8: the same y step, then in two columns the quad's x extent
+    // (its left and right edge in the page's points) is kept if it lies inside
+    // [24, vp_w - 24], else the pan centres it; then the clamp. One column
+    // ignores the x edges. Returns whether the scroll or the pan moved.
+    bool scroll_hit_into_view(int page, double q_top_pt, double q_bottom_pt, double q_left_pt,
+                              double q_right_pt) {
+        const bool scrolled = scroll_hit_into_view(page, q_top_pt, q_bottom_pt);
+        if (columns_ != 2 || !has_layout() || page < 0 || page >= layout_.page_count())
+            return scrolled;
+        const double zoom = layout_.zoom_pct();
+        const double x = page_rect(page).x;
+        const double x0 = x + q_left_pt * zoom;
+        const double x1 = x + q_right_pt * zoom;
+        if (x0 >= kStripHitMarginDip && x1 <= vp_w_ - kStripHitMarginDip) return scrolled;
+        const double before = pan_x_eff();
+        desired_pan_x_ =
+            effective_pan_x(before + (vp_w_ / 2.0 - (x0 + x1) / 2.0), content_width(), vp_w_);
+        return scrolled || pan_x_eff() != before;
+    }
+
     // The tracker's page after (re)deriving it; a pin keeps its page.
     // Two columns: from the on-screen areas (#167 spec 4.7).
     int recompute_current() {
