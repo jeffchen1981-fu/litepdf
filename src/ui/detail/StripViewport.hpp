@@ -49,6 +49,14 @@ inline constexpr double kStripHitMarginDip = kHitMarginDip;
 
 enum class StripKey { LineUp, LineDown, PageUp, PageDown, Home, End, Left, Right };
 
+// What strip_reschedule hands the scheduler (#167 spec 4.4, 4.5): V, P and
+// retain as page sets, V in P0 order, and the travel P1 walks P in.
+struct StripScheduleSets {
+    StripPageSet visible, prefetch, retain;
+    std::vector<int> visible_by_area;
+    StripTravel travel = StripTravel::Down;
+};
+
 class StripViewport {
 public:
     // No pages, scroll 0, desired pan 0, tracker reset, travel Down. The viewport
@@ -190,20 +198,69 @@ public:
         return layout_.visible(scroll_y_ - vp_h_, scroll_y_ + 2 * vp_h_);
     }
 
+    // The direction the last scroll moved in.
+    StripTravel travel() const noexcept { return travel_; }
+
+    // The scheduler's input sets. One column: exactly today's (the ranges as
+    // sets, the travel inferred from them). Two columns (#167 spec 4.4, 4.5):
+    // V = on_screen(); P = the pages whose own rect meets the band one viewport
+    // ahead in the travel direction and the horizontal band [0, vp_w), minus V;
+    // retain = the pages of the rows one viewport above and below whose rect
+    // meets [-vp_w, 2 vp_w); the travel is the viewport's own.
+    StripScheduleSets schedule_sets() const {
+        StripScheduleSets s;
+        s.visible_by_area = visible_by_area();
+        if (columns_ != 2) {
+            const StripRange v = visible();
+            const StripRange p = prefetch();
+            s.visible = to_set(v);
+            s.prefetch = to_set(p);
+            s.retain = to_set(retain());
+            s.travel = inferred_travel(v, p);
+            return s;
+        }
+        s.visible.pages = on_screen();
+        s.travel = travel_;
+        const double y0 = scroll_y_;
+        const bool down = travel_ == StripTravel::Down;
+        const double b0 = down ? y0 + vp_h_ : y0 - vp_h_;
+        const double b1 = down ? y0 + 2 * vp_h_ : y0;
+        const StripRange band = layout_.visible(b0, b1);
+        for (int p = band.first; p <= band.last; ++p) {
+            const double t = layout_.top(p);
+            if (!(t < b1 && t + layout_.height(p) > b0)) continue;   // per page, not per row
+            const StripPageRect r = page_rect(p);
+            if (!(r.x < vp_w_ && r.x + r.w > 0) || s.visible.contains(p)) continue;
+            s.prefetch.pages.push_back(p);
+        }
+        const StripRange keep = retain();
+        for (int p = keep.first; p <= keep.last; ++p) {
+            const StripPageRect r = page_rect(p);
+            if (r.x < 2 * vp_w_ && r.x + r.w > -vp_w_) s.retain.pages.push_back(p);
+        }
+        return s;
+    }
+
     // V by visible height, largest first, ties to the lower index; the current
     // page (the tracker's value, never a fresh derivation) goes first when it is
-    // in V. That is the order PR 1's scheduler takes.
+    // in V. That is the order PR 1's scheduler takes. Two columns (#167 spec
+    // 4.4): on_screen() by visible area, the same ties and current-page rule.
     std::vector<int> visible_by_area() const {
         std::vector<int> out;
-        const StripRange v = visible();
-        if (v.empty()) return out;
-        const double y0 = scroll_y_;
-        const double y1 = scroll_y_ + vp_h_;
         std::vector<std::pair<int, double>> pages;
-        for (int p = v.first; p <= v.last; ++p) {
-            const double t = layout_.top(p);
-            pages.emplace_back(p, std::min(t + layout_.height(p), y1) - std::max(t, y0));
+        if (columns_ == 2) {
+            for (int p : on_screen()) pages.emplace_back(p, visible_area(p));
+        } else {
+            const StripRange v = visible();
+            if (v.empty()) return out;
+            const double y0 = scroll_y_;
+            const double y1 = scroll_y_ + vp_h_;
+            for (int p = v.first; p <= v.last; ++p) {
+                const double t = layout_.top(p);
+                pages.emplace_back(p, std::min(t + layout_.height(p), y1) - std::max(t, y0));
+            }
         }
+        if (pages.empty()) return out;
         std::stable_sort(pages.begin(), pages.end(), [](const auto& a, const auto& b) {
             return a.second > b.second + kStripTieDip;
         });
@@ -344,6 +401,14 @@ public:
     }
 
 private:
+    // A page's on-screen area: its rect's overlap with the viewport on both axes.
+    double visible_area(int page) const {
+        const StripPageRect r = page_rect(page);
+        const double w = std::min(r.x + r.w, vp_w_) - std::max(r.x, 0.0);
+        const double h = std::min(r.y + r.h, vp_h_) - std::max(r.y, 0.0);
+        return w > 0 && h > 0 ? w * h : 0.0;
+    }
+
     // What the horizontal pan clamps against: the widest page of visible() in
     // one column, the two-column content width W there (spec 4.3). Both read
     // visible(), never on_screen() (spec 4.4: an x-filtered set would oscillate).

@@ -621,3 +621,77 @@ TEST_CASE("StripSchedule: prefetch walks a split set in travel order", "[ui][str
         CHECK(plan.submit_p1 == c.want);
     }
 }
+
+// #167 PR 2: a two-column V can skip the page between its columns (spec 4.5).
+TEST_CASE("StripSchedule: a split V does not count the page between", "[ui][strip]") {
+    // Page 3 Pending at P1 after a first pass with V {2}, P {3}.
+    auto primed = [](StripRenderState& s, FakeSubmitter& out) {
+        s.run_pass(input({2, 2}, {3, 3}), out);
+        REQUIRE(out.pages_at(1) == std::vector<int>{3});
+    };
+    auto split = [](ScheduleInput in) {
+        in.visible = StripPageSet{{2, 4}};
+        in.visible_by_area = {2, 4};
+        return in;
+    };
+    SECTION("inside retain, outside V and P: cancelled, not released") {
+        StripRenderState s;
+        FakeSubmitter out;
+        primed(s, out);
+        const SchedulePlan plan = s.run_pass(split(input({2, 4})), out);
+        CHECK(has(plan.cancel, 3));
+        CHECK_FALSE(has(plan.release, 3));
+        CHECK_FALSE(has(plan.submit_p0, 3));
+    }
+    SECTION("outside retain: released") {
+        StripRenderState s;
+        FakeSubmitter out;
+        primed(s, out);
+        ScheduleInput in = split(input({2, 4}));
+        in.retain = StripPageSet{{2, 4}};
+        const SchedulePlan plan = s.run_pass(in, out);
+        CHECK(has(plan.release, 3));
+    }
+    SECTION("inside P: neither") {
+        StripRenderState s;
+        FakeSubmitter out;
+        primed(s, out);
+        ScheduleInput in = split(input({2, 4}));
+        in.prefetch = StripPageSet{{3}};
+        const SchedulePlan plan = s.run_pass(in, out);
+        CHECK_FALSE(has(plan.cancel, 3));
+        CHECK_FALSE(has(plan.release, 3));
+    }
+    SECTION("the entry count is over the set") {
+        ScheduleInput in = split(input({2, 4}, {5, 5}));
+        in.l1_capacity = 3;
+        CHECK(plan_strip_pass({}, in).submit_p1 == std::vector<int>{5});
+    }
+    SECTION("the byte count is over the set") {
+        ScheduleInput in = split(input({2, 4}, {5, 5}));
+        in.l1_capacity = 10;
+        in.l1_budget = 3 * kMiB;
+        CHECK(plan_strip_pass({}, in).submit_p1 == std::vector<int>{5});
+    }
+}
+
+// #167 spec 4.5's table: cap 10, budget 1 GiB, page bytes scaled by zoom.
+TEST_CASE("StripSchedule: the two-column L1 table at cap 10", "[ui][strip]") {
+    struct Row {
+        std::size_t mib;
+        std::size_t one_row;   // V {1, 2}, P {3, 4}
+        std::size_t two_rows;  // V {1, 2, 3, 4}, P {5, 6}
+    };
+    const Row rows[] = {{489, 0, 0}, {275, 1, 0}, {191, 2, 1}, {122, 2, 2}};
+    for (const Row& r : rows) {
+        const std::size_t bytes = r.mib * kMiB;
+        ScheduleInput a = input({1, 2}, {3, 4});
+        a.l1_capacity = 10;
+        a.bytes_of = [bytes](int) { return bytes; };
+        CHECK(plan_strip_pass({}, a).submit_p1.size() == r.one_row);
+        ScheduleInput b = input({1, 4}, {5, 6});
+        b.l1_capacity = 10;
+        b.bytes_of = [bytes](int) { return bytes; };
+        CHECK(plan_strip_pass({}, b).submit_p1.size() == r.two_rows);
+    }
+}

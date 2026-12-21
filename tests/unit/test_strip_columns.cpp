@@ -124,3 +124,112 @@ TEST_CASE("StripColumns: the pan clamp reads visible not on_screen", "[ui][strip
     CHECK(std::find(on.begin(), on.end(), 1) == on.end());
     CHECK(v.pan_x_eff() == 1000 - 2 * (4 + 2000));
 }
+
+// ---- Task 3: the scheduler's page sets (spec 4.4, 4.5) ----
+
+namespace {
+
+constexpr std::size_t kMiB = std::size_t{1} << 20;
+constexpr std::size_t kGiB = std::size_t{1} << 30;
+
+// Mixed widths and heights, so V, P and retain change shape along the strip.
+std::vector<StripPageSize> mixed(int n) {
+    std::vector<StripPageSize> out;
+    for (int i = 0; i < n; ++i)
+        out.push_back({400.0 + (i % 3) * 200.0, 300.0 + (i % 5) * 150.0});
+    return out;
+}
+
+void check_one_column_sets(const StripViewport& v) {
+    const StripScheduleSets s = v.schedule_sets();
+    CHECK(s.visible == to_set(v.visible()));
+    CHECK(s.prefetch == to_set(v.prefetch()));
+    CHECK(s.retain == to_set(v.retain()));
+    CHECK(s.visible_by_area == v.visible_by_area());
+    CHECK(s.travel == inferred_travel(v.visible(), v.prefetch()));
+}
+
+}  // namespace
+
+TEST_CASE("StripColumns: one column schedule_sets is today's input", "[ui][strip]") {
+    StripViewport v;
+    v.set_viewport(1000, 800);
+    v.build(mixed(60), 1.0);
+    REQUIRE(v.columns() == 1);
+    check_one_column_sets(v);
+    v.scroll_to(9000);   // down
+    check_one_column_sets(v);
+    v.scroll_to(4000);   // up
+    check_one_column_sets(v);
+    v.scroll_to(1e12);   // the end
+    check_one_column_sets(v);
+}
+
+TEST_CASE("StripColumns: V is the on-screen set", "[ui][strip]") {
+    StripViewport v = make2(same(3, 600, 400), 500, 400);
+    v.scroll_to(v.layout().top(1));
+    REQUIRE(pages_of(v.visible()) == std::vector<int>{1, 2});
+    CHECK(v.schedule_sets().visible == StripPageSet{{1}});
+}
+
+TEST_CASE("StripColumns: prefetch is tested per page", "[ui][strip]") {
+    StripViewport v = make2({{300, 300}, {300, 1600}, {300, 400}, {300, 300}, {300, 300}},
+                            1000, 300);
+    v.scroll_to(v.layout().top(1) + 500);
+    REQUIRE(v.travel() == StripTravel::Down);
+    const StripScheduleSets s = v.schedule_sets();
+    CHECK(s.visible == StripPageSet{{1}});
+    CHECK_FALSE(s.prefetch.contains(2));
+}
+
+TEST_CASE("StripColumns: retain keeps the far column within one viewport width", "[ui][strip]") {
+    {
+        StripViewport v = make2(same(3, 600, 400), 500, 400);
+        CHECK(v.schedule_sets().retain.contains(2));
+    }
+    {
+        StripViewport v = make2(same(3, 2000, 400), 500, 400);
+        const StripScheduleSets s = v.schedule_sets();
+        CHECK_FALSE(s.retain.contains(2));
+        CHECK(s.retain.contains(1));
+    }
+}
+
+TEST_CASE("StripColumns: visible_by_area orders on-screen pages by area", "[ui][strip]") {
+    StripViewport v = make2({{300, 300}, {300, 400}, {300, 200}}, 1000, 1000);
+    v.recompute_current();
+    REQUIRE_FALSE(v.pinned());
+    CHECK(v.visible_by_area() == std::vector<int>{1, 0, 2});  // 120,000 / 90,000 / 60,000
+    v.navigate(2);
+    REQUIRE(v.pinned());
+    CHECK(v.visible_by_area() == std::vector<int>{2, 1, 0});
+}
+
+TEST_CASE("StripColumns: the background trim keeps on-screen pages only", "[ui][strip]") {
+    StripViewport v = make2(same(3, 600, 400), 500, 400);
+    v.scroll_to(v.layout().top(1));
+    CHECK(v.retained_for_background(10) == std::vector<int>{1});
+}
+
+TEST_CASE("StripColumns: P walks up in descending order", "[ui][strip]") {
+    StripViewport v = make2({{300, 300}, {300, 1600}, {300, 200}}, 1000, 500);
+    v.scroll_to(1e12);
+    v.scroll_to(716);
+    REQUIRE(v.travel() == StripTravel::Up);
+    const StripScheduleSets s = v.schedule_sets();
+    CHECK(s.visible == StripPageSet{{1}});
+    CHECK(s.prefetch == StripPageSet{{0, 2}});
+    CHECK(s.travel == StripTravel::Up);
+
+    ScheduleInput in;
+    in.visible = s.visible;
+    in.visible_by_area = s.visible_by_area;
+    in.prefetch = s.prefetch;
+    in.retain = s.retain;
+    in.travel = s.travel;
+    in.scale = 1.0f;
+    in.l1_capacity = 10;
+    in.l1_budget = kGiB;
+    in.bytes_of = [](int) { return kMiB; };
+    CHECK(plan_strip_pass({}, in).submit_p1 == std::vector<int>{2, 0});
+}
