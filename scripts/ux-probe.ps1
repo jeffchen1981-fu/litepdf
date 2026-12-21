@@ -24,6 +24,8 @@
 #   ux-probe.ps1 menu-state <id> [id...]                  - JSON: for each command id, found/grayed/checked in the main menu (after WM_INITMENUPOPUP to its submenu)
 #   ux-probe.ps1 find-text <query>                        - Set the find bar's query text (no Enter); the bar arms its own debounce
 #   ux-probe.ps1 send-chord <vk_hex> [vk_hex...]          - Real key-downs in order, key-ups in reverse (SendInput); exit 2 unless litepdf is the foreground window
+#   ux-probe.ps1 copy-dialog-state                        - JSON: present/title/owner_enabled of the copy progress window (#258)
+#   ux-probe.ps1 copy-dialog-esc                          - Post WM_KEYDOWN/UP VK_ESCAPE to the copy progress window; exit 2 if none, 3 if a post fails
 #
 #   ux-probe.ps1 window-state                             - JSON: present/has_caption/has_menu/show/window/normal/monitor/client/canvas/status_bar_visible/tab_strip_visible/outline_visible/thumbs_visible
 #   ux-probe.ps1 maximize                                 - ShowWindow(main, SW_MAXIMIZE)
@@ -548,6 +550,40 @@ function Window-State([IntPtr]$main) {
   Write-Output ($obj | ConvertTo-Json -Compress -Depth 4)
 }
 
+# #258: the copy progress window (CopyProgressDlg) is a visible top-level #32770 on
+# litepdf's UI thread, owned by the main window, whose title starts with "Copying"
+# ("Copying", then "Copying page n of N"). Returns [IntPtr]::Zero when there is none.
+function Find-CopyDialog([IntPtr]$main) {
+  if ($main -eq [IntPtr]::Zero) { return [IntPtr]::Zero }
+  Add-Type -Namespace W -Name CopyDlg -MemberDefinition @"
+public delegate bool EnumProc(IntPtr h, IntPtr l);
+[DllImport("user32.dll")] static extern bool EnumThreadWindows(uint tid, EnumProc cb, IntPtr l);
+[DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
+[DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr h);
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll", SetLastError=true)] public static extern bool PostMessageW(IntPtr h, int msg, IntPtr w, IntPtr l);
+public static IntPtr[] ThreadWindows(uint tid) {
+  var list = new System.Collections.Generic.List<IntPtr>();
+  EnumThreadWindows(tid, (h, l) => { list.Add(h); return true; }, IntPtr.Zero);
+  return list.ToArray();
+}
+"@
+  $procId = [uint32]0
+  $tid = [W.U32]::GetWindowThreadProcessId($main, [ref]$procId)
+  $GW_OWNER = 4
+  foreach ($w in [W.CopyDlg]::ThreadWindows($tid)) {
+    if (-not [W.U32]::IsWindowVisible($w)) { continue }
+    if ([W.CopyDlg]::GetWindow($w, $GW_OWNER) -ne $main) { continue }
+    $cls = New-Object System.Text.StringBuilder 64
+    [void][W.U32]::GetClassName($w, $cls, 64)
+    if ($cls.ToString() -ne '#32770') { continue }
+    $title = New-Object System.Text.StringBuilder 256
+    [void][W.U32]::GetWindowText($w, $title, 256)
+    if ($title.ToString().StartsWith('Copying')) { return $w }
+  }
+  return [IntPtr]::Zero
+}
+
 function Pack-Lparam([int]$x, [int]$y) {
   # Two signed 16-bit words as one unsigned 32-bit value held in an int64, so a negative
   # word is not sign-extended into the high half.
@@ -1020,6 +1056,47 @@ public static INPUT[] Chord(ushort[] vks) {
       exit 0
     }
     Tab-Enum $h
+  }
+  'copy-dialog-state' {
+    # #258: one line of JSON, exit 0 even when the window is missing (present=false).
+    # owner_enabled is IsWindowEnabled(main): a waiting copy disables the main window.
+    $h = Get-LitePdfHwnd
+    if ($h -eq [IntPtr]::Zero) {
+      Write-Output '{"present":false,"title":"","owner_enabled":false}'
+      exit 0
+    }
+    $dlg = Find-CopyDialog $h
+    $title = ''
+    if ($dlg -ne [IntPtr]::Zero) {
+      $sb = New-Object System.Text.StringBuilder 256
+      [void][W.U32]::GetWindowText($dlg, $sb, 256)
+      $title = $sb.ToString()
+    }
+    $obj = [ordered]@{
+      present       = ($dlg -ne [IntPtr]::Zero)
+      title         = $title
+      owner_enabled = [bool][W.CopyDlg]::IsWindowEnabled($h)
+    }
+    Write-Output ($obj | ConvertTo-Json -Compress)
+  }
+  'copy-dialog-esc' {
+    # #258: post a bare Esc to the copy progress window. A posted key goes through
+    # litepdf's message loop, so IsDialogMessageW turns it into IDCANCEL only if it
+    # runs before the accelerators (spec 5.4). Posting to the dialog's own HWND ends
+    # the copy even when the dialog is not the foreground window (probed 2026-12-21:
+    # another window held the foreground, and the copy ended 0.3 s after the post).
+    # Unlike send-cmd and Post-Key, both PostMessageW results are checked: a lost Esc
+    # must not read as a surviving mutant. Exit 2: no dialog; exit 3: a post failed.
+    $h = Get-LitePdfHwnd
+    $dlg = Find-CopyDialog $h
+    if ($dlg -eq [IntPtr]::Zero) { Write-Error "no copy progress window found"; exit 2 }
+    $WM_KEYDOWN = 0x0100; $WM_KEYUP = 0x0101; $VK_ESCAPE = 0x1B
+    $down = [W.CopyDlg]::PostMessageW($dlg, $WM_KEYDOWN, [IntPtr]$VK_ESCAPE, [IntPtr]1)
+    if (-not $down) { Write-Error "PostMessageW(WM_KEYDOWN VK_ESCAPE) failed: $([System.Runtime.InteropServices.Marshal]::GetLastWin32Error())"; exit 3 }
+    $up = [W.CopyDlg]::PostMessageW($dlg, $WM_KEYUP, [IntPtr]$VK_ESCAPE, [IntPtr]([int64]3221225473))  # 0xC0000001
+    if (-not $up) { Write-Error "PostMessageW(WM_KEYUP VK_ESCAPE) failed: $([System.Runtime.InteropServices.Marshal]::GetLastWin32Error())"; exit 3 }
+    Write-Host "Posted VK_ESCAPE to copy dialog HWND 0x$($dlg.ToInt64().ToString('X8'))"
+    exit 0   # set $LASTEXITCODE: an in-process caller must not read an earlier command's code
   }
   default { Write-Error "Unknown action: $Action"; exit 1 }
 }
