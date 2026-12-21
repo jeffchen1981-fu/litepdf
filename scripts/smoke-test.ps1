@@ -1617,7 +1617,10 @@ try {
     # A clipboard another process holds throws; treat it as empty rather than abort.
 
     # Polls the clipboard every 100 ms until it differs from $Marker or $TimeoutSeconds
-    # expires; returns the last reading ($null when the clipboard could not be read).
+    # expires; returns the last reading ($null when the clipboard could not be read or read
+    # empty). An empty read is not a change: litepdf never writes an empty string, but
+    # Windows PowerShell 5.1's Get-Clipboard -Raw returns "" when the clipboard reports text
+    # while litepdf still holds it open mid-write.
     function Wait-ClipboardChange {
         param(
             [string]$Marker,
@@ -1629,7 +1632,8 @@ try {
             Start-Sleep -Milliseconds 100
             $clip = $null
             try { $clip = Get-Clipboard -Raw } catch { $clip = $null }
-            if ($null -ne $clip -and $clip -ne $Marker) { break }
+            if ([string]::IsNullOrEmpty($clip)) { $clip = $null; continue }
+            if ($clip -ne $Marker) { break }
         }
         return $clip
     }
