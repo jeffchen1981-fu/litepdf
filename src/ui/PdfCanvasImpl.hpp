@@ -274,6 +274,9 @@ struct PdfCanvas::Impl {
     // The canvas shows the strip. PdfCanvas::layout() derives the layout from
     // this and dual_page; only switch_layout writes it.
     bool                          strip = false;
+    // #167: 2 while the strip is laid out in two columns, else 1. Written only by
+    // switch_layout, with `strip`.
+    int                           strip_columns = 1;
     // The strip's viewport model: layout, scroll, pan, current page, scrollbar.
     StripViewport                 strip_view;
     // The strip's rendered pages and their render state.

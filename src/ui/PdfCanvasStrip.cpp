@@ -168,6 +168,8 @@ LayoutKind PdfCanvas::layout() const noexcept {
     return impl_->dual_page ? LayoutKind::PagedSpread : LayoutKind::PagedSingle;
 }
 
+int PdfCanvas::strip_columns() const noexcept { return impl_ ? impl_->strip_columns : 1; }
+
 bool PdfCanvas::strip_active() const noexcept {
     return impl_ && impl_->view && impl_->strip && impl_->strip_view.has_layout();
 }
@@ -187,7 +189,7 @@ bool landing_here(const AnchorSlot& a, int current_page, int page_count, bool du
 
 }  // namespace
 
-void PdfCanvas::switch_layout(LayoutKind next, bool carry_position) {
+void PdfCanvas::switch_layout(LayoutKind next, int columns, bool carry_position) {
     if (!impl_) return;
     // spec 3.4: a layout switch ends any live gesture, without committing. The
     // set_dual_page call below cancels only when the dual flag changes, which a
@@ -221,6 +223,7 @@ void PdfCanvas::switch_layout(LayoutKind next, bool carry_position) {
     // SetScrollInfo can set WS_VSCROLL on a window that lacks it, so no strip
     // code may still believe it is in charge once the strip is being left.
     impl_->strip = (next == LayoutKind::Strip);
+    impl_->strip_columns = (next == LayoutKind::Strip && columns == 2) ? 2 : 1;
     if (was_strip && !impl_->strip) impl_->strip_view.reset();
     if (impl_->strip) {
         // Entering the strip, no thumb drag can be in progress: paged layouts
@@ -299,7 +302,8 @@ void PdfCanvas::strip_build_layout() {
     for (const auto& s : sizes) {
         strip_sizes.push_back(StripPageSize{s.width_pt, s.height_pt});
     }
-    impl_->strip_view.build(std::move(strip_sizes), impl_->view->zoom_pct());
+    impl_->strip_view.build(std::move(strip_sizes), impl_->view->zoom_pct(),
+                            impl_->strip_columns);
 }
 
 namespace {
@@ -461,6 +465,9 @@ void PdfCanvas::apply_layout_carry(LayoutKind next, CarriedPosition c, double pa
             strip_build_layout();
             sv.apply_carry(c);            // scroll to the position, pin the page
             sv.set_desired_pan_x(pan);
+            // #167 spec 4.7: a carried right page is panned on screen; a no-op
+            // in one column.
+            sv.bring_page_on_screen_x(c.page);
             break;
         }
         case LayoutKind::PagedSpread: {
@@ -684,16 +691,16 @@ void PdfCanvas::strip_reschedule() {
     }
 
     const std::vector<litepdf::core::PageSize>& sizes = v->page_sizes();
-    // #167 PR 1: the viewport still gives ranges; the scheduler takes sets and
-    // the #55 travel rule, so every one-column plan is unchanged.
-    const StripRange v_range = sv.visible();
-    const StripRange p_range = sv.prefetch();
+    // #167: the viewport's page sets. One column: today's ranges as sets with
+    // the #55 travel rule, so every one-column plan is unchanged; two columns:
+    // the on-screen sets and the viewport's own travel (spec 4.4, 4.5).
+    StripScheduleSets sets = sv.schedule_sets();
     ScheduleInput in;
-    in.visible         = to_set(v_range);
-    in.visible_by_area = sv.visible_by_area();
-    in.prefetch        = to_set(p_range);
-    in.retain          = to_set(sv.retain());
-    in.travel          = inferred_travel(v_range, p_range);
+    in.visible         = std::move(sets.visible);
+    in.visible_by_area = std::move(sets.visible_by_area);
+    in.prefetch        = std::move(sets.prefetch);
+    in.retain          = std::move(sets.retain);
+    in.travel          = sets.travel;
     in.scale           = scale;
     in.invert          = invert;
     // spec 5.2 / #49: L1's real limits, read from the view.
@@ -795,7 +802,9 @@ LRESULT PdfCanvas::strip_pan_by(float dx, float dy) {
     // Grab-and-drag: the content follows the pointer, so a downward drag shows
     // what is above, and a rightward one moves the pages right, as in paged mode.
     // Only a vertical component is a scroll input: a purely horizontal drag
-    // keeps the navigation pin, like the other horizontal input (spec 4.6).
+    // keeps the navigation pin, like the other horizontal input (spec 4.6),
+    // except in two columns, where a pan that takes the pinned page off screen
+    // ends it (#167 spec 4.7; StripViewport::pan_x_by).
     if (dy != 0.0f) impl_->strip_view.scroll_by(-static_cast<double>(dy));
     impl_->strip_view.pan_x_by(static_cast<double>(dx));
     strip_after_change();

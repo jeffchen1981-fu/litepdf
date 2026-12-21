@@ -1540,7 +1540,7 @@ TEST_CASE("PdfCanvas spread: a carry from the strip uses the carried page's own 
     Rig rig;
     rig.view().set_dual_page(false);
     rig.view().set_continuous(true);
-    rig.canvas().switch_layout(LayoutKind::Strip, true);
+    rig.canvas().switch_layout(LayoutKind::Strip, 1, true);
     const float z_strip = rig.view().zoom_pct();
 
     // 300 DIPs into page 2, the pair's taller right page: its top is the union's
@@ -1549,7 +1549,7 @@ TEST_CASE("PdfCanvas spread: a carry from the strip uses the carried page's own 
 
     rig.view().set_continuous(false);
     rig.view().set_dual_page(true);
-    rig.canvas().switch_layout(LayoutKind::PagedSpread, true);
+    rig.canvas().switch_layout(LayoutKind::PagedSpread, 1, true);
     const float z_spread = rig.view().zoom_pct();
 
     CHECK(rig.view().current_page() == 1);
@@ -2547,7 +2547,7 @@ namespace {
 // MainWindow's continuous toggle from paged single.
 void leave_single(Rig& rig) {
     rig.view().set_continuous(true);
-    rig.canvas().switch_layout(LayoutKind::Strip, true);
+    rig.canvas().switch_layout(LayoutKind::Strip, 1, true);
 }
 
 }  // namespace
