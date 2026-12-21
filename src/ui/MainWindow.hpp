@@ -308,7 +308,7 @@ private:
     void on_canvas_copy();       // IDM_EDIT_COPY's canvas branch (#258 D13)
     void drain_all_tabs();       // WM_USER_EXTRACTION_UPDATE and the wait timer (D9, D12)
     void cancel_pending_copy();  // spec 3.6: end a waiting copy before a nested loop
-    std::optional<CopyError> run_copy_steps(std::vector<CopyStep> steps,
+    std::optional<CopyError> run_copy_steps(CopySteps steps,
                                             litepdf::core::DocumentView* view);
     void show_copy_error(CopyError e);
     // TODO(phase-6.x): preserve match-case across find-bar reopens once

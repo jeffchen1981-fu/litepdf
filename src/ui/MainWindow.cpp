@@ -2895,7 +2895,7 @@ void MainWindow::WindowCopyEffects::restore_focus() noexcept {
     win.copy_saved_focus_ = nullptr;
 }
 
-std::optional<CopyError> MainWindow::run_copy_steps(std::vector<CopyStep> steps,
+std::optional<CopyError> MainWindow::run_copy_steps(CopySteps steps,
                                                     litepdf::core::DocumentView* view) {
     WindowCopyEffects fx(*this, view);
     return perform_copy_steps(pending_copy_, std::move(steps), fx);

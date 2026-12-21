@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "ui/PendingCopy.hpp"
@@ -29,7 +30,7 @@ struct StringMaker<CopyStep> {
 namespace {
 
 constexpr std::uint64_t t0 = 1000;
-using Steps = std::vector<CopyStep>;
+using Steps = CopySteps;
 
 Steps close_tail(bool shown) {
     Steps s{{CopyAction::StopTimer}, {CopyAction::EnableOwner}};
@@ -39,7 +40,7 @@ Steps close_tail(bool shown) {
 }
 
 Steps cat(Steps a, const Steps& b) {
-    a.insert(a.end(), b.begin(), b.end());
+    a.append(b);
     return a;
 }
 
@@ -297,4 +298,15 @@ TEST_CASE("PendingCopy perform turns a failed timer into a setup failure", "[ui]
         CHECK(fx.has("enable_owner"));
         CHECK(fx.log.back() == "restore_focus");
     }
+}
+
+TEST_CASE("PendingCopy step lists are noexcept", "[ui][copy]") {
+    PendingCopy pc;
+    STATIC_REQUIRE(noexcept(pc.start(id_a, false, CopyProgress{1, 3}, 0)));
+    STATIC_REQUIRE(noexcept(pc.tick(0)));
+    STATIC_REQUIRE(noexcept(pc.landed(id_a, LandedOutcome::Running, CopyProgress{1, 3}, 0)));
+    STATIC_REQUIRE(noexcept(pc.cancel(1)));
+    STATIC_REQUIRE(noexcept(pc.interrupted()));
+    STATIC_REQUIRE(noexcept(pc.setup_failed()));
+    STATIC_REQUIRE(std::is_trivially_copyable_v<CopySteps>);
 }

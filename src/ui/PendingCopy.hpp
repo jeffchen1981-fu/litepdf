@@ -3,9 +3,12 @@
 // extraction (#258 D14, spec 3.5 / 3.6). No Win32 here: MainWindow turns each CopyStep into one
 // call through a CopyEffects implementation, and every rule is a unit test.
 
+#include <array>
+#include <cassert>
+#include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <optional>
-#include <vector>
 
 namespace litepdf::ui {
 
@@ -35,6 +38,43 @@ struct CopyStep {
     }
 };
 
+// A fixed-capacity step list: no heap, so building one cannot throw (a bad_alloc between
+// BeginWait and EnableOwner would leave the owner disabled). The longest list PendingCopy
+// builds is 5 steps; capacity 8 leaves headroom. Trivially copyable.
+class CopySteps {
+public:
+    static constexpr std::size_t kCapacity = 8;
+
+    CopySteps() noexcept = default;
+    CopySteps(std::initializer_list<CopyStep> init) noexcept {
+        for (const CopyStep& s : init) push_back(s);
+    }
+    // Past capacity is a logic error: asserts in debug, drops the step in release.
+    void push_back(const CopyStep& s) noexcept {
+        assert(n_ < kCapacity);
+        if (n_ < kCapacity) items_[n_++] = s;
+    }
+    void append(const CopySteps& o) noexcept {
+        for (const CopyStep& s : o) push_back(s);
+    }
+    const CopyStep* begin() const noexcept { return items_.data(); }
+    const CopyStep* end() const noexcept { return items_.data() + n_; }
+    std::size_t size() const noexcept { return n_; }
+    bool empty() const noexcept { return n_ == 0; }
+    const CopyStep& back() const noexcept { return items_[n_ - 1]; }
+    friend bool operator==(const CopySteps& a, const CopySteps& b) noexcept {
+        if (a.n_ != b.n_) return false;
+        for (std::size_t i = 0; i < a.n_; ++i)
+            if (!(a.items_[i] == b.items_[i])) return false;
+        return true;
+    }
+    friend bool operator!=(const CopySteps& a, const CopySteps& b) noexcept { return !(a == b); }
+
+private:
+    std::array<CopyStep, kCapacity> items_{};
+    std::size_t n_ = 0;
+};
+
 // Compare-only token (never dereferenced after a pump) plus the selection generation (D14).
 struct CopyIdentity {
     const void* view = nullptr;
@@ -62,23 +102,23 @@ public:
     CopyIdentity identity() const noexcept { return id_; }
     CopyProgress progress() const noexcept { return progress_; }
 
-    std::vector<CopyStep> start(CopyIdentity id, bool print_running, CopyProgress p,
-                                std::uint64_t now_ms);
-    std::vector<CopyStep> tick(std::uint64_t now_ms);
-    std::vector<CopyStep> landed(CopyIdentity from, LandedOutcome o, CopyProgress p,
-                                 std::uint64_t now_ms);
-    std::vector<CopyStep> cancel(std::uint32_t serial);
-    std::vector<CopyStep> interrupted();
+    CopySteps start(CopyIdentity id, bool print_running, CopyProgress p,
+                    std::uint64_t now_ms) noexcept;
+    CopySteps tick(std::uint64_t now_ms) noexcept;
+    CopySteps landed(CopyIdentity from, LandedOutcome o, CopyProgress p,
+                     std::uint64_t now_ms) noexcept;
+    CopySteps cancel(std::uint32_t serial) noexcept;
+    CopySteps interrupted() noexcept;
     // `dialog_failed`: the failure was show_dialog itself, so there is no dialog to close.
-    std::vector<CopyStep> setup_failed(bool dialog_failed = false);
+    CopySteps setup_failed(bool dialog_failed = false) noexcept;
     // Closing -> Idle. perform_copy_steps calls it after the last step.
     void closed() noexcept;
 
 private:
     enum class State { Idle, Waiting, Closing };
-    // Every method builds its whole returned vector first, then changes state ("build, then
-    // commit"): a bad_alloc leaves the object as it was, never Waiting/Closing without steps.
-    static std::vector<CopyStep> close_tail(bool dialog_shown);  // touches no state
+    // Every method builds its whole returned list first, then changes state ("build, then
+    // commit"). Building cannot fail (CopySteps never allocates), so no method throws.
+    static CopySteps close_tail(bool dialog_shown) noexcept;  // touches no state
     void to_closing() noexcept;                                  // Waiting -> Closing
     bool due(std::uint64_t now_ms) const noexcept {
         return now_ms >= start_ms_ && now_ms - start_ms_ >= kCopyDialogDelayMs;
@@ -113,7 +153,7 @@ struct CopyEffects {  // MainWindow implements it; tests fake it
 // not end the copy (a nested interruption's empty list during Closing) leaves the state alone.
 // Never shows a box: returns the one error to show, which the caller shows LAST (D12 step 5):
 // a write_clipboard error, else a ShowError step's (including setup failure's CouldNotWait).
-std::optional<CopyError> perform_copy_steps(PendingCopy& pc, std::vector<CopyStep> steps,
+std::optional<CopyError> perform_copy_steps(PendingCopy& pc, CopySteps steps,
                                             CopyEffects& fx);
 
 }  // namespace litepdf::ui

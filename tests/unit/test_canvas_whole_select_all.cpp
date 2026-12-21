@@ -376,7 +376,7 @@ TEST_CASE("ExtractionDrain begin_copy waits for an incomplete selection then cop
     PendingCopy pc;
     const auto start = begin_copy(rig.view(), pc, false, std::nullopt, 0);
     CHECK(start.decision == CopyDecision::Wait);
-    CHECK(start.steps == std::vector<CopyStep>{{CopyAction::BeginWait}, {CopyAction::StartTimer}});
+    CHECK(start.steps == litepdf::ui::CopySteps{{CopyAction::BeginWait}, {CopyAction::StartTimer}});
     CHECK(pc.active());
 
     rig.deferred().run_all();

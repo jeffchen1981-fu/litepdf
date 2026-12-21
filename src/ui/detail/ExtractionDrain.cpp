@@ -46,34 +46,25 @@ DrainResult drain_extraction(core::DocumentView& view, PendingCopy* pending,
 
     // 3. Feed the pending copy BEFORE any clear: a clear bumps the generation, and the copy
     // would take its plain cancel branch instead of showing the error (D12).
-    bool fed = false;
     if (pending && pending->active()) {
         CopyProgress progress{};
         if (sel) {
             progress.landed = static_cast<int>(sel->spans.size());
             progress.total  = sel->hi_page() - sel->lo_page() + 1;
         }
-        // landed() allocates and can throw std::bad_alloc, and absorb_extracted() has already
-        // consumed the extractor's one-time terminal end. Letting the throw escape would skip
-        // step 4's clear and leave an incomplete selection that nothing extracts. So the feed
-        // is dropped (fed stays false) and step 4 runs: a Failed clears the selection, which
-        // bumps the generation, and the copy's next drain (the 100 ms timer) takes the
-        // backstop close tail.
-        try {
-            out.steps = pending->landed({&view, view.selection_generation()}, out.outcome,
-                                        progress, now_ms);
-            fed = true;
-        } catch (const std::bad_alloc&) {
-            out.steps.clear();
-        }
+        // landed() is noexcept (CopySteps never allocates), so the feed always happens.
+        out.steps = pending->landed({&view, view.selection_generation()}, out.outcome, progress,
+                                    now_ms);
     }
 
     // 4. Only then clear. Complete-and-empty mirrors commit_live_selection: keeping an empty
     // selection would enable Copy for nothing. Failed leaves an incomplete selection nothing
     // will ever finish.
     if (out.outcome == LandedOutcome::CompleteEmpty || out.outcome == LandedOutcome::Failed) {
-        if (out.outcome == LandedOutcome::Failed && !fed) {
-            // R6: with no copy waiting, the highlight just vanishes; this line records why.
+        if (out.outcome == LandedOutcome::Failed && out.steps.empty()) {
+            // R6: the copy shows its own error box when it took this failure (a non-empty
+            // list: landed() ignores another view's feed and returns empty). Otherwise the
+            // highlight just vanishes, and this line records why.
             std::fprintf(stderr, "litepdf: whole-document text extraction failed\n");
         }
         view.clear_selection();

@@ -23,6 +23,11 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 # restore for the whole smoke run; child processes inherit this env var.
 $env:LITEPDF_NO_RESTORE = "1"
 
+# Row 46 sets LITEPDF_EXTRACT_DELAY_MS for one launch. A value already in the caller's session
+# would slow every earlier row, so save it, clear it, and restore it at the very end.
+$origExtractDelay = $env:LITEPDF_EXTRACT_DELAY_MS
+Remove-Item Env:LITEPDF_EXTRACT_DELAY_MS -ErrorAction SilentlyContinue
+
 $exe     = Join-Path $repoRoot "build/Release/litepdf.exe"
 $fixture = Join-Path $repoRoot "tests/fixtures/simple.pdf"
 
@@ -3137,4 +3142,5 @@ Write-Host "[OK] smoke test passed."
 
 } finally {
     Restore-ContinuousPref
+    if ($null -ne $origExtractDelay) { $env:LITEPDF_EXTRACT_DELAY_MS = $origExtractDelay }
 }

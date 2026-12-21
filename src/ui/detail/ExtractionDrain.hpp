@@ -22,7 +22,7 @@ namespace litepdf::ui {
 struct DrainResult {
     std::vector<int>      pages;                       // spans inserted by this drain
     LandedOutcome         outcome = LandedOutcome::Running;
-    std::vector<CopyStep> steps;                       // from PendingCopy::landed, if fed
+    CopySteps steps;                       // from PendingCopy::landed, if fed
     bool                  cleared = false;             // step 4 cleared the selection
 };
 
@@ -38,7 +38,7 @@ enum class CopyDecision { Nothing, CopyNow, Wait, Error };
 struct CopyStart {
     CopyDecision          decision = CopyDecision::Nothing;
     std::string           text;                         // CopyNow
-    std::vector<CopyStep> steps;                        // Wait: PendingCopy::start's
+    CopySteps steps;                        // Wait: PendingCopy::start's
     CopyError             error = CopyError::NoMemory;  // Error
 };
 
