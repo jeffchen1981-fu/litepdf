@@ -233,3 +233,158 @@ TEST_CASE("StripColumns: P walks up in descending order", "[ui][strip]") {
     in.bytes_of = [](int) { return kMiB; };
     CHECK(plan_strip_pass({}, in).submit_p1 == std::vector<int>{2, 0});
 }
+
+// ---- Task 4: current page, pin and navigation (spec 4.7) ----
+// Viewport input never derives the current page: each check recomputes first,
+// as the canvas does.
+
+namespace {
+
+bool contains(const std::vector<int>& v, int page) {
+    return std::find(v.begin(), v.end(), page) != v.end();
+}
+
+bool wholly_inside_x(const StripPageRect& r, double vp_w) {
+    return r.x >= 0 && r.x + r.w <= vp_w;
+}
+
+}  // namespace
+
+TEST_CASE("StripColumns: the current page follows the pan", "[ui][strip]") {
+    StripViewport v = make2(same(5, 600, 400), 500, 400);
+    v.scroll_to(v.layout().top(1));
+    CHECK(v.recompute_current() == 1);
+    v.pan_x_by(-1e9);
+    CHECK(v.recompute_current() == 2);
+    v.set_viewport(1300, 400);   // both pages wholly on screen, equal areas
+    CHECK(v.recompute_current() == 1);
+}
+
+TEST_CASE("StripColumns: the top rule needs page 0 on screen", "[ui][strip]") {
+    StripViewport v = make2(same(7, 600, 300), 500, 400);
+    v.pan_x_by(-1e9);
+    REQUIRE(v.scroll_y() == 0);
+    CHECK(v.on_screen() == std::vector<int>{2});
+    CHECK(v.recompute_current() == 2);
+}
+
+TEST_CASE("StripColumns: the bottom rule takes the last row's on-screen page", "[ui][strip]") {
+    {
+        StripViewport v = make2(same(7, 600, 300), 500, 400);
+        v.scroll_to(1e12);
+        CHECK(v.recompute_current() == 5);   // row 3's left page
+    }
+    {
+        // The cover shows 172,000 DIP^2, page 1 only 4,000: the area rule would
+        // name the cover.
+        StripViewport v = make2({{600, 500}, {200, 40}, {600, 40}}, 500, 400);
+        v.scroll_to(1e12);
+        REQUIRE(v.scroll_y() == 164);
+        CHECK(v.recompute_current() == 1);
+    }
+}
+
+TEST_CASE("StripColumns: the current page is by area, not height", "[ui][strip]") {
+    StripViewport v = make2({{100, 100}, {200, 280}, {750, 200}, {100, 100}, {100, 100}},
+                            1000, 300);
+    v.scroll_to(v.layout().top(1));
+    REQUIRE(v.scroll_y() == 116);
+    v.pan_x_by(-1e9);
+    CHECK(v.recompute_current() == 2);   // 150,000 against 56,000; heights 200 against 280
+}
+
+TEST_CASE("StripColumns: Home brings the cover on screen", "[ui][strip]") {
+    StripViewport v = make2(same(5, 600, 400), 500, 400);
+    v.scroll_to(v.layout().top(3));
+    v.pan_x_by(-1e9);
+    v.key(StripKey::Home);
+    CHECK(v.recompute_current() == 0);
+    CHECK(v.pinned());
+    CHECK(contains(v.on_screen(), 0));
+}
+
+TEST_CASE("StripColumns: End pins by vertical overlap", "[ui][strip]") {
+    SECTION("an equal-height last row pins its right page, panned on screen") {
+        StripViewport v = make2(same(5, 950, 400), 1000, 400);
+        v.key(StripKey::End);
+        CHECK(v.recompute_current() == 4);
+        CHECK(v.pinned());
+        CHECK(wholly_inside_x(v.page_rect(4), 1000));
+    }
+    SECTION("a short right page above the viewport leaves the left page") {
+        StripViewport v = make2({{300, 300}, {300, 1600}, {300, 400}}, 1000, 300);
+        v.key(StripKey::End);
+        CHECK(v.recompute_current() == 1);
+        CHECK(contains(v.on_screen(), 1));
+    }
+    SECTION("overlap, not area") {
+        StripViewport v = make2({{100, 100}, {200, 280}, {750, 200}}, 1000, 300);
+        v.scroll_to(1e12);
+        v.pan_x_by(-1e9);   // the right page wholly on screen: 150,000 against 56,000
+        v.key(StripKey::End);
+        CHECK(v.recompute_current() == 1);
+        CHECK(v.pinned());
+    }
+}
+
+TEST_CASE("StripColumns: navigation brings its page on screen", "[ui][strip]") {
+    {
+        StripViewport v = make2(same(5, 950, 400), 1000, 400);
+        v.navigate(2);
+        CHECK(contains(v.on_screen(), 2));
+        CHECK(wholly_inside_x(v.page_rect(2), 1000));
+    }
+    {
+        StripViewport v = make2(same(5, 1500, 400), 1000, 400);
+        v.navigate(2);
+        CHECK(v.page_rect(2).x == 0);
+    }
+}
+
+TEST_CASE("StripColumns: a pinned page survives zoom and resize", "[ui][strip]") {
+    SECTION("zoom") {
+        StripViewport v = make2(same(5, 496, 400), 1000, 400);
+        v.navigate(2);
+        REQUIRE(v.relayout(4.0));
+        v.recompute_current();
+        CHECK(v.pinned());
+        CHECK(v.current_page() == 2);
+        CHECK(contains(v.on_screen(), 2));
+    }
+    SECTION("resize") {
+        StripViewport v = make2(same(5, 496, 400), 1000, 400);
+        v.navigate(2);
+        REQUIRE(v.page_rect(2).x == 504);
+        v.set_viewport(400, 400);   // page 2 off screen until the resize pans
+        v.recompute_current();
+        CHECK(v.pinned());
+        CHECK(v.page_rect(2).x == 0);
+    }
+}
+
+TEST_CASE("StripColumns: a resize that leaves the pinned page below ends the pin", "[ui][strip]") {
+    StripViewport v = make2({{300, 400}, {300, 200}, {300, 200}}, 1000, 600);
+    v.key(StripKey::End);
+    REQUIRE(v.scroll_y() == 24);
+    REQUIRE(v.pinned());
+    v.set_viewport(1000, 300);   // the last row now starts at viewport y 392
+    CHECK_FALSE(v.pinned());
+}
+
+TEST_CASE("StripColumns: a horizontal pan ends the pin only off screen", "[ui][strip]") {
+    StripViewport v = make2(same(5, 600, 400), 500, 400);
+    v.navigate(1);
+    v.pan_x_by(-50);
+    CHECK(v.pinned());
+    v.pan_x_by(-1e9);
+    CHECK_FALSE(v.pinned());
+}
+
+TEST_CASE("StripColumns: one column keeps the pin on a horizontal pan", "[ui][strip]") {
+    StripViewport v;
+    v.set_viewport(1000, 500);
+    v.build({{1000, 100}, {5000, 100}}, 1.0);
+    v.navigate(1);
+    v.pan_x_by(-1e9);
+    CHECK(v.pinned());
+}

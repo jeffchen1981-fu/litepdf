@@ -27,6 +27,12 @@
 // page sits against the spine. visible() stays the y-only set and feeds the
 // geometry; on_screen() is the both-axes subset (spec 4.4). One column keeps
 // every path below exactly as it was.
+//
+// Two columns amend the pin rule above (spec 4.7, amending #55 spec 4.6): a
+// horizontal pan can take a page off screen there, so pan_x_by ends the pin
+// when the pinned page leaves on_screen(). Navigation, Home and End pan their
+// page on screen; relayout and set_viewport pan a pinned page back on screen,
+// and end the pin when no pan can.
 
 #include <algorithm>
 #include <cstddef>
@@ -97,6 +103,7 @@ public:
         layout_ = StripLayout(sizes_, zoom_pct, columns_);
         scroll_y_ = relayout_scroll(top, layout_, vp_h_);
         desired_pan_x_ *= ratio;
+        keep_pin_on_screen();
         return true;
     }
 
@@ -105,6 +112,7 @@ public:
         vp_w_ = w;
         vp_h_ = h;
         scroll_y_ = clamp_strip_scroll(scroll_y_, layout_.total_height(), vp_h_);
+        if (has_layout()) keep_pin_on_screen();
     }
 
     // Scroll input: ends the pin and sets the travel from the direction of the
@@ -125,6 +133,8 @@ public:
     bool pan_x_by(double dx) {
         const double before = pan_x_eff();
         desired_pan_x_ = apply_pan_x_delta(desired_pan_x_, dx, content_width(), vp_w_);
+        if (columns_ == 2 && tracker_.pinned() && !is_on_screen(tracker_.current()))
+            tracker_.scroll_input();
         return pan_x_eff() != before;
     }
 
@@ -138,9 +148,19 @@ public:
         case StripKey::PageDown: return scroll_by(kStripPageStepFraction * vp_h_);
         case StripKey::Left: return pan_x_by(kStripArrowStepDip);
         case StripKey::Right: return pan_x_by(-kStripArrowStepDip);
-        case StripKey::Home: return pin_at(0.0, 0);
-        case StripKey::End:
-            return pin_at(layout_.total_height(), layout_.page_count() - 1);
+        case StripKey::Home: {
+            if (columns_ != 2) return pin_at(0.0, 0);
+            const bool pinned = pin_at(0.0, 0);
+            return bring_page_on_screen_x(0) || pinned;
+        }
+        case StripKey::End: {
+            if (columns_ != 2) return pin_at(layout_.total_height(), layout_.page_count() - 1);
+            const double y = layout_.total_height();
+            const double target = clamp_strip_scroll(y, y, vp_h_);
+            const int page = end_page_two_column(layout_, target, vp_h_);
+            const bool pinned = pin_at(y, page);
+            return bring_page_on_screen_x(page) || pinned;
+        }
         }
         return false;
     }
@@ -151,6 +171,26 @@ public:
         page = std::clamp(page, 0, layout_.page_count() - 1);
         move_to(layout_.anchor(page));
         tracker_.navigate(page);
+        bring_page_on_screen_x(page);
+    }
+
+    // #167 spec 4.7: with the vertical position set, pans the smallest amount
+    // that puts the page wholly inside [0, vp_w); a page wider than the viewport
+    // gets its left edge at x = 0. The clamped pan becomes the desired pan. A
+    // no-op unless two columns with a layout. True when the pan moved.
+    bool bring_page_on_screen_x(int page) {
+        if (columns_ != 2 || !has_layout() || page < 0 || page >= layout_.page_count())
+            return false;
+        const StripPageRect r = page_rect(page);
+        if (r.x >= 0 && r.x + r.w <= vp_w_) return false;
+        double delta;
+        if (r.w <= vp_w_)
+            delta = r.x < 0 ? -r.x : vp_w_ - (r.x + r.w);
+        else
+            delta = -r.x;
+        const double before = pan_x_eff();
+        desired_pan_x_ = effective_pan_x(before + delta, content_width(), vp_w_);
+        return pan_x_eff() != before;
     }
 
     // spec 6.3 (Find, cross-tab result) with the paged 24 DIP margin: a quad that
@@ -172,7 +212,15 @@ public:
     }
 
     // The tracker's page after (re)deriving it; a pin keeps its page.
-    int recompute_current() { return tracker_.recompute(layout_, scroll_y_, vp_h_); }
+    // Two columns: from the on-screen areas (#167 spec 4.7).
+    int recompute_current() {
+        if (columns_ != 2) return tracker_.recompute(layout_, scroll_y_, vp_h_);
+        if (tracker_.pinned()) return tracker_.current();
+        std::vector<OnScreenArea> areas;
+        for (int p : on_screen()) areas.push_back({p, visible_area(p)});
+        return tracker_.recompute_to(
+            derive_current_page_two_column(layout_, scroll_y_, vp_h_, areas));
+    }
 
     int current_page() const noexcept { return tracker_.current(); }
     bool pinned() const noexcept { return tracker_.pinned(); }
@@ -407,6 +455,21 @@ private:
         const double w = std::min(r.x + r.w, vp_w_) - std::max(r.x, 0.0);
         const double h = std::min(r.y + r.h, vp_h_) - std::max(r.y, 0.0);
         return w > 0 && h > 0 ? w * h : 0.0;
+    }
+
+    bool is_on_screen(int page) const {
+        const std::vector<int> on = on_screen();
+        return std::binary_search(on.begin(), on.end(), page);
+    }
+
+    // relayout and set_viewport, two columns: a pinned page that left the screen
+    // is panned back; when no pan brings it (it is above or below), the pin ends.
+    void keep_pin_on_screen() {
+        if (columns_ != 2 || !tracker_.pinned()) return;
+        const int page = tracker_.current();
+        if (is_on_screen(page)) return;
+        bring_page_on_screen_x(page);
+        if (!is_on_screen(page)) tracker_.scroll_input();
     }
 
     // What the horizontal pan clamps against: the widest page of visible() in
