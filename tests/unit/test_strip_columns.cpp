@@ -411,3 +411,17 @@ TEST_CASE("StripColumns: one column ignores a hit's x edges", "[ui][strip]") {
     v.scroll_hit_into_view(1, 200, 212, 400, 460);
     CHECK(v.pan_x_eff() == 0);
 }
+
+// Final review I-1: a minimised window sizes the canvas to 0 x 0. Nothing is on
+// screen then, which must not end the pin or discard the pan.
+TEST_CASE("StripColumns: a zero-size viewport keeps the pin and the pan", "[ui][strip]") {
+    StripViewport v = make2(same(5, 600, 400), 500, 400);
+    v.navigate(2);   // page 2's left edge at x = 0
+    REQUIRE(v.pan_x_eff() == -608);
+    v.set_viewport(0, 0);
+    v.set_viewport(500, 400);
+    v.recompute_current();
+    CHECK(v.pinned());
+    CHECK(v.pan_x_eff() == -608);
+    CHECK(v.current_page() == 2);
+}

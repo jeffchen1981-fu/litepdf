@@ -484,8 +484,11 @@ private:
 
     // relayout and set_viewport, two columns: a pinned page that left the screen
     // is panned back; when no pan brings it (it is above or below), the pin ends.
+    // A zero-size viewport (a minimised window) shows nothing, so it proves
+    // nothing about the pinned page: the pin and the pan wait for a real size.
     void keep_pin_on_screen() {
         if (columns_ != 2 || !tracker_.pinned()) return;
+        if (vp_w_ <= 0 || vp_h_ <= 0) return;
         const int page = tracker_.current();
         if (is_on_screen(page)) return;
         bring_page_on_screen_x(page);
