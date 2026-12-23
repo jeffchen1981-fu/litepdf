@@ -12,11 +12,13 @@
 #include "core/SearchSession.hpp"
 #include "core/TabList.hpp"
 #include "core/Version.hpp"          // #60 build identity
+#include "ui/Clipboard.hpp"
 #include "ui/ColdStartTimer.hpp"
 #include "ui/PasswordDialog.hpp"  // Phase 8 Task 1
 #include "ui/password_retry.hpp"  // Phase 8 Task 1
 #include "printing/PrintJob.hpp"  // Phase 8.5 Task 10
 #include "ui/ThumbnailPane.hpp"  // Phase 7 Task 8: F4 toggle uses ThumbnailPane methods.
+#include "ui/detail/ExtractionDrain.hpp"  // #258: the completion step and begin_copy
 #include "ui/detail/FullScreenMath.hpp"  // #54: session placement in full screen
 #include "ui/detail/MakeDocumentView.hpp"  // #229: one render worker for FB2
 #include "ui/detail/OpenErrorMessage.hpp"  // #184: unconvertible-path text
@@ -31,9 +33,12 @@
 #include <cassert>
 #include <cwctype>
 #include <cwchar>
+#include <cstdint>
 #include <filesystem>
 #include <iterator>
 #include <memory>
+#include <new>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -85,6 +90,22 @@ constexpr UINT WM_USER_CROSS_TAB_UPDATE = WM_USER + 11;
 // WM_DISPLAYCHANGE while in full screen; no coalescing, every one runs the same
 // idempotent refit_full_screen(). + 17 and + 18 are ThumbnailPane's.
 constexpr UINT WM_USER_FULL_SCREEN_REFIT = WM_USER + 19;
+// #258 D9: "spans landed". A tab's extractor posts it (no payload) through
+// extraction_gate_, so at most one is queued for every tab together. The
+// handler releases the gate first, then drains every tab (the message names
+// no tab).
+constexpr UINT WM_USER_EXTRACTION_UPDATE = WM_USER + 20;
+// #258 spec 3.5, plan ruling 4: the copy progress window's Cancel, Esc or close
+// box posts this with wParam = the copy's serial. PendingCopy::cancel ignores a
+// serial that is not the live copy's (a late post after the copy ended).
+constexpr UINT WM_USER_COPY_CANCEL = WM_USER + 21;
+
+// #258 plan ruling 2: the copy's error boxes, one text per CopyError.
+constexpr wchar_t kCopyNoMemoryText[] = L"Not enough memory to copy the text.";
+constexpr wchar_t kCopyClipboardUnavailableText[] =
+    L"The text could not be put on the clipboard. Another program may be using it. "
+    L"Try Copy again.";
+constexpr wchar_t kCopyCouldNotWaitText[] = L"The text could not be copied.";
 
 // Phase 8 Task 1: bundle handed across the worker→UI thread boundary
 // when Document::open returns NeedsPassword. The worker posts a heap
@@ -1121,6 +1142,14 @@ void MainWindow::on_tab_close_request(int index) {
     // close the user made before the print ends should not land after it.
     // The user can close the tab once the print ends.
     if (print_running_) return;
+    // #258 spec 3.6: closing the copy's tab ends the copy first, then the close
+    // proceeds (nothing holds the Document across a pump, unlike print).
+    // tab_at returns null for a negative or stale index; close_tab
+    // bounds-checks later.
+    if (auto* t = tabs_->tab_at(index);
+        t && pending_copy_.identity().view == t->view.get()) {
+        cancel_pending_copy();
+    }
     // Defense-in-depth against C2: if a cross-tab scan is in flight
     // (results panel visible == dispatch active), drop its sentinel and
     // restore per-session observers BEFORE destroying the tab. The
@@ -1626,6 +1655,7 @@ LRESULT MainWindow::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             return 0;
         }
         case WM_DROPFILES: {
+            cancel_pending_copy();  // #258 spec 3.6: before its MessageBoxW
             auto hdrop = reinterpret_cast<HDROP>(w);
             UINT count = DragQueryFileW(hdrop, 0xFFFFFFFF, nullptr, 0);
             // Query required buffer length (includes null terminator).
@@ -1975,6 +2005,14 @@ LRESULT MainWindow::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             return 0;
         }
         case WM_COMMAND: {
+            // #258 spec 3.5: the chokepoint while a copy waits (and while it
+            // closes: EmptyClipboard and EnableWindow send messages). A
+            // disabled window keeps a focused child's keyboard focus, and the
+            // canvas's Ctrl+Tab / Ctrl+W fallback posts WM_COMMAND straight
+            // here, so disabling the window alone refuses nothing. Control
+            // notifications are refused too, harmless with focus removed. The
+            // progress window's Cancel goes to its own procedure (D15).
+            if (!pending_copy_.allows_command()) return 0;
             const int id = LOWORD(w);
             // MRU range: click reopens the file, or warns + removes if gone.
             // Plan: MRU click does NOT re-rank (no mru_.push here); only real
@@ -2126,6 +2164,10 @@ LRESULT MainWindow::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                     auto* view = active_view();
                     // print_running_: a nested print would share the job's
                     // single abort flag; nothing reaches here mid-print today.
+                    // #258 D15: refused while a copy waits (both own the
+                    // window's modality); the WM_COMMAND guard already does,
+                    // this keeps the rule at its site.
+                    if (pending_copy_.active()) return 0;
                     if (!print_running_ && view && view->document().is_open()) {
                         // #237: keeps every tab, so the Document PrintJob
                         // holds outlives the job (see on_tab_close_request).
@@ -2229,7 +2271,7 @@ LRESULT MainWindow::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                         SendMessageW(edit, WM_COPY, 0, 0);
                         return 0;
                     }
-                    if (canvas_) canvas_->copy_selection_to_clipboard();
+                    on_canvas_copy();  // #258 D13: copy now, wait, or refuse
                     return 0;
                 case IDM_EDIT_SELECT_ALL:
                     if (HWND edit = focused_edit_control()) {
@@ -2314,6 +2356,7 @@ LRESULT MainWindow::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         case WM_USER_OPEN_OK: {
             auto* raw = reinterpret_cast<litepdf::core::Tab*>(w);
             std::unique_ptr<litepdf::core::Tab> t(raw);
+            cancel_pending_copy();  // #258 spec 3.6: before any nested loop
             ColdStartTimer::mark(2);  // Document fully loaded.
 
             // Phase 12: capture the path BEFORE the std::move into add_tab
@@ -2329,6 +2372,9 @@ LRESULT MainWindow::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             // which case PostMessage to a dead hwnd is a silent no-op.
             if (t && t->view) {
                 t->view->search().set_on_update(make_search_update_poster());
+                // #258 D9: the extractor's "spans landed" poster, its own gate.
+                t->view->set_on_extraction_update(litepdf::ui::make_coalesced_poster(
+                    hwnd_, WM_USER_EXTRACTION_UPDATE, extraction_gate_));
             }
 
             const int new_index = tabs_->add_tab(std::move(t));
@@ -2350,6 +2396,7 @@ LRESULT MainWindow::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             // frees it on every exit below.
             std::unique_ptr<std::wstring> failed_path(
                 reinterpret_cast<std::wstring*>(l));
+            cancel_pending_copy();  // #258 spec 3.6: before its MessageBoxW
             // Phase 12: while restoring, every terminal of the in-flight open
             // must advance the chain exactly once, and the modal is suppressed
             // so a failed restore tab can't storm dialogs. A null path (worker
@@ -2417,6 +2464,7 @@ LRESULT MainWindow::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             // exhaustion. MRU is NOT pruned on failure (design §6.1).
             std::unique_ptr<PendingPasswordOpen> bundle(
                 reinterpret_cast<PendingPasswordOpen*>(w));
+            cancel_pending_copy();  // #258 spec 3.6: before the prompt's modal loop
             if (!bundle) return 0;
             const std::wstring basename = bundle->path.filename().wstring();
             // Phase 12: capture the path for restore correlation (only doc is
@@ -2503,6 +2551,9 @@ LRESULT MainWindow::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                 ColdStartTimer::mark(2);  // Document fully loaded.
 
                 tab->view->search().set_on_update(make_search_update_poster());
+                // #258 D9: the extractor's "spans landed" poster, its own gate.
+                tab->view->set_on_extraction_update(litepdf::ui::make_coalesced_poster(
+                    hwnd_, WM_USER_EXTRACTION_UPDATE, extraction_gate_));
                 (void)tabs_->add_tab(std::move(tab));
                 // Phase 12: an authenticated tab is a restore success terminal
                 // (restore_on_tab_ready also re-checks the path correlation).
@@ -2529,9 +2580,30 @@ LRESULT MainWindow::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         case WM_USER_CROSS_TAB_UPDATE:
             if (results_panel_) results_panel_->refresh_count();
             return 0;
+        case WM_USER_EXTRACTION_UPDATE:
+            // #258 D9: release first, so a post claimed after this point is
+            // queued anew, then drain every tab: the message names no tab.
+            extraction_gate_->release();
+            drain_all_tabs();
+            return 0;
+        case WM_USER_COPY_CANCEL:
+            // Plan ruling 4: posted by the progress window; a stale serial is
+            // ignored by PendingCopy::cancel. Cancel never shows a box.
+            (void)run_copy_steps(pending_copy_.cancel(static_cast<std::uint32_t>(w)), nullptr);
+            return 0;
         case WM_COPYDATA:
             return on_copydata(hwnd, w, l);
         case WM_TIMER:
+            if (w == kCopyWaitTimer) {
+                // #258 spec 3.5: the backstop drain (a final post lost to a
+                // second failed PostMessageW) and the 400 ms check. The drain
+                // shows its own error, after its loop.
+                drain_all_tabs();
+                if (auto e = run_copy_steps(pending_copy_.tick(GetTickCount64()), nullptr)) {
+                    show_copy_error(*e);
+                }
+                return 0;
+            }
             if (w == kSessionSaveTimer) {
                 KillTimer(hwnd_, kSessionSaveTimer);
                 // Defense in depth: a save timer can be armed (e.g. by the
@@ -2551,9 +2623,11 @@ LRESULT MainWindow::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             }
             return 0;
         case WM_QUERYENDSESSION:
+            cancel_pending_copy();  // #258 spec 3.6
             // We hold no unsaved-but-unsavable state; always allow shutdown.
             return TRUE;
         case WM_ENDSESSION:
+            cancel_pending_copy();  // #258 spec 3.6: for either wParam
             // OS shutdown/reboot/logoff terminates the process WITHOUT a
             // WM_DESTROY. Without this, every reboot with tabs open would
             // leave the run marker behind and falsely prompt restore next
@@ -2561,6 +2635,7 @@ LRESULT MainWindow::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             if (w) on_clean_exit();
             return 0;
         case WM_DESTROY:
+            cancel_pending_copy();  // #258 spec 3.6: first
             // #54 D12: a menu detached in full screen is not freed with the
             // window. full_screen_ stays set, so on_clean_exit's save still
             // writes the pre-full-screen placement (D3).
@@ -2735,6 +2810,184 @@ void MainWindow::on_search_update_posted() {
     update_find_counter();
     // Not a plain invalidate: every tab's scan posts here once per page (#135).
     if (canvas_) canvas_->on_search_hits_changed();
+}
+
+// ---------------- #258 PR 2: a whole-document Copy that waits --------------
+// Every rule is PendingCopy's or ExtractionDrain's (unit-tested); what follows
+// only maps their steps to Win32 calls. Error boxes come last (D12 step 5):
+// after the owner is re-enabled, the timer stopped and, in a drain, after the
+// loop over every tab.
+
+void MainWindow::WindowCopyEffects::begin_wait() noexcept {
+    // Spec 3.5 steps 1-2: focus first, so no child keeps the keyboard, then the owner.
+    win.copy_saved_focus_ = GetFocus();
+    SetFocus(nullptr);
+    EnableWindow(win.hwnd_, FALSE);
+}
+
+bool MainWindow::WindowCopyEffects::start_timer() noexcept {
+    // Periodic, until the copy ends (plan ruling 1).
+    return SetTimer(win.hwnd_, kCopyWaitTimer, 100, nullptr) != 0;
+}
+
+bool MainWindow::WindowCopyEffects::show_dialog() noexcept {
+    try {
+        win.copy_dlg_ = std::make_unique<CopyProgressDlg>(win.hwnd_, WM_USER_COPY_CANCEL,
+                                                          win.pending_copy_.serial());
+        if (!win.copy_dlg_->is_valid()) {
+            win.copy_dlg_.reset();
+            return false;
+        }
+        const CopyProgress p = win.pending_copy_.progress();
+        win.copy_dlg_->set_progress(p.landed, p.total);
+        return true;
+    } catch (...) {
+        // false runs setup_failed(true): no CloseDialog step, so close it here.
+        win.copy_dlg_.reset();
+        return false;
+    }
+}
+
+void MainWindow::WindowCopyEffects::update_progress(CopyProgress p) noexcept {
+    if (!win.copy_dlg_) return;
+    try {
+        win.copy_dlg_->set_progress(p.landed, p.total);
+    } catch (...) {
+        // A title that could not be formatted: the old one stays; the copy goes on.
+    }
+}
+
+std::optional<CopyError> MainWindow::WindowCopyEffects::write_clipboard() noexcept {
+    // No view (tick / cancel / interrupted steps never carry WriteClipboard) or no
+    // selection: nothing to write, and the clipboard is left untouched.
+    if (!view || !view->selection()) return std::nullopt;
+    std::string text;
+    try {
+        text = litepdf::core::join_text(*view->selection());
+    } catch (...) {
+        // bad_alloc in practice; noexcept forbids letting anything else out (ruling 2).
+        return CopyError::NoMemory;
+    }
+    switch (write_clipboard_text(win.hwnd_, text)) {
+        case ClipboardWrite::Written:
+        case ClipboardWrite::Empty:       return std::nullopt;
+        case ClipboardWrite::NoMemory:    return CopyError::NoMemory;
+        case ClipboardWrite::Unavailable: return CopyError::ClipboardUnavailable;
+    }
+    return std::nullopt;
+}
+
+void MainWindow::WindowCopyEffects::stop_timer() noexcept {
+    KillTimer(win.hwnd_, kCopyWaitTimer);
+}
+
+void MainWindow::WindowCopyEffects::enable_owner() noexcept {
+    // Before CloseDialog, so activation returns to the owner (PrintProgressDlg's order).
+    EnableWindow(win.hwnd_, TRUE);
+}
+
+void MainWindow::WindowCopyEffects::close_dialog() noexcept {
+    win.copy_dlg_.reset();
+}
+
+void MainWindow::WindowCopyEffects::restore_focus() noexcept {
+    if (IsWindow(win.copy_saved_focus_)) SetFocus(win.copy_saved_focus_);
+    win.copy_saved_focus_ = nullptr;
+}
+
+std::optional<CopyError> MainWindow::run_copy_steps(CopySteps steps,
+                                                    litepdf::core::DocumentView* view) {
+    WindowCopyEffects fx(*this, view);
+    return perform_copy_steps(pending_copy_, std::move(steps), fx);
+}
+
+void MainWindow::show_copy_error(CopyError e) {
+    const wchar_t* text = kCopyCouldNotWaitText;
+    switch (e) {
+        case CopyError::NoMemory:             text = kCopyNoMemoryText; break;
+        case CopyError::ClipboardUnavailable: text = kCopyClipboardUnavailableText; break;
+        case CopyError::CouldNotWait:         text = kCopyCouldNotWaitText; break;
+    }
+    MessageBoxW(hwnd_, text, kWindowTitle, MB_OK | MB_ICONWARNING);
+}
+
+void MainWindow::on_canvas_copy() {
+    // A posted copy with no tab, or no canvas: nothing to copy.
+    if (!canvas_) return;
+    auto* view = active_view();
+    if (!view) return;
+    // D15: before live_copy_text() reads any page text. begin_copy keeps its own
+    // check for the unit tests.
+    if (print_running_) return;
+
+    std::optional<std::string> live;
+    try {
+        live = canvas_->live_copy_text();
+    } catch (const std::bad_alloc&) {
+        show_copy_error(CopyError::NoMemory);
+        return;
+    }
+
+    CopyStart start = begin_copy(*view, pending_copy_, print_running_, std::move(live),
+                                 GetTickCount64());
+    switch (start.decision) {
+        case CopyDecision::Nothing:
+            return;
+        case CopyDecision::CopyNow:
+            switch (write_clipboard_text(hwnd_, start.text)) {
+                case ClipboardWrite::NoMemory:
+                    show_copy_error(CopyError::NoMemory);
+                    break;
+                case ClipboardWrite::Unavailable:
+                    show_copy_error(CopyError::ClipboardUnavailable);
+                    break;
+                case ClipboardWrite::Written:
+                case ClipboardWrite::Empty:
+                    break;
+            }
+            return;
+        case CopyDecision::Error:
+            show_copy_error(start.error);
+            return;
+        case CopyDecision::Wait:
+            if (auto e = run_copy_steps(std::move(start.steps), view)) show_copy_error(*e);
+            return;
+    }
+}
+
+void MainWindow::drain_all_tabs() {
+    if (!tabs_) return;
+    std::vector<litepdf::core::DocumentView*> views;
+    const int n = tabs_->count();
+    views.reserve(static_cast<std::size_t>(std::max(n, 0)));
+    for (int i = 0; i < n; ++i) {
+        if (auto* t = tabs_->tab_at(i)) views.push_back(t->view.get());
+    }
+    litepdf::core::DocumentView* const active = active_view();
+
+    std::optional<CopyError> first_error;
+    for (ViewDrain& d : drain_every_view(views, &pending_copy_, GetTickCount64())) {
+        if (canvas_ && d.view == active) {
+            (void)canvas_->on_selection_drained(d.result.pages, d.result.cleared);
+        }
+        if (auto e = run_copy_steps(std::move(d.result.steps), d.view); e && !first_error) {
+            first_error = e;
+        }
+    }
+    // D12 step 5: one box, the first error, after every tab's steps ran.
+    if (first_error) show_copy_error(*first_error);
+}
+
+// #258 spec 3.6: end a waiting copy (close the window, re-enable the owner,
+// restore focus; the clipboard is untouched) before anything that can run a
+// nested loop -- MessageBoxW or the password prompt -- on the disabled owner.
+// A copy that completed inside that loop would re-enable the owner under a
+// live modal box. Called first in WM_DESTROY, WM_QUERYENDSESSION,
+// WM_ENDSESSION (either wParam), WM_USER_OPEN_OK, WM_USER_OPEN_FAILED,
+// WM_USER_PASSWORD_PROMPT and WM_DROPFILES, and in on_tab_close_request for
+// the copy's own tab. A no-op when no copy waits; never shows a box.
+void MainWindow::cancel_pending_copy() {
+    (void)run_copy_steps(pending_copy_.interrupted(), nullptr);
 }
 
 // ---------------- Phase 6 Tasks 11-14: cross-tab search --------------
@@ -2927,7 +3180,8 @@ int MainWindow::run(HINSTANCE hInstance, int nCmdShow,
     INITCOMMONCONTROLSEX icc = { sizeof(icc),
         ICC_STANDARD_CLASSES | ICC_TAB_CLASSES |
         ICC_TREEVIEW_CLASSES | ICC_LISTVIEW_CLASSES |
-        ICC_BAR_CLASSES };   // PR-B: msctls_statusbar32
+        ICC_BAR_CLASSES |    // PR-B: msctls_statusbar32
+        ICC_PROGRESS_CLASS };  // #258: the copy progress window's bar
     InitCommonControlsEx(&icc);
 
     WNDCLASSEXW wc = {};
@@ -3029,7 +3283,12 @@ int MainWindow::run(HINSTANCE hInstance, int nCmdShow,
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        if (haccel_ && TranslateAcceleratorW(hwnd_, haccel_, &msg)) continue;
+        // #258 spec 3.5: the copy progress window's keys (Esc, Tab, Enter) first;
+        // accelerators are skipped while a copy waits or closes (Esc is a bare
+        // accelerator and would run IDM_FIND_CLOSE).
+        if (copy_dlg_ && IsDialogMessageW(copy_dlg_->hwnd(), &msg)) continue;   // before accelerators
+        if (haccel_ && pending_copy_.translates_accelerators() &&
+            TranslateAcceleratorW(hwnd_, haccel_, &msg)) continue;
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
