@@ -183,9 +183,10 @@ inline bool should_overwrite_page_box(bool box_has_focus,
 // displayable.
 //
 // `pct` is DocumentView::zoom_pct(), whose domain is wider than the preset
-// ladder: a fit mode derives it from the viewport with no upper bound, and a
-// minimized window drives it to exactly 0. The three guards run BEFORE the
-// conversion, in this order, so std::lround only ever sees [0.5, 9999.5):
+// ladder: a fit mode derives it from the viewport with no upper bound. A document
+// with no pages passes 0 (MainWindow::refresh_zoom_readout). The three guards run
+// BEFORE the conversion, in this order, so std::lround only ever sees
+// [0.5, 9999.5):
 //   1. non-finite product  (NaN, an infinity, or a finite pct that overflows)
 //   2. below 0.5           (zero, negatives, anything that would print "0%")
 //   3. 9999.5 and above    (the label is sized for four digits)

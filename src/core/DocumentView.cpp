@@ -420,6 +420,10 @@ void DocumentView::set_viewport(float viewport_w_px, float viewport_h_px,
 
     if (page_count() <= 0) { impl_->pct = 1.0f; return; }
     if (impl_->zm == ZoomMode::Custom) return;   // frozen; viewport only stored
+    // A minimised window sizes the canvas to 0 x 0. Fitting that gives a zoom of
+    // 0, which collapses every page and loses the reader's place; keep the last
+    // fit, and let the next real size refit.
+    if (!(viewport_w_px > 0.0f && viewport_h_px > 0.0f)) return;
 
     // Two-page spread: one render scale is shared by both slots, so fit the
     // pair's bounding size. Deriving from the current page alone overflows

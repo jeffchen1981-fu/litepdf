@@ -226,7 +226,7 @@ TEST_CASE("StatusBarMath format_zoom_pct is empty above four digits", "[statusba
 
 TEST_CASE("StatusBarMath format_zoom_pct is empty for zero and negatives",
           "[statusbar]") {
-    // A minimized window drives the fit percentage to exactly 0.
+    // refresh_zoom_readout passes 0 for a document with no pages.
     REQUIRE(format_zoom_pct(0.0f).empty());
     REQUIRE(format_zoom_pct(0.004f).empty());   // would round to 0
     REQUIRE(format_zoom_pct(-1.0f).empty());
