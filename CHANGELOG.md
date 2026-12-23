@@ -24,6 +24,9 @@ release has a matching `vX.Y.Z` git tag. Releases before 1.0.0 were tagged
   document, not just the current page, and Edit > Copy copies all of it. A long
   document's text is gathered in the background; if Copy has to wait for it, a
   progress window with Cancel appears (#258).
+- The password prompt and litepdf's own print dialogs (scale and progress) now
+  open centred on the litepdf window instead of in the middle of the screen
+  (#268).
 
 ## [1.11.0] — 2026-12-12 — Full screen, Fit Page, and text selection across pages in continuous scroll
 
