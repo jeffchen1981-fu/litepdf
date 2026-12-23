@@ -292,7 +292,7 @@ coalescer, then `drain_extraction` (D12) for **every** tab, with the pending cop
   final post lost to a second failed `PostMessageW` (D9): the copy still learns its outcome.
 
 **The dialog** appears at 400 ms if the copy is still incomplete. It is:
-- modeless, owned by the main window, and centred with `DS_CENTER`;
+- modeless, owned by the main window, and centred on it (#268; `DS_CENTER` when it is minimised);
 - titled "Copying page X of Y", where X is the pages landed and Y the page count;
 - fitted with a progress bar and a Cancel button.
 

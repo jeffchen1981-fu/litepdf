@@ -1,6 +1,7 @@
 // src/printing/PrintProgressDlg.cpp -- Phase 8.5 Task 4 (config mode)
 // Task 5 will append progress-mode methods + dialog_proc handling.
 #include "printing/PrintProgressDlg.hpp"
+#include "ui/detail/CenterOnOwner.hpp"
 
 #include <commctrl.h>
 #include <cstdint>
@@ -144,6 +145,7 @@ INT_PTR CALLBACK config_dialog_proc(HWND hDlg, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_INITDIALOG: {
             SetWindowLongPtrW(hDlg, DWLP_USER, lp);
+            ui::detail::center_on_owner(hDlg);
             // Default: Fit to page.
             CheckRadioButton(hDlg, IDC_RB_FIT, IDC_RB_CUSTOM, IDC_RB_FIT);
             SetDlgItemTextW(hDlg, IDC_EDIT_PCT, L"100");
@@ -246,6 +248,7 @@ INT_PTR CALLBACK progress_dialog_proc(HWND hDlg, UINT msg, WPARAM wp, LPARAM lp)
         case WM_INITDIALOG:
             // lp is `this`. Stash it for later messages.
             SetWindowLongPtrW(hDlg, DWLP_USER, lp);
+            ui::detail::center_on_owner(hDlg);
             return TRUE;
 
         case WM_COMMAND:

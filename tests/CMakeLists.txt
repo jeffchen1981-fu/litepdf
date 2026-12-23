@@ -134,6 +134,7 @@ target_sources(litepdf_unit_tests PRIVATE
     unit/test_strip_overlay.cpp        # #55 PR 3 Task 1
     unit/test_l1_retain_set.cpp        # #55 PR 3 Task 2
     unit/test_open_error_message.cpp   # #184
+    unit/test_dialog_placement.cpp     # #268
     unit/test_canvas_spread_wiring.cpp # #196
     unit/test_canvas_rotation.cpp      # #53
     unit/test_canvas_cross_page_selection.cpp   # #168
@@ -147,6 +148,7 @@ target_sources(litepdf_unit_tests PRIVATE
     # window. Compiled here because it is not part of litepdf_core.
     "${CMAKE_SOURCE_DIR}/src/ui/Clipboard.cpp"
     "${CMAKE_SOURCE_DIR}/src/ui/ColdStartTimer.cpp"
+    "${CMAKE_SOURCE_DIR}/src/ui/CopyProgressDlg.cpp"
     "${CMAKE_SOURCE_DIR}/src/ui/PdfCanvas.cpp"
     "${CMAKE_SOURCE_DIR}/src/ui/PdfCanvasStrip.cpp"
     "${CMAKE_SOURCE_DIR}/src/ui/PendingCopy.cpp"

@@ -1,5 +1,6 @@
 #include "ui/PasswordDialog.hpp"
 #include "ui/PasswordDialog_internal.hpp"
+#include "ui/detail/CenterOnOwner.hpp"
 
 #include <cstdint>
 #include <cstring>
@@ -160,6 +161,7 @@ INT_PTR CALLBACK PasswordDlgProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     switch (msg) {
         case WM_INITDIALOG: {
             SetWindowLongPtrW(hwnd, DWLP_USER, l);
+            detail::center_on_owner(hwnd);
             HWND edit = GetDlgItem(hwnd, detail::kIdEdit);
             SetFocus(edit);
             // EM_SETCUEBANNER helps password managers identify the field

@@ -1,5 +1,6 @@
 // src/ui/CopyProgressDlg.cpp -- #258 PR 2/2
 #include "ui/CopyProgressDlg.hpp"
+#include "ui/detail/CenterOnOwner.hpp"
 
 #include <commctrl.h>
 #include <cstdio>
@@ -88,6 +89,7 @@ INT_PTR CALLBACK dialog_proc(HWND hDlg, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_INITDIALOG:
             SetWindowLongPtrW(hDlg, DWLP_USER, lp);  // lp is `this`
+            detail::center_on_owner(hDlg);
             return TRUE;
 
         case WM_COMMAND:
