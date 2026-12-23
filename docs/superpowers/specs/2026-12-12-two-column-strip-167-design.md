@@ -443,7 +443,9 @@ The #98 slot becomes **row-wide in two columns** (one page otherwise). Five chan
    (item 4 and the fallback request only current-row pages, and the view refuses the text part of a
    request for any other page), so the set holds at most the row's pages. A page **enters** it wherever today's code stores `text_wanted = page` — both submit
    paths that attach `on_text` (`DocumentView.cpp:561`, `:625`) — so a text carried by a P0 is
-   pending. In two columns both submit paths set `text_key` to the row key. Each text submission
+   pending. In two columns only
+   `request_page_render` carries text and sets `text_key` to the row key; the paged
+   `request_render_with_prefetch`, which has no drop callback, submits without it. Each text submission
    takes the next value of a per-view serial; the set records, per page, the serial that entered
    it, and `RenderRequest` carries it as `text_serial`. A page **leaves** when `offer_text`/
    `text_for` takes that page's text, or when the worker ends that submission without a text:
@@ -480,7 +482,8 @@ The #98 slot becomes **row-wide in two columns** (one page otherwise). Five chan
 strip left or entered) empties the slot and sets `text_wanted` to −1, whether or not the current
 row changes, so a one-column view never holds a second page's text or a row-keyed request. The
 current page's text is requested again by the next pass (one build). Today `set_dual_page(true)`
-already drops a wanted build (`DocumentView.cpp:511-513`); `false` does not. In the app, turning
+already drops a wanted build (`DocumentView.cpp:511-513`); `false` does not. Set again while
+`two_column()` is already true, it drops nothing. In the app, turning
 Two-Page on in a strip tab sets the spread flag before `apply_effective_layout` clears
 `continuous`, so `two_column()` is true between the two calls and the slot empties: one text
 rebuild on the way back from the paged spread, accepted.
@@ -720,6 +723,8 @@ handler (PR 4).
 - **A page's text can be built twice in two columns** (§4.10): a press while its request is in flight
   and the other page keeps the key wanted, or a zoom step that submits its P0 again. The first handle
   stays; the second is dropped.
+- **A page can stay without prefetched text in two columns** (§4.10) when a text or drop message
+  cannot be posted, or when its pixmap has left L1 before its drop is handled. A press builds it.
 - **Restored tabs open single-page** (F2).
 - **Gap press semantics** extend to the spine and the empty column (§4.11).
 

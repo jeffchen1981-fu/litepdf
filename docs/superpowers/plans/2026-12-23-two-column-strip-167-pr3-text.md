@@ -43,6 +43,13 @@ the code for this plan, they needed the first change below.
   `view_epoch`, so texts and drops still queued are ignored, but the view would keep their pages
   pending. A right page that comes back only through a P1 would then get no text until its row
   changed. In two columns both now forget the incoming view's requests; the slot is kept.
+- **A8 — accepted residuals.** A press builds the text synchronously in each. (a) A text or drop whose
+  `PostMessageW` fails on a live window leaves its page pending until the row changes; the strip's
+  render completions are lost the same way today. (b) A drop handled after its page left L1 asks for
+  nothing (`request_text` needs L1), as in one column.
+- **A9 — in two columns only `request_page_render` carries text.** `request_render_with_prefetch` is
+  the paged layouts' call and has no drop callback, so there it submits without text; otherwise a
+  skipped build would stay pending with nothing to clear it.
 
 ## Global Constraints
 
@@ -88,7 +95,9 @@ the code for this plan, they needed the first change below.
 - `int text_key = -1;` — what `text_wanted` must hold; -1 means `page_num`.
 - `std::uint64_t text_serial = 0;`
 - `std::function<void(std::uint64_t)> on_text_dropped;` — called on the worker with `text_serial`,
-  after `on_complete`, at most once, and never when `on_text` was called.
+  after `on_complete`, at most once, and never when `on_text` was called. It is not synchronised with
+  `begin_shutdown()`: like `on_text`, one that passed the `stopping` check may still start just after
+  that returns. The engine's join bounds it, and it posts two scalars.
 
 - [ ] **Step 1: Write the failing tests.** Give `Probe` a `drops` vector guarded by a mutex and an
   `on_text_dropped()` factory. All use one worker and the file's latch and P1-sentinel harness.
@@ -158,7 +167,8 @@ the code for this plan, they needed the first change below.
 - [ ] **Step 1: Write the failing tests** on `selection.pdf` (8 pages: rows (0), (1,2), (3,4), (5,6),
   (7)), with a `two_column_view` helper that sets the viewport, `set_dual_page(true)`,
   `set_continuous(true)` and a page. A request whose text must not arrive passes an already-set
-  cancel flag. Texts come from `view.document().text_page(p)`.
+  cancel flag. Every request with text goes through `request_page_render` and passes both a `TextCb`
+  and a drop callback (A9), one-column cases included. Texts come from `view.document().text_page(p)`.
   - `DocumentView two-column: the slot holds both pages of the row`: at page 1, request 1 then 2;
     key is 1; `offer_text(1)` → key still 1, `has_text_for(1)`, `text_pending_for(1)` false and
     `(2)` true; `offer_text(2)` → key -1, both held; `text_for(1)` and `text_for(2)` leave
@@ -187,6 +197,10 @@ the code for this plan, they needed the first change below.
     `text_pending_for(0)` false, `(1)` true; `text_dropped(n)` for n in 0..3 → `nullopt`, `(1)` still
     true; the engine never calls the drop callback (A2: both requests cancelled, a P1 sentinel
     rendered, the callback's counter 0).
+  - `DocumentView two-column: setting two-page again keeps the requests`: 1 held, 2 pending;
+    `set_dual_page(true)` → 1 held, `text_pending_for(2)` true, key 1.
+  - `DocumentView two-column: the paged submit carries no text`: `request_render_with_prefetch(1, ...)`
+    with a text callback → `text_pending_for(1)` false, key -1.
   - `DocumentView two-column: the prefetch gate is open`: `wants_text_prefetch(1)` true in two
     columns, false in the paged spread.
   Convert the `pending_text_page()` assertions per Global Constraints.
@@ -200,21 +214,23 @@ the code for this plan, they needed the first change below.
     `forget_text_requests()` once every page of `current_row()` is held;
   - `attach_text(RenderRequest&, page, TextCb, TextDroppedCb)`, used by both submit paths: one column
     is today's code (store `page`, no `text_key`, serial or drop callback); two columns return
-    unless the page is in `current_row()`, then store the row key, set `text_key`, take
-    `++next_text_serial`, record it for the page and attach the drop callback.
+    if there is no drop callback (A9) or the page is not in `current_row()`; else they store the row
+    key, set `text_key`, take `++next_text_serial`, record it for the page and attach the drop callback.
 
   `set_current_page` calls `drop_text()` when `row_key` changes (one column: whenever the page
   changes, as today). `set_dual_page` and `set_continuous` compare `two_column()` before and after
-  and call `drop_text()` on a change; `set_dual_page(true)` keeps its unconditional
-  `forget_text_requests()`. `offer_text` and the filling branch of `text_for` accept any page of
-  `current_row()` not already held. `wants_text_prefetch` is
+  and call `drop_text()` on a change; `set_dual_page(true)` keeps its
+  `forget_text_requests()`, except when `two_column()` was already true: nothing changed then, and
+  forgetting would strand the row's text. `offer_text` and the filling branch of `text_for` accept
+  any page of `current_row()` not already held. `wants_text_prefetch` is
   `(!dual_page || two_column()) && !has_text_for(page)`. Update the "at most one text page"
   comments.
 - [ ] **Step 4: Run** `"[text_prefetch]"`, `"[core][view]"`, `"[canvas]"`: PASS.
 - [ ] **Step 5: Mutants**, each killed by the named test: the slot emptied on every page change
   (crossing the spine); key reset after one page (the slot holds both pages); the pending check by
   row key (the slot holds both pages); `text_pending` not cleared on a row change (a row change
-  forgets); the slot kept on leaving (leaving empties); the set used in one column (one column: the
+  forgets); requests forgotten when two-page is set again (setting two-page again); the slot kept on
+  leaving (leaving empties); the set used in one column (one column: the
   last text request).
 - [ ] **Step 6: Commit** `feat(core): row-wide text slot for the two-column strip (#167)`.
 
@@ -284,8 +300,9 @@ the code for this plan, they needed the first change below.
     press and release on page 2's middle, then page 1's → `sync_text_builds()` unchanged.
   - `PdfCanvas two-column: a dropped text is asked for again at once`: `land_strip(1)` and
     `land_strip(2)` (text messages stay queued); REQUIRE `!strip_text_requested(c, 2)` and
-    `l1_contains(2)`. Submit page 2 through `view().request_page_render` with a set cancel flag and
-    a drop callback that fulfils a promise with the serial. `SendMessageW(WM_USER_TEXT_DROPPED,
+    `l1_contains(2)`. Submit page 2 through `view().request_page_render` with a set cancel flag, a
+    no-op `TextCb` (without one the request carries no text and never drops) and a drop callback that
+    fulfils a promise with the serial; wait for it at most 10 s. `SendMessageW(WM_USER_TEXT_DROPPED,
     serial, render_epoch())` → `strip_text_requested(c, 2)` and `text_pending_for(2)`.
   - `PdfCanvas two-column: a stale drop asks for nothing`: the same set-up, SECTIONs `serial + 1000`
     and `render_epoch() - 1` → `strip_text_requested(c, 2)` false, `text_pending_for(2)` true.
@@ -333,7 +350,8 @@ the code for this plan, they needed the first change below.
   `tests/unit/test_canvas_two_column_strip.cpp`
 
 **Interfaces — produces:** `std::optional<int> StripViewport::extent_page_at(double x, double y) const;`
-One column returns `extent_page_at(y)`, which stays. Two columns: clamp x to `[0, vp_w]` and y to
+One column returns `extent_page_at(y)`, which stays. Two columns, all in viewport DIP (a row's band is
+its layout top minus `scroll_y`): clamp x to `[0, vp_w]` and y to
 `[0, vp_h]`; among the rows of `on_screen()`, take the one whose band `[top, top + row_height]` is
 nearest y, ties to the lower row; among that row's on-screen pages take the one whose
 `[r.x, r.x + r.w]` is nearest x, ties to the lower page; `nullopt` when `on_screen()` is empty.
@@ -343,7 +361,8 @@ nearest y, ties to the lower row; among that row's on-screen pages take the one 
     scroll 0 (spine at 500; row 0 [8, 308], row 1 [316, 616], row 2 [624, 924]): (300, 400) → 1;
     (700, 400) → 2; the spine (499, 400) → 1 and (501, 400) → 2, exactly (500, 400) → 1; the cover
     row's empty column (700, 100) → 0; the gap midpoint (300, 312) → 0; (300, 5000) → 3;
-    (-500, 400) → 1.
+    (-500, 400) → 1. Then `scroll_to(200)` (bands [-192, 108], [116, 416], [424, 724]):
+    (300, 450) → 3 and (300, 50) → 0, which document coordinates would get wrong (1 for the first).
   - `StripColumns: the extent never leaves the screen`: 5 pages 1000 wide, heights 600, 1600, 400,
     600, 600, viewport 1000 x 1300, `scroll_to(top(1) + 500)`, `pan_x_by(-1e9)`: REQUIRE
     `on_screen() == {4}`; (500, 0) → 4; (-500, 0) → 4.
@@ -397,5 +416,5 @@ nearest y, ties to the lower row; among that row's on-screen pages take the one 
   case beyond Global Constraints' list; `git grep -n "switch_layout(" -- src` still passes `1`.
 - [ ] **Step 3:** PR-merge gate (Full), then push and open
   `Two-column strip (#167) PR 3/4: text slot and selection, rig only` (skill
-  `github-outward-actions`): PR 3 of 4, no closing keyword, A1–A7 summarised, the app still one
+  `github-outward-actions`): PR 3 of 4, no closing keyword, A1–A9 summarised, the app still one
   column. Then `ccd_pr` `get_status` / `bind_pr`.
