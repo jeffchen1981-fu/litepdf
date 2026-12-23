@@ -36,6 +36,13 @@ the code for this plan, they needed the first change below.
 - **A5 — accepted cost.** Turning Two-Page on in a strip tab calls `set_dual_page(true)` before
   `set_continuous(false)`, so `two_column()` is true between the two calls and the slot empties. In
   the app today that is one text rebuild on the way back from the spread.
+- **A6 — accepted cost.** A page's text can be built twice in two columns: a press builds it while
+  its request is still in flight and the other page keeps the key wanted, or a zoom step submits the
+  page's P0 again. The second handle is dropped or never replaces the first; the state stays right.
+- **A7 — an epoch bump forgets the row's requests.** `set_view` and `switch_layout` bump
+  `view_epoch`, so texts and drops still queued are ignored, but the view would keep their pages
+  pending. A right page that comes back only through a P1 would then get no text until its row
+  changed. In two columns both now forget the incoming view's requests; the slot is kept.
 
 ## Global Constraints
 
@@ -58,13 +65,15 @@ the code for this plan, they needed the first change below.
 
 ## Review Focus
 
-1. **A page whose text never builds.** The app must not loop. Task 1 ("a failed build sends no drop").
+1. **A page whose text never builds.** The app must not loop. Task 1 ("a build without text sends no
+   drop").
 2. **Scrolling fast through rows while text is in flight.** A late text or drop from the old row
    changes nothing in the new one. Task 2 ("a row change forgets the row's requests").
 3. **A press on the right-hand page.** It shares the prefetched text, with no pause. Task 4.
 4. **A drag past the left edge while the left column is scrolled off.** The extent stays on a page
    the reader can see. Task 5.
-5. **Leaving two columns with a drop still queued.** Its epoch is old, so it is ignored. Task 4.
+5. **Leaving two columns, or switching tabs, with a text or drop still queued.** Its epoch is old, so
+   it is ignored, and the page is asked for again on return. Task 4.
 
 ---
 
@@ -73,7 +82,7 @@ the code for this plan, they needed the first change below.
 **Files:**
 - Modify: `src/core/RenderEngine.hpp` (`RenderRequest`, after `text_wanted`)
 - Modify: `src/core/RenderEngine.cpp` (`maybe_deliver_text`, `worker_loop`)
-- Test: `tests/unit/test_text_prefetch_engine.cpp`
+- Test: `tests/unit/test_text_prefetch_engine.cpp`, `tests/unit/test_shared_document.cpp`
 
 **Interfaces — produces**, in `RenderRequest`:
 - `int text_key = -1;` — what `text_wanted` must hold; -1 means `page_num`.
@@ -90,11 +99,22 @@ the code for this plan, they needed the first change below.
     `drops == {7}` for `text_serial = 7` and `text_calls == 0`: cancelled before submit; cancelled
     while parked; `wanted` set to -1 while parked; a newer P0 queued while parked; an L1 hit
     (warmed `PageCache`) parked in `on_complete` and then cancelled.
-  - `RenderEngine a failed build sends no drop`: a page past the end → `completions == 1`,
-    `text_calls == 0`, `drops` empty.
+  - `RenderEngine a build without text sends no drop`: put a pixmap in a `PageCache` under a page
+    number past the end, request that page, scale and polarity with text → the L1 hit delivers it,
+    `text_builds_started() == 1`, `text_calls == 0`, `drops` empty.
+  - `RenderEngine a failed render sends no drop`: a page past the end, no cache → `completions == 1`,
+    `text_builds_started() == 0`, `drops` empty.
+  - `SharedDocument: a cancel past the gate drops the text once`, in `test_shared_document.cpp` with
+    its `Parker` (`:241-284`; FB2, one worker, no cache): park 1 is after the display list, park 2
+    after the text build. SECTIONs: cancel at park 1 (checkpoint B) → `drops == {7}`, no text, null
+    pixmap; cancel at park 2, and `wanted = -1` at park 2 (the check after the build) →
+    `drops == {7}`, no text, non-null pixmap.
   - `RenderEngine sends no drop once shutdown has begun`: the parked request A and a queued
     cancelled request B, both with text; `begin_shutdown()`; release → both `drops` empty.
   - `RenderEngine sends no drop with delivered text`: → `text_calls == 1`, `drops` empty.
+
+  Checkpoint C and the L1 path's late cancel have no seam to park at: they are covered by reading
+  only. The late cancel calls no `on_complete` today, and still does not.
 - [ ] **Step 2: Build; expect a compile failure** on the three new members.
 - [ ] **Step 3: Implement.** `maybe_deliver_text` returns `bool`: true when a skip rule (2, 3 or 4)
   ended it, before or after the build; false when it delivered, when `stopping`, when the gate
@@ -105,9 +125,10 @@ the code for this plan, they needed the first change below.
   outside the lock. Call it at checkpoints A, B and C after `on_complete`, at the L1 path's late
   cancel, and wherever `maybe_deliver_text` returns true. Document the skip/failure split (A1) at
   the member.
-- [ ] **Step 4: Run** `"[text_prefetch]"`: PASS.
-- [ ] **Step 5: Mutant:** return true for an invalid build and for a null pixmap → "a failed build
-  sends no drop" fails. Restore, re-run.
+- [ ] **Step 4: Run** `"[text_prefetch]"`, `"[core][shared]"`: PASS.
+- [ ] **Step 5: Mutants**, one at a time: true for an invalid build → "a build without text"; a drop
+  after a null pixmap → "a failed render"; no notice at checkpoint B, and false from the check after
+  the build → their sections of "a cancel past the gate".
 - [ ] **Step 6: Commit** `feat(render): row key and drop notice for prefetched text (#167)`.
 
 ---
@@ -129,6 +150,8 @@ the code for this plan, they needed the first change below.
   - `int text_wanted_key() const noexcept;` — test observability.
   - `std::optional<int> text_dropped(std::uint64_t serial);` — forgets the pending page this serial
     entered and returns it; `nullopt`, and no change, for any other serial.
+  - `void forget_row_text_requests();` — two columns: `forget_text_requests()` (A7), the slot kept;
+    one column: nothing.
   - `using TextDroppedCb = std::function<void(std::uint64_t)>;` and a last parameter
     `TextDroppedCb on_text_dropped = {}` on `request_page_render`.
 
@@ -156,7 +179,11 @@ the code for this plan, they needed the first change below.
     `set_continuous(false)`: with 1 held and 2 pending → neither held, neither pending, key -1.
   - `DocumentView two-column: a row of one page completes alone`: pages 0 and 7: one `offer_text` →
     key -1; `current_row()` is `{0}` / `{7}`.
-  - `DocumentView one column: the last text request is the pending one`: request 0 then 1 at page 0 →
+  - `DocumentView two-column: forgetting the row's requests keeps the slot`: 1 held, 2 pending;
+    `forget_row_text_requests()` → 1 held, `text_pending_for(2)` false, key -1. In one column with
+    page 0 pending it changes nothing.
+  - `DocumentView one column: the last text request is the pending one` (a view with
+    `num_workers = 1`, so the sentinel orders after both requests): request 0 then 1 at page 0 →
     `text_pending_for(0)` false, `(1)` true; `text_dropped(n)` for n in 0..3 → `nullopt`, `(1)` still
     true; the engine never calls the drop callback (A2: both requests cancelled, a P1 sentinel
     rendered, the callback's counter 0).
@@ -229,10 +256,11 @@ the code for this plan, they needed the first change below.
 ### Task 4: Canvas wiring
 
 **Files:**
-- Modify: `src/ui/PdfCanvas.hpp` (message constant beside `WM_USER_STRIP_DONE`, private helper),
-  `src/ui/PdfCanvas.cpp` (window procedure, beside `WM_USER_TEXT_READY`)
+- Modify: `src/ui/PdfCanvas.hpp` (message constant beside `WM_USER_STRIP_DONE`, private helper, and
+  the reserved range in the comment at `:52`),
+  `src/ui/PdfCanvas.cpp` (window procedure, beside `WM_USER_TEXT_READY`; `set_view`)
 - Modify: `src/ui/PdfCanvasStrip.cpp` (`Submitter::submit`, `strip_after_change`, `strip_reschedule`,
-  `strip_on_done`)
+  `strip_on_done`, `switch_layout`)
 - Modify: `src/ui/MainWindow.cpp:68-69` (reserved range is now +3 to +7), `:1121` (comment: PR 4
   wires 2)
 - Modify: `tests/unit/CanvasRig.hpp`; Create: `tests/unit/test_canvas_two_column_text.cpp`, added to
@@ -269,7 +297,12 @@ the code for this plan, they needed the first change below.
   - `PdfCanvas two-column: leaving for one column asks for the current page's text once`:
     `land_text({1, 2})`; `view().set_dual_page(false)`; `switch_layout(LayoutKind::Strip, 1, true)`;
     neither page held; `strip_kick(KickReason::Layout)` → `text_pending_for(1)` true and
-    `text_pending_for(2)` false; `land_text({1})`; `has_text_for(2)` false.
+    `text_pending_for(2)` false; `has_text_for(2)` false. Do not wait for page 1's text: at this zoom
+    three pages are visible, rule 3 may skip it, and one column does not ask again.
+  - `PdfCanvas two-column: a tab switch forgets the row's requests`: `land_strip(1)`, `land_strip(2)`
+    (texts stay queued), REQUIRE `text_pending_for(2)`; `set_view(&second_view(...))`, then
+    `set_view(&view())` → `text_pending_for(1)` and `(2)` false; `strip_kick(KickReason::TabSwitch)` →
+    `land_text({1, 2})`.
   - `PdfCanvas one column: a text drop message changes nothing`: `enter_strip()`; send serial 1 with
     the live epoch → `text_pending_for(current)` unchanged, `strip_text_requested` false.
 - [ ] **Step 2: Build; expect a compile failure.**
@@ -279,12 +312,13 @@ the code for this plan, they needed the first change below.
   calls `strip_request_text(page)`. `strip_reschedule` sets `in.text_row = current_row()` in two
   columns only. `strip_after_change`, on a page change, calls `strip_request_text` for the current
   page first, then the row's other page. The completion hook in `strip_on_done` fires when `id.page`
-  is in `current_row()`. The rig destructor drains through `WM_USER_TEXT_DROPPED`; its
-  `enter_two_column_strip` comment loses "text prefetch off".
+  is in `current_row()`. Where `set_view` (a non-null incoming view, never the outgoing one, which may
+  be destroyed) and `switch_layout` bump `view_epoch`, call `forget_row_text_requests()`. The rig
+  destructor drains through `WM_USER_TEXT_DROPPED`; its `enter_two_column_strip` comment loses "text prefetch off".
 - [ ] **Step 4: Run** `"PdfCanvas two-column:*"`, then `"[canvas]"`: PASS.
 - [ ] **Step 5: Mutants:** the drop message ignored; the handler dropping the page without asking
   again → both killed by "a dropped text is asked for again at once". The epoch test removed →
-  killed by "a stale drop asks for nothing".
+  killed by "a stale drop asks for nothing". `set_view` not forgetting → "a tab switch forgets".
 - [ ] **Step 6: Commit** `feat(canvas): prefetch and re-request text for both pages of a row (#167)`.
 
 ---
@@ -363,5 +397,5 @@ nearest y, ties to the lower row; among that row's on-screen pages take the one 
   case beyond Global Constraints' list; `git grep -n "switch_layout(" -- src` still passes `1`.
 - [ ] **Step 3:** PR-merge gate (Full), then push and open
   `Two-column strip (#167) PR 3/4: text slot and selection, rig only` (skill
-  `github-outward-actions`): PR 3 of 4, no closing keyword, A1–A5 summarised, the app still one
+  `github-outward-actions`): PR 3 of 4, no closing keyword, A1–A7 summarised, the app still one
   column. Then `ccd_pr` `get_status` / `bind_pr`.

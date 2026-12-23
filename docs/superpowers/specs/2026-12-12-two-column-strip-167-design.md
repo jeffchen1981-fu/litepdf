@@ -485,6 +485,11 @@ Two-Page on in a strip tab sets the spread flag before `apply_effective_layout` 
 `continuous`, so `two_column()` is true between the two calls and the slot empties: one text
 rebuild on the way back from the paged spread, accepted.
 
+**A new view epoch** (2026-12-23). `set_view` and `switch_layout` bump the canvas's epoch, so the
+texts and drops still queued are ignored and nothing would take their pages out of `text_pending`.
+In two columns both therefore clear the set and set `text_wanted` to −1 on the view they show; the
+slot is kept. One column is unchanged.
+
 `wants_text_prefetch` becomes `(!dual_page || two_column()) && !has_text_for(page)` (the paged
 spread keeps today's false). The #98 rules "a handle in the slot is never replaced", "P0 is never cancelled" and "no text
 from L2" hold. This amends #98 §3.5 ("memory stays bounded to one page per tab": two pages in a
@@ -618,6 +623,8 @@ Canvas rig (`CanvasRig.hpp`, new `enter_two_column_strip` helper):
   replaced serial leaves the newer entry pending. A cancelled render of a request carrying
   `on_text` calls `on_text_dropped` once (engine test); a failed render and the engine stopping
   call it never.
+- A tab switch and back with both texts still queued: neither page is pending, and both land.
+- A build that yields no text calls `on_text_dropped` never; a cancel past the gate calls it once.
 - Set cleared: page 2 entered (submitted with `on_text`, never offered), then the row changes:
   `text_pending_for(2)` is false. Entered again, then Two-Page off inside the strip: false.
 - One column unchanged: text submissions for page A then page B with no page change give
@@ -710,6 +717,9 @@ handler (PR 4).
 - **Background tab keeps up to 10 shown pages** in a two-column strip (CHANGELOG 1.6.0 says 5 for
   the strip); half-slot pages are about a quarter of a full-width page's bytes, and the 1 GiB
   budget bounds it.
+- **A page's text can be built twice in two columns** (§4.10): a press while its request is in flight
+  and the other page keeps the key wanted, or a zoom step that submits its P0 again. The first handle
+  stays; the second is dropped.
 - **Restored tabs open single-page** (F2).
 - **Gap press semantics** extend to the spine and the empty column (§4.11).
 
