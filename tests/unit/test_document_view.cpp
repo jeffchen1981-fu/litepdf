@@ -137,6 +137,25 @@ TEST_CASE("DocumentView FitPage recomputes from the stored viewport",
     REQUIRE(view.zoom_pct() == Catch::Approx(1.0f).epsilon(0.001));
 }
 
+// A minimised window hands over a 0 x 0 viewport; a zoom of 0 would collapse the page.
+TEST_CASE("DocumentView keeps its fit through a viewport with no area",
+          "[core][view][zoom]") {
+    InlineDispatcher disp;
+    DocumentView view(open_simple(), disp);
+    view.set_zoom_mode_fit_page();
+    view.set_viewport(1190.44f, 842.0f, 96.0f);
+    REQUIRE(view.zoom_pct() == Catch::Approx(1.0f).epsilon(0.001));
+
+    view.set_viewport(0.0f, 0.0f, 96.0f);
+    CHECK(view.zoom_pct() == Catch::Approx(1.0f).epsilon(0.001));
+    view.set_viewport(1190.44f, 0.0f, 96.0f);
+    CHECK(view.zoom_pct() == Catch::Approx(1.0f).epsilon(0.001));
+
+    view.set_viewport(1190.44f, 1684.0f, 96.0f);   // a real size refits
+    CHECK(view.zoom_mode() == DocumentView::ZoomMode::FitPage);
+    CHECK(view.zoom_pct() == Catch::Approx(2.0f).epsilon(0.001));
+}
+
 // Spec S5 regression: pdf_point_to_dip(pt, zoom_pct()) -- the overlay path --
 // must agree with bitmap_px_to_dip(pt * render_scale(), dpi) -- the pixmap
 // path -- at every dpi, for a fixed zoom_pct_. This is the identity the whole

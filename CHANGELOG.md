@@ -21,6 +21,12 @@ release has a matching `vX.Y.Z` git tag. Releases before 1.0.0 were tagged
   session, instead of fitting the page width. View > Fit Width (Ctrl+0) still
   fits the width (#261).
 
+### Fixed
+
+- Minimizing and restoring the window at Fit Width or Fit Page keeps your place
+  in the document. It used to jump to another position, such as the top of a
+  short document.
+
 ## [1.11.0] — 2026-12-12 — Full screen, Fit Page, and text selection across pages in continuous scroll
 
 ### Added
