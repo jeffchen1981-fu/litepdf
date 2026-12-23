@@ -237,6 +237,12 @@ void PageCache::clear() {
     impl_->l2_lru.clear();
 }
 
+void PageCache::set_l1_capacity(std::size_t n) {
+    std::lock_guard<std::mutex> lk(impl_->mtx);
+    impl_->l1_capacity = n;
+    while (impl_->l1_map.size() > n && !impl_->l1_lru.empty()) impl_->evict_oldest_l1();
+}
+
 std::size_t PageCache::l1_size() const {
     std::lock_guard<std::mutex> lk(impl_->mtx);
     return impl_->l1_map.size();

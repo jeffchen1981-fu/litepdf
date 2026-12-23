@@ -722,6 +722,11 @@ std::size_t DocumentView::l1_capacity() const noexcept {
     return impl_->l1_capacity;
 }
 
+void DocumentView::set_l1_capacity(std::size_t n) {
+    impl_->l1_capacity = n;
+    impl_->cache->set_l1_capacity(n);
+}
+
 std::size_t DocumentView::l1_budget_bytes() const noexcept {
     return impl_->l1_budget;
 }

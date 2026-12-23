@@ -337,6 +337,20 @@ void PdfCanvas::apply_viewport() {
     const float cw_px = static_cast<float>(rc.right - rc.left);
     const float ch_px = static_cast<float>(rc.bottom - rc.top);
 
+    // #167 spec 4.6: the two-column strip fits the half slot, and the fit reads
+    // the current page's row partner. No snap and no bitmap reset: the strip's
+    // current page may be a right page, and its slots are its own.
+    if (impl_->strip && impl_->strip_columns == 2) {
+        const int total = impl_->view->page_count();
+        const int cur   = impl_->view->current_page();
+        const int left  = dual_page_compute_left(cur, total);
+        const int right = dual_page_compute_right(left, total);
+        const int pair  = cur == left ? right : left;   // -1 for a row of one
+        const float gutter_px = 8.0f * dpi_f / 96.0f;
+        const float slot_px   = std::max(0.0f, (cw_px - gutter_px) * 0.5f);
+        impl_->view->set_viewport(slot_px, ch_px, dpi_f, pair);
+        return;
+    }
     if (!impl_->dual_page) {
         impl_->view->set_viewport(cw_px, ch_px, dpi_f);
         return;
@@ -525,9 +539,11 @@ void PdfCanvas::scroll_into_view(const litepdf::core::SearchSession::Hit& h) {
         const litepdf::core::Rotation rot = view_rotation();
         const float q_min_y_pt = hit_top_pt(h, rot, size.width_pt, size.height_pt);
         const float q_max_y_pt = hit_bottom_pt(h, rot, size.width_pt, size.height_pt);
-        impl_->strip_view.scroll_hit_into_view(static_cast<int>(h.page),
-                                               static_cast<double>(q_min_y_pt),
-                                               static_cast<double>(q_max_y_pt));
+        impl_->strip_view.scroll_hit_into_view(
+            static_cast<int>(h.page), static_cast<double>(q_min_y_pt),
+            static_cast<double>(q_max_y_pt),
+            static_cast<double>(hit_left_pt(h, rot, size.width_pt, size.height_pt)),
+            static_cast<double>(hit_right_pt(h, rot, size.width_pt, size.height_pt)));
         strip_after_change();
         return;
     }

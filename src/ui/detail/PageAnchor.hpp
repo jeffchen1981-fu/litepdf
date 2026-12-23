@@ -117,6 +117,18 @@ inline float hit_bottom_pt(const litepdf::core::SearchSession::Hit& h, litepdf::
     return v.y + v.h;
 }
 
+// A hit quad's left and right edge, in points from the left of its page as
+// drawn (#167: the two-column strip pans a hit on screen by these).
+inline float hit_left_pt(const litepdf::core::SearchSession::Hit& h, litepdf::core::Rotation r,
+                         float view_w_pt, float view_h_pt) noexcept {
+    return hit_view_rect(h, r, view_w_pt, view_h_pt).x;
+}
+inline float hit_right_pt(const litepdf::core::SearchSession::Hit& h, litepdf::core::Rotation r,
+                          float view_w_pt, float view_h_pt) noexcept {
+    const litepdf::core::ViewRect v = hit_view_rect(h, r, view_w_pt, view_h_pt);
+    return v.x + v.w;
+}
+
 // The canvas's single pending-anchor slot. Nothing outside PdfCanvas owns one.
 class AnchorSlot {
 public:

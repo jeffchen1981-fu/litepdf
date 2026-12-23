@@ -397,3 +397,67 @@ TEST_CASE("PageCache L1 retain pins L1 to the kept keys until released (#159)",
     }
     fz_drop_context(ctx);
 }
+
+// (#167) set_l1_capacity: the two-column strip raises the entry cap to 10 and
+// a switch back lowers it to 5 with pages still cached (spec 4.5, D5).
+namespace {
+void put_pages(litepdf::core::PageCache& cache, fz_context* ctx, int first, int last) {
+    for (int p = first; p <= last; ++p) {
+        fz_pixmap* pix = fz_new_pixmap(ctx, fz_device_rgb(ctx), 10, 10, nullptr, 0);
+        cache.put_pixmap(p, 1.0f, /*invert=*/false, pix);
+    }
+}
+}  // namespace
+
+TEST_CASE("PageCache L1 set_l1_capacity shrinks from the LRU tail (#167)", "[core][cache][l1]") {
+    litepdf::core::Document doc;
+    REQUIRE_FALSE(doc.open("tests/fixtures/simple.pdf").has_value());
+    fz_context* ctx = doc.clone_context();
+    REQUIRE(ctx);
+    {
+        litepdf::core::PageCache cache(5, 0, ctx);
+        put_pages(cache, ctx, 0, 4);
+        fz_pixmap* got = cache.get_pixmap(0, 1.0f);  // promotes page 0
+        REQUIRE(got);
+        fz_drop_pixmap(ctx, got);
+
+        cache.set_l1_capacity(2);
+        CHECK(cache.l1_size() == 2);
+        CHECK(cache.l1_contains(0, 1.0f, false));
+        CHECK(cache.l1_contains(4, 1.0f, false));
+        CHECK_FALSE(cache.l1_contains(1, 1.0f, false));
+        CHECK_FALSE(cache.l1_contains(2, 1.0f, false));
+        CHECK_FALSE(cache.l1_contains(3, 1.0f, false));
+    }
+    fz_drop_context(ctx);
+}
+
+TEST_CASE("PageCache L1 set_l1_capacity grows (#167)", "[core][cache][l1]") {
+    litepdf::core::Document doc;
+    REQUIRE_FALSE(doc.open("tests/fixtures/simple.pdf").has_value());
+    fz_context* ctx = doc.clone_context();
+    REQUIRE(ctx);
+    {
+        litepdf::core::PageCache cache(2, 0, ctx);
+        cache.set_l1_capacity(4);
+        put_pages(cache, ctx, 0, 3);
+        CHECK(cache.l1_size() == 4);
+    }
+    fz_drop_context(ctx);
+}
+
+TEST_CASE("PageCache L1 set_l1_capacity zero caches nothing (#167)", "[core][cache][l1]") {
+    litepdf::core::Document doc;
+    REQUIRE_FALSE(doc.open("tests/fixtures/simple.pdf").has_value());
+    fz_context* ctx = doc.clone_context();
+    REQUIRE(ctx);
+    {
+        litepdf::core::PageCache cache(5, 0, ctx);
+        put_pages(cache, ctx, 0, 1);
+        cache.set_l1_capacity(0);
+        CHECK(cache.l1_size() == 0);
+        put_pages(cache, ctx, 2, 2);
+        CHECK(cache.l1_size() == 0);
+    }
+    fz_drop_context(ctx);
+}

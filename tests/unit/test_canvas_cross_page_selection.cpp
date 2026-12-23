@@ -725,7 +725,7 @@ TEST_CASE("PdfCanvas a strip selection carried to single page paints the shown p
     rig.canvas().strip_navigate(4);
 
     rig.view().set_continuous(false);
-    rig.canvas().switch_layout(LayoutKind::PagedSingle, true);
+    rig.canvas().switch_layout(LayoutKind::PagedSingle, 1, true);
     rig.kick(4);
     rig.land_left();
 
@@ -743,7 +743,7 @@ TEST_CASE("PdfCanvas a strip selection carried to the spread paints nothing",
 
     rig.view().set_continuous(false);
     rig.view().set_dual_page(true);
-    rig.canvas().switch_layout(LayoutKind::PagedSpread, true);
+    rig.canvas().switch_layout(LayoutKind::PagedSpread, 1, true);
     rig.kick(4);
     rig.land_both();
 
@@ -1363,7 +1363,7 @@ TEST_CASE("PdfCanvas auto-scroll stops on a layout switch", "[ui][canvas][select
     arm_below(rig);
 
     rig.view().set_continuous(false);
-    rig.canvas().switch_layout(LayoutKind::PagedSingle, true);
+    rig.canvas().switch_layout(LayoutKind::PagedSingle, 1, true);
     CHECK_FALSE(Access::auto_scroll_running(c));
 }
 

@@ -84,6 +84,13 @@ public:
         return page_;
     }
 
+    // #167: the two-column strip derives its page itself (from on-screen
+    // areas); a pin keeps its page exactly as in recompute().
+    int recompute_to(int derived) noexcept {
+        if (!pinned_) page_ = derived;
+        return page_;
+    }
+
     int current() const noexcept { return page_; }
     bool pinned() const noexcept { return pinned_; }
 

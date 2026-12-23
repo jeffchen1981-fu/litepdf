@@ -221,7 +221,7 @@ TEST_CASE("PdfCanvas whole document extraction survives a layout switch a zoom a
     const std::uint64_t gen = rig.view().selection_generation();
 
     rig.view().set_continuous(false);
-    rig.canvas().switch_layout(LayoutKind::PagedSingle, true);
+    rig.canvas().switch_layout(LayoutKind::PagedSingle, 1, true);
     rig.view().set_zoom_pct(1.5f);
     rig.view().rotate_cw();
     rig.canvas().set_view(&second);

@@ -207,6 +207,10 @@ public:
     // paged single <-> spread toggle through set_dual_page keeps it right.
     LayoutKind layout() const noexcept;
 
+    // #167: the strip's column count, 2 for the two-column strip, else 1.
+    // Written only by switch_layout.
+    int strip_columns() const noexcept;
+
     // The layout-switch reset of spec 3.4, for a switch into or out of the strip
     // (a paged single <-> spread switch keeps set_dual_page). Cancels any live
     // gesture first (without committing it), then the old layout's work, drops
@@ -224,7 +228,10 @@ public:
     // (after / before) and applied -- into the strip by building its layout
     // here. False (a tab switch) skips both: the incoming tab restores its own
     // position with its TabSwitch kick (spec 7.4).
-    void switch_layout(LayoutKind next, bool carry_position);
+    // `columns` (#167 spec 4.1): 2 lays a Strip out in two columns; anything
+    // else, or any other layout, stores 1. It is stored before the strip view is
+    // rebuilt.
+    void switch_layout(LayoutKind next, int columns, bool carry_position);
 
     // The strip's per-tab state for MainWindow's outgoing tab snapshot (spec
     // 7.4): StripViewport::save() while the strip is shown and laid out, else

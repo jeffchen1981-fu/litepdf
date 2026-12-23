@@ -405,6 +405,9 @@ public:
     // the byte budget. The strip scheduler reads them so prefetch only fills
     // what L1 can hold beside the visible pages (spec 5.2).
     [[nodiscard]] std::size_t l1_capacity() const noexcept;
+    // (#167) Changes the entry cap that l1_capacity() reports and the cache
+    // enforces (PageCache::set_l1_capacity): 10 in a two-column strip, else 5.
+    void set_l1_capacity(std::size_t n);
     [[nodiscard]] std::size_t l1_budget_bytes() const noexcept;
 
     // UI thread's own fz_context clone (D3). Stays valid for the

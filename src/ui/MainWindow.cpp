@@ -1118,7 +1118,7 @@ void MainWindow::apply_effective_layout(litepdf::core::Tab* tab, bool carry_posi
     const bool strip_involved = target == litepdf::ui::LayoutKind::Strip ||
                                 current == litepdf::ui::LayoutKind::Strip;
     if (strip_involved && target != current) {
-        canvas_->switch_layout(target, carry_position);
+        canvas_->switch_layout(target, 1, carry_position);  // #167 PR 3 wires 2
     } else {
         // Paged single <-> spread: today's path (spec deviation 2).
         canvas_->set_dual_page(target == litepdf::ui::LayoutKind::PagedSpread);

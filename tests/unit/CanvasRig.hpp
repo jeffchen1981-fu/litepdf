@@ -30,6 +30,7 @@
 #include "core/Document.hpp"
 #include "core/DocumentView.hpp"
 #include "ui/PdfCanvas.hpp"
+#include "ui/detail/EffectiveLayout.hpp"
 #include "ui/PdfCanvasImpl.hpp"
 #include "ui/PdfCanvasLayout.hpp"
 #include "search_test_kit.hpp"
@@ -135,10 +136,25 @@ struct PdfCanvasTestAccess {
     static StripPageRect strip_page_rect(const PdfCanvas& c, int page) {
         return c.impl_->strip_view.page_rect(page);
     }
+    // #167: the two-column strip's readers.
+    static std::vector<int> strip_on_screen(const PdfCanvas& c) {
+        return c.impl_->strip_view.on_screen();
+    }
+    static double strip_viewport_w(const PdfCanvas& c) { return c.impl_->strip_view.viewport_w(); }
+    static double strip_viewport_h(const PdfCanvas& c) { return c.impl_->strip_view.viewport_h(); }
+    static int strip_current_page(const PdfCanvas& c) {
+        return c.impl_->strip_view.current_page();
+    }
+    static double strip_pan_x(const PdfCanvas& c) { return c.impl_->strip_view.pan_x_eff(); }
     // A strip page's render state: None when the page has no slot.
     static PageStateKind strip_slot_kind(const PdfCanvas& c, int page) {
         const PageSlot* s = c.impl_->strip_set.state.slot(page);
         return s ? s->kind : PageStateKind::None;
+    }
+    // (#167) A strip page's slot, copied; a default (None) slot when it has none.
+    static PageSlot strip_slot(const PdfCanvas& c, int page) {
+        const PageSlot* s = c.impl_->strip_set.state.slot(page);
+        return s ? *s : PageSlot{};
     }
     // Ready at the view's current render scale and polarity.
     static bool strip_slot_fresh(const PdfCanvas& c, int page) {
@@ -406,7 +422,18 @@ public:
     void enter_strip() {
         view_.set_dual_page(false);
         view_.set_continuous(true);
-        canvas_->switch_layout(LayoutKind::Strip, true);
+        canvas_->switch_layout(LayoutKind::Strip, 1, true);
+        strip_kick(KickReason::Layout);
+    }
+
+    // (#167) Two-page and continuous both on: the two-column strip, with its L1
+    // cap, then the kick. No MainWindow wiring yet (PR 3), so the view's
+    // dual_page stays on and its text prefetch off.
+    void enter_two_column_strip() {
+        view_.set_dual_page(true);
+        view_.set_continuous(true);
+        view_.set_l1_capacity(litepdf::ui::l1_capacity_for({LayoutKind::Strip, 2}));
+        canvas_->switch_layout(LayoutKind::Strip, 2, true);
         strip_kick(KickReason::Layout);
     }
 
@@ -568,13 +595,13 @@ inline bool overlay_has(PdfCanvas& canvas, int page) {
 inline void enter_spread(Rig& rig) {
     rig.view().set_continuous(false);
     rig.view().set_dual_page(true);
-    rig.canvas().switch_layout(LayoutKind::PagedSpread, true);
+    rig.canvas().switch_layout(LayoutKind::PagedSpread, 1, true);
 }
 
 inline void leave_spread(Rig& rig) {
     rig.view().set_dual_page(false);
     rig.view().set_continuous(true);
-    rig.canvas().switch_layout(LayoutKind::Strip, true);
+    rig.canvas().switch_layout(LayoutKind::Strip, 1, true);
 }
 
 // A reader in the strip, `offset` DIPs into `page`, turns two-page on.
