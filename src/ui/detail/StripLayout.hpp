@@ -24,6 +24,10 @@
 // points; `zoom_pct` is the scale factor applied to them, so 1.0 maps 1 pt to
 // 1 DIP and 8.0 is 800 %. The gap is in DIPs and does not scale with zoom.
 //
+// ROWS (#167 spec §4.2). The prefix sums run over rows, not pages. A row's top
+// is the top of every page in it, and its height is its tallest page's. With
+// one page per row, every number is the #55 one bit for bit.
+//
 // All prefix sums are built once in the constructor, so every query is O(1) or
 // a binary search. Pages are 0-indexed.
 
@@ -77,46 +81,59 @@ class StripLayout {
 public:
     StripLayout() = default;
 
-    StripLayout(std::vector<StripPageSize> sizes, double zoom_pct)
-        : sizes_(std::move(sizes)), zoom_(zoom_pct) {
-        tops_.reserve(sizes_.size());
-        double y = kStripGapDip;
-        for (const StripPageSize& s : sizes_) {
-            tops_.push_back(y);
-            y += s.h_pt * zoom_ + kStripGapDip;
-        }
-        total_ = sizes_.empty() ? 0.0 : y;
+    // `columns` is 1 or 2; anything else is treated as 1. In two columns row 0
+    // is page 0 alone (the cover) and row r >= 1 holds pages 2r-1 and 2r, the
+    // second absent for an odd tail: the pairs of dual_page_compute_left/_right
+    // (#167 spec §4.2).
+    StripLayout(std::vector<StripPageSize> sizes, double zoom_pct, int columns = 1)
+        : sizes_(std::move(sizes)), zoom_(zoom_pct), columns_(columns == 2 ? 2 : 1) {
+        build_rows();
     }
 
     int page_count() const noexcept { return static_cast<int>(sizes_.size()); }
     double zoom_pct() const noexcept { return zoom_; }
+    int columns() const noexcept { return columns_; }
+
+    int row_count() const noexcept { return static_cast<int>(row_first_.size()); }
+
+    // The row that holds page i.
+    int row_of(int page) const {
+        if (columns_ == 1) return page;
+        return page == 0 ? 0 : (page + 1) / 2;
+    }
+
+    // The pages of row r, inclusive; a cover row or an odd tail is {p, p}.
+    StripRange row_pages(int row) const { return {row_first_[idx(row)], row_last_page(row)}; }
+
+    // The height of row r: its tallest page's.
+    double row_height(int row) const { return row_h_[idx(row)]; }
 
     double width(int i) const { return sizes_[idx(i)].w_pt * zoom_; }
     double height(int i) const { return sizes_[idx(i)].h_pt * zoom_; }
 
-    // G + sum over j < i of (h_j + G).
-    double top(int i) const { return tops_[idx(i)]; }
+    // The top of page i's row: G + sum over the rows above of (row height + G).
+    double top(int i) const { return row_tops_[idx(row_of(i))]; }
 
     // Where navigating to page i puts the viewport: the top of the gap above it.
     double anchor(int i) const { return top(i) - kStripGapDip; }
 
-    // G + sum of (h_j + G); 0 for a document with no pages.
+    // G + sum of (row height + G); 0 for a document with no pages.
     double total_height() const noexcept { return total_; }
 
-    // Pages whose [top, top + h) intersects [y0, y1).
+    // Pages of the rows whose [top, top + row height) intersects [y0, y1).
     StripRange visible(double y0, double y1) const {
         if (sizes_.empty() || !(y0 < y1)) return {};
-        // First page whose bottom lies below y0: the last page starting at or
+        // First row whose bottom lies below y0: the last row starting at or
         // above y0, unless that one ends first, in which case the next.
         const int after = static_cast<int>(
-            std::upper_bound(tops_.begin(), tops_.end(), y0) - tops_.begin());
+            std::upper_bound(row_tops_.begin(), row_tops_.end(), y0) - row_tops_.begin());
         int first = after;
-        if (after > 0 && bottom(after - 1) > y0) first = after - 1;
-        // Last page whose top lies above y1.
+        if (after > 0 && row_bottom(after - 1) > y0) first = after - 1;
+        // Last row whose top lies above y1.
         const int last = static_cast<int>(
-            std::lower_bound(tops_.begin(), tops_.end(), y1) - tops_.begin()) - 1;
+            std::lower_bound(row_tops_.begin(), row_tops_.end(), y1) - row_tops_.begin()) - 1;
         if (first > last) return {};
-        return {first, last};
+        return {row_first_[idx(first)], row_last_page(last)};
     }
 
     // The widest page in r, 0 when r is empty.
@@ -139,20 +156,20 @@ public:
         if (!(y < total_)) y = std::nextafter(total_, 0.0);
 
         const int after = static_cast<int>(
-            std::upper_bound(tops_.begin(), tops_.end(), y) - tops_.begin());
-        if (after == 0) {                       // the gap above page 0
+            std::upper_bound(row_tops_.begin(), row_tops_.end(), y) - row_tops_.begin());
+        if (after == 0) {                       // the gap above the first row
             pos.fraction = y / kStripGapDip;
             return pos;
         }
-        const int p = after - 1;
-        const double t = tops_[static_cast<std::size_t>(p)];
-        const double h = height(p);
+        const int r = after - 1;
+        const double t = row_tops_[idx(r)];
+        const double h = row_h_[idx(r)];
         if (y < t + h) {
             pos.kind = StripPos::Kind::InPage;
-            pos.page = p;
+            pos.page = row_tallest_[idx(r)];
             pos.fraction = (y - t) / h;         // y < t + h, so h > 0 here
         } else {
-            pos.page = p;                       // the gap below page p
+            pos.page = row_last_page(r);        // the gap below row r
             pos.fraction = (y - (t + h)) / kStripGapDip;
         }
         return pos;
@@ -160,19 +177,62 @@ public:
 
     // The document y of a position; the exact inverse of position_at.
     double y_of(const StripPos& p) const {
-        if (p.kind == StripPos::Kind::InPage)
-            return top(p.page) + p.fraction * height(p.page);
+        if (p.kind == StripPos::Kind::InPage) {
+            const int r = row_of(p.page);
+            return row_tops_[idx(r)] + p.fraction * row_h_[idx(r)];
+        }
         if (p.page < 0) return p.fraction * kStripGapDip;
-        return bottom(p.page) + p.fraction * kStripGapDip;
+        return row_bottom(row_of(p.page)) + p.fraction * kStripGapDip;
     }
 
 private:
     static std::size_t idx(int i) { return static_cast<std::size_t>(i); }
-    double bottom(int i) const { return top(i) + height(i); }
+
+    int row_last_page(int r) const {
+        return r + 1 < static_cast<int>(row_first_.size()) ? row_first_[idx(r + 1)] - 1
+                                                           : page_count() - 1;
+    }
+    double row_bottom(int r) const { return row_tops_[idx(r)] + row_h_[idx(r)]; }
+
+    // spec §4.2: a row's height is its tallest page's (ties to the lower
+    // index), the max started from the row's first page (so a one-page row
+    // passes through unchanged), and the running sum adds (row height + G) as
+    // one term, exactly as #55's `y += h * zoom + G` did: one column stays
+    // bit-identical.
+    void build_rows() {
+        const int n = page_count();
+        row_first_.reserve(sizes_.size());
+        row_tallest_.reserve(sizes_.size());
+        row_tops_.reserve(sizes_.size());
+        row_h_.reserve(sizes_.size());
+        double y = kStripGapDip;
+        for (int first = 0; first < n;) {
+            const int last = (columns_ == 1 || first == 0) ? first : std::min(first + 1, n - 1);
+            int tallest = first;
+            double h = height(first);
+            for (int p = first + 1; p <= last; ++p) {
+                if (height(p) > h) {
+                    h = height(p);
+                    tallest = p;
+                }
+            }
+            row_first_.push_back(first);
+            row_tallest_.push_back(tallest);
+            row_tops_.push_back(y);
+            row_h_.push_back(h);
+            y += h + kStripGapDip;
+            first = last + 1;
+        }
+        total_ = sizes_.empty() ? 0.0 : y;
+    }
 
     std::vector<StripPageSize> sizes_;
-    std::vector<double> tops_;
+    std::vector<int> row_first_;     // first page of each row
+    std::vector<int> row_tallest_;   // the page position_at names inside the row
+    std::vector<double> row_tops_;
+    std::vector<double> row_h_;
     double zoom_ = 1.0;
+    int columns_ = 1;
     double total_ = 0.0;
 };
 

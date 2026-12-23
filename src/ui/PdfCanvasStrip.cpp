@@ -154,7 +154,7 @@ void PageBitmapSet::clear() {
     Submitter release_only(*this, nullptr, nullptr, 0);
     state.clear(release_only);
     bitmaps.clear();
-    previous_visible = StripRange{};
+    previous_visible = StripPageSet{};
     last_scale  = 0;
     last_invert = false;
 }
@@ -682,11 +682,16 @@ void PdfCanvas::strip_reschedule() {
     }
 
     const std::vector<litepdf::core::PageSize>& sizes = v->page_sizes();
+    // #167 PR 1: the viewport still gives ranges; the scheduler takes sets and
+    // the #55 travel rule, so every one-column plan is unchanged.
+    const StripRange v_range = sv.visible();
+    const StripRange p_range = sv.prefetch();
     ScheduleInput in;
-    in.visible         = sv.visible();
+    in.visible         = to_set(v_range);
     in.visible_by_area = sv.visible_by_area();
-    in.prefetch        = sv.prefetch();
-    in.retain          = sv.retain();
+    in.prefetch        = to_set(p_range);
+    in.retain          = to_set(sv.retain());
+    in.travel          = inferred_travel(v_range, p_range);
     in.scale           = scale;
     in.invert          = invert;
     // spec 5.2 / #49: L1's real limits, read from the view.
@@ -697,8 +702,7 @@ void PdfCanvas::strip_reschedule() {
         const auto& s = sizes[static_cast<std::size_t>(page)];
         return litepdf::core::estimated_pixmap_bytes(s.width_pt, s.height_pt, scale);
     };
-    in.previous_first_visible = set.previous_visible.first;
-    in.previous_last_visible  = set.previous_visible.last;
+    in.previous_visible = set.previous_visible;
 
     PageBitmapSet::Submitter sub(set, v, hwnd_, impl_->view_epoch);
     set.state.run_pass(in, sub);
