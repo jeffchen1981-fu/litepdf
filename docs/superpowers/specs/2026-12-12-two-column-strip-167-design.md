@@ -355,8 +355,10 @@ horizontal input (Shift or tilt wheel, ←/→, horizontal drag) that leaves the
 Crossing the spine changes the current page once per crossing: one observer call, no text drop
 (§4.10). A zoom relayout (`relayout`, `StripViewport.hpp:78-86`) or a viewport resize
 (`set_viewport`, `:89-93`) is neither input; in two columns, after either, a pinned page outside
-`on_screen()` gets the horizontal step below (`bring_page_on_screen_x`), and if it is still outside
-(vertically gone after a resize), the pin ends.
+`on_screen()` gets the horizontal step below (`bring_page_on_screen_x`) if its rect still meets
+`[0, vp_h)`; if it does not (vertically gone after a resize), the pin ends and the pan is kept, since
+panning to an unreachable page can slide the pages still in view off screen. A zero-size viewport
+(a minimised window) changes neither.
 
 **Navigation brings its page on screen horizontally.** In two columns every path that pins a page
 also pans x so that page is on screen: `StripViewport::navigate` (Ctrl+G, the page box,

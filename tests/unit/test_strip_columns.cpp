@@ -425,3 +425,34 @@ TEST_CASE("StripColumns: a zero-size viewport keeps the pin and the pan", "[ui][
     CHECK(v.pan_x_eff() == -608);
     CHECK(v.current_page() == 2);
 }
+
+// PR 2 merge gate (Codex): the pinned page is out of reach vertically, so no pan
+// can bring it back. Panning to it anyway slid the cover, the only page still in
+// view, off screen.
+TEST_CASE("StripColumns: a pin lost vertically leaves the pan alone", "[ui][strip]") {
+    StripViewport v = make2({{600, 400}, {600, 200}, {600, 200}}, 500, 600);
+    v.key(StripKey::End);
+    REQUIRE(v.pan_x_eff() == -608);
+    v.pan_x_by(200);
+    REQUIRE(v.pinned());
+    REQUIRE(contains(v.on_screen(), 0));
+    v.set_viewport(500, 300);   // the last row now starts at viewport y 400
+    CHECK_FALSE(v.pinned());
+    CHECK(v.pan_x_eff() == -408);
+    CHECK(v.on_screen() == std::vector<int>{0});
+}
+
+// PR 2 merge gate (Codex): [0, vp_w) is empty at zero width, so a page that
+// straddles x = 0 is not on screen and nothing is rendered or prefetched.
+TEST_CASE("StripColumns: a zero-width viewport has nothing on screen", "[ui][strip]") {
+    StripViewport v = make2(same(7, 600, 400), 500, 400);
+    v.navigate(2);
+    v.pan_x_by(300);
+    REQUIRE(v.page_rect(1).x == -308);
+    v.set_viewport(0, 400);
+    REQUIRE(v.page_rect(1).x < 0);
+    REQUIRE(v.page_rect(1).x + v.page_rect(1).w > 0);
+    CHECK(v.on_screen().empty());
+    CHECK(v.schedule_sets().visible.pages.empty());
+    CHECK(v.schedule_sets().prefetch.pages.empty());
+}

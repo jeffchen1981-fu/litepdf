@@ -298,7 +298,7 @@ public:
             const double t = layout_.top(p);
             if (!(t < b1 && t + layout_.height(p) > b0)) continue;   // per page, not per row
             const StripPageRect r = page_rect(p);
-            if (!(r.x < vp_w_ && r.x + r.w > 0) || s.visible.contains(p)) continue;
+            if (!meets_viewport_x(r) || s.visible.contains(p)) continue;
             s.prefetch.pages.push_back(p);
         }
         const StripRange keep = retain();
@@ -369,7 +369,7 @@ public:
         for (int p = v.first; p <= v.last; ++p) {
             if (columns_ == 2) {
                 const StripPageRect r = page_rect(p);
-                if (!(r.x < vp_w_ && r.x + r.w > 0 && r.y < vp_h_ && r.y + r.h > 0)) continue;
+                if (!meets_viewport_x(r) || !meets_viewport_y(r)) continue;
             }
             out.push_back(p);
         }
@@ -477,13 +477,23 @@ private:
         return w > 0 && h > 0 ? w * h : 0.0;
     }
 
+    // The rect against the half-open bands [0, vp_w) and [0, vp_h). A band of no
+    // size is empty: a page that straddles 0 does not meet it.
+    bool meets_viewport_x(const StripPageRect& r) const noexcept {
+        return vp_w_ > 0 && r.x < vp_w_ && r.x + r.w > 0;
+    }
+    bool meets_viewport_y(const StripPageRect& r) const noexcept {
+        return vp_h_ > 0 && r.y < vp_h_ && r.y + r.h > 0;
+    }
+
     bool is_on_screen(int page) const {
         const std::vector<int> on = on_screen();
         return std::binary_search(on.begin(), on.end(), page);
     }
 
     // relayout and set_viewport, two columns: a pinned page that left the screen
-    // is panned back; when no pan brings it (it is above or below), the pin ends.
+    // is panned back. One that is above or below the viewport is out of any pan's
+    // reach: the pin ends and the pan stays, so what is still in view stays there.
     // A zero-size viewport (a minimised window) shows nothing, so it proves
     // nothing about the pinned page: the pin and the pan wait for a real size.
     void keep_pin_on_screen() {
@@ -491,8 +501,10 @@ private:
         if (vp_w_ <= 0 || vp_h_ <= 0) return;
         const int page = tracker_.current();
         if (is_on_screen(page)) return;
-        bring_page_on_screen_x(page);
-        if (!is_on_screen(page)) tracker_.scroll_input();
+        if (meets_viewport_y(page_rect(page)))
+            bring_page_on_screen_x(page);
+        else
+            tracker_.scroll_input();
     }
 
     // What the horizontal pan clamps against: the widest page of visible() in
