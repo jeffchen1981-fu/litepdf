@@ -370,34 +370,56 @@ public:
 
     // --- #52: text selection ---
 
-    // Select every character on the current page (Edit > Select All). No-op in
-    // two-page spread mode (spec §1) or on a page with no text -- which leaves
-    // any existing selection alone.
+    // Edit > Select All (#258 D3). In the strip it selects the whole document:
+    // a `whole` selection of [0, page_count() - 1], the current page built at
+    // once (D6), every other page left to the background extractor, then one
+    // drain_extraction (D12), which clears it at once for a one-page document
+    // with no text. A text-less current page still selects the document (R8).
+    // In single page it selects the current page, and is a no-op on a page with
+    // no text -- which leaves any existing selection alone. No-op in two-page
+    // spread mode (spec §1), and when the committed selection is already
+    // `whole` over the same range (D4: a second Ctrl+A restarts nothing).
     void select_all();
 
     // Whether select_all would act: the enable state of Edit > Select All,
     // which must match the dispatch exactly (see MainWindow's WM_INITMENUPOPUP).
-    // Does not look at the page's text: on a page with none the item stays
-    // enabled and select_all does nothing -- the safe direction, since a
-    // grayed item would swallow Ctrl+A.
+    // Does not look at any page's text: in the strip the document is selected
+    // whatever the current page holds (#258 D3); in single page, on a page with
+    // none the item stays enabled and select_all does nothing -- the safe
+    // direction, since a grayed item would swallow Ctrl+A.
     bool can_select_all() const;
 
-    // Put the painted selection on the clipboard (Edit > Copy): a live drag's,
-    // else the active view's. Touches the clipboard not at all when there is no
-    // selection.
-    void copy_selection_to_clipboard() const;
+    // #258 D9: after a drain_extraction of the ACTIVE view inserted `pages`
+    // (and `cleared` says whether it cleared the selection), invalidate when the
+    // change shows: always when cleared (the old highlight must go, R6,
+    // wherever its pages are), else when a page is on screen -- in the strip,
+    // inside the visible range; paged, the current page (a spread paints no
+    // selection, #168 D14). Returns whether it invalidated. False for pages when
+    // the strip is not laid out.
+    bool on_selection_drained(const std::vector<int>& pages, bool cleared);
 
-    // Whether a live drag selection exists -- the one copy_selection_to_clipboard
-    // prefers. Part of Edit > Copy's enable state, which must match the dispatch.
+    // The live drag's copy text, as selection_copy_text builds it (#168 spec 3.4): a
+    // stale gesture's range, which outgrew the committed selection. nullopt when there
+    // is no live selection. May throw std::bad_alloc; the caller catches (#258 D13).
+    std::optional<std::string> live_copy_text() const;
+
+    // Whether a live drag selection exists -- the one live_copy_text prefers. Part of
+    // Edit > Copy's enable state, which must match the dispatch.
     bool has_live_selection() const noexcept;
 
 private:
     friend struct PdfCanvasTestAccess;   // tests/unit/CanvasRig.hpp
 
-    // The text Edit > Copy puts on the clipboard (#168, spec §3.4): a live
-    // drag's, else the active view's committed selection, else "". Apart from
-    // the clipboard, so tests can assert it without touching the user's.
+    // The text Copy would put on the clipboard for a complete selection (#168, spec
+    // 3.4): a live drag's, else the active view's committed selection, else "". Kept
+    // for tests (no production caller), apart from the clipboard. For an incomplete
+    // whole-document selection it returns a partial join. Edit > Copy itself goes
+    // through live_copy_text + begin_copy (ExtractionDrain), which waits (#258).
     std::string selection_copy_text() const;
+
+    // #258 D7: the strip pages on screen, visible().first .. last, which the
+    // extractor sweeps first. Empty when the strip is not shown or not laid out.
+    std::vector<int> strip_visible_pages() const;
 
     static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
     static void register_class_once(HINSTANCE hInstance);

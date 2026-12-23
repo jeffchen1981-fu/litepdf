@@ -100,6 +100,7 @@ target_sources(litepdf_unit_tests PRIVATE
     unit/test_document_selection.cpp   # #52 Task 6
     unit/test_selection_range.cpp      # #168
     unit/test_selection_extractor.cpp  # #258
+    unit/test_pending_copy.cpp         # #258
     unit/test_selection_drag.cpp       # #52 Task 8
     unit/test_hit_overlay.cpp          # #135 skip repaints that redraw the same hits
     unit/test_post_coalescer.cpp       # #135 at most one queued search update
@@ -138,6 +139,7 @@ target_sources(litepdf_unit_tests PRIVATE
     unit/test_canvas_rotation.cpp      # #53
     unit/test_canvas_cross_page_selection.cpp   # #168
     unit/test_canvas_two_column_strip.cpp  # #167 PR 2
+    unit/test_canvas_whole_select_all.cpp       # #258 PR 2
     unit/test_view_rotation.cpp        # #53 Task 2
     unit/test_priority_gate.cpp        # #229 priority gate
     unit/test_document_gate.cpp        # #229 Document gate
@@ -148,6 +150,8 @@ target_sources(litepdf_unit_tests PRIVATE
     "${CMAKE_SOURCE_DIR}/src/ui/ColdStartTimer.cpp"
     "${CMAKE_SOURCE_DIR}/src/ui/PdfCanvas.cpp"
     "${CMAKE_SOURCE_DIR}/src/ui/PdfCanvasStrip.cpp"
+    "${CMAKE_SOURCE_DIR}/src/ui/PendingCopy.cpp"
+    "${CMAKE_SOURCE_DIR}/src/ui/detail/ExtractionDrain.cpp"
     # The CLI helpers under test are compiled straight into the test binary
     # (they are not part of litepdf_core). All are MuPDF-header-free and
     # resolve their fz_* calls through the litepdf::mupdf dependency that

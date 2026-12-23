@@ -9,6 +9,7 @@
 #include "ui/Clipboard.hpp"
 #include "ui/PdfCanvasImpl.hpp"
 #include "ui/PdfCanvasLayout.hpp"
+#include "ui/detail/ExtractionDrain.hpp"
 #include "ui/detail/HitOverlay.hpp"
 #include "ui/detail/ViewportMath.hpp"
 #include "ui/detail/SelectionDrag.hpp"
@@ -799,8 +800,9 @@ const litepdf::core::TextSelection* PdfCanvas::painted_selection() const noexcep
 }
 
 bool PdfCanvas::can_select_all() const {
-    // #55, spec 7.1: in the strip, Select All selects the current page (the
-    // derived or pinned one), under the same gesture rule as below.
+    // #258 D3: in the strip, Select All selects the whole document (built from
+    // the derived or pinned current page), under the same gesture rule as below.
+    // strip_active() also means laid out, so page_count() > 0 there.
     if (layout() == LayoutKind::Strip) {
         if (!strip_active()) return false;
     } else if (!impl_ || !impl_->view || impl_->dual_page) {
@@ -817,22 +819,100 @@ bool PdfCanvas::can_select_all() const {
 void PdfCanvas::select_all() {
     if (!can_select_all()) return;
     cancel_stale_gesture();
-    const int page = impl_->view->current_page();
-    const auto text = impl_->view->text_for(page);
-    litepdf::core::SelPoint first, last;
-    if (!text.full_range(first, last)) return;
+    litepdf::core::DocumentView* const view = impl_->view;
+    const bool strip = layout() == LayoutKind::Strip;
+    const int  page  = view->current_page();
 
-    // #168 D13, #258 D2/D3: a whole selection of the current page -- default
-    // points on both ends, which nothing reads; the one span comes from the
-    // range builder. The strip still builds only the current page until PR 2.
+    // #258 D3: the strip selects the document, single page the current page.
+    int lo = page;
+    int hi = page;
+    if (strip) {
+        const int count = view->page_count();
+        if (count <= 0) return;   // extent.page would be -1
+        lo = 0;
+        hi = count - 1;
+    }
+    // D4: a second Ctrl+A over the same range restarts nothing. Keyed on the
+    // range, not the flag: single page uses `whole` too, and Ctrl+A on another
+    // page must still reselect.
+    if (const auto& committed = view->selection();
+        committed && committed->whole && committed->lo_page() == lo &&
+        committed->hi_page() == hi) {
+        return;
+    }
+
+    // D6: the current page is built at once. Single page keeps its early return
+    // for a page with no text; the strip does not (R8): other pages may hold
+    // text, and this page gets an empty span.
+    const auto text = view->text_for(page);
+    if (!strip) {
+        litepdf::core::SelPoint first, last;
+        if (!text.full_range(first, last)) return;
+    }
+
+    // #168 D13, #258 D2: default points on both ends, which nothing reads; the
+    // one span comes from the range builder.
     litepdf::core::TextSelection sel;
-    sel.anchor = {page, {}};
-    sel.extent = {page, {}};
+    sel.anchor = {lo, {}};
+    sel.extent = {hi, {}};
     sel.mode   = litepdf::core::SelectMode::Chars;
     sel.whole  = true;
-    sel.spans[page] = page_span(sel, page, text, true);
-    impl_->view->set_selection(std::move(sel));
+    std::vector<int> visible;
+    try {
+        sel.spans[page] = page_span(sel, page, text, true);
+        // Before anything is committed, so running out here changes nothing.
+        if (strip) visible = strip_visible_pages();
+    } catch (const std::bad_alloc&) {
+        return;
+    }
+    view->set_selection(std::move(sel));   // bumps the generation, cancels extraction
+
+    if (strip) {
+        try {
+            view->start_extraction(page, visible);
+        } catch (...) {
+            // A throw before the extractor took the work (its discard, or a mutex's
+            // std::system_error) would leave an incomplete whole selection nothing
+            // extracts. Clearing bumps the generation and cancels what was queued.
+            view->clear_selection();
+            if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+            return;
+        }
+    }
+    // D6/D12: the completion step once, right after the build. A one-page
+    // document has nothing to extract, so no "spans landed" message would ever
+    // come to clear a text-less selection.
+    drain_extraction(*view, nullptr, GetTickCount64());
     if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+bool PdfCanvas::on_selection_drained(const std::vector<int>& pages, bool cleared) {
+    if (!impl_) return false;
+    bool shown = cleared;   // R6: the old highlight must go, wherever its pages are
+    if (!shown && impl_->view) {
+        if (layout() == LayoutKind::Strip) {
+            if (strip_active()) {
+                const auto vis = impl_->strip_view.visible();
+                shown = std::any_of(pages.begin(), pages.end(),
+                                    [&vis](int p) { return vis.contains(p); });
+            }
+        } else {
+            const int current = impl_->view->current_page();
+            shown = std::find(pages.begin(), pages.end(), current) != pages.end();
+        }
+    }
+    if (shown && hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+    return shown;
+}
+
+std::vector<int> PdfCanvas::strip_visible_pages() const {
+    std::vector<int> out;
+    if (!strip_active()) return out;
+    const auto vis = impl_->strip_view.visible();
+    if (vis.empty()) return out;
+    out.reserve(static_cast<std::size_t>(vis.last - vis.first + 1));
+    for (int p = vis.first; p <= vis.last; ++p) out.push_back(p);
+    return out;
 }
 
 std::string PdfCanvas::selection_copy_text() const {
@@ -853,11 +933,9 @@ std::string PdfCanvas::selection_copy_text() const {
     return {};
 }
 
-void PdfCanvas::copy_selection_to_clipboard() const {
-    if (!impl_ || !impl_->view || !hwnd_) return;
-    const std::string text = selection_copy_text();
-    if (text.empty()) return;
-    set_clipboard_text(hwnd_, text);
+std::optional<std::string> PdfCanvas::live_copy_text() const {
+    if (!impl_ || !impl_->view || !has_live_selection()) return std::nullopt;
+    return litepdf::core::join_text(live_with_end_text());
 }
 
 bool PdfCanvas::has_live_selection() const noexcept {

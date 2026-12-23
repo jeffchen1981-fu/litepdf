@@ -33,6 +33,7 @@
 #include "ui/detail/EffectiveLayout.hpp"
 #include "ui/PdfCanvasImpl.hpp"
 #include "ui/PdfCanvasLayout.hpp"
+#include "search_test_kit.hpp"
 
 namespace litepdf::ui {
 
@@ -122,6 +123,8 @@ struct PdfCanvasTestAccess {
         return c.impl_->strip_view.layout();
     }
     static double strip_scroll_y(const PdfCanvas& c) { return c.impl_->strip_view.scroll_y(); }
+    // (#258) The strip pages on screen, from the viewport itself.
+    static StripRange strip_visible(const PdfCanvas& c) { return c.impl_->strip_view.visible(); }
     // #168 PR 3: the auto-scroll clock and step (spec D12).
     static void set_now_ms(PdfCanvas& c, std::uint64_t ms) { c.impl_->now_ms = [ms] { return ms; }; }
     static void auto_scroll_step(PdfCanvas& c) { c.auto_scroll_step(); }
@@ -289,6 +292,11 @@ inline Document open_fixture(const char* path) {
 
 enum class Layout { Spread, Single };
 
+// (#258) Which dispatcher the rig's views run search and extraction tasks on. Inline runs each
+// task inside submit, so a Select All in the strip extracts every page before it returns;
+// Deferred queues them until the test runs them through deferred().
+enum class Dispatch { Inline, Deferred };
+
 // Which half of a batch fails, and how (#198).
 enum class Fail { None, Left, Right, LeftBitmap, RightBitmap };
 
@@ -301,8 +309,8 @@ inline fz_pixmap* too_tall_for_a_bitmap(fz_pixmap* rendered, fz_context* ctx, in
 class Rig {
 public:
     explicit Rig(int width = kWidth, int height = kHeight, Layout layout = Layout::Spread,
-                 const char* path = kPairs)
-        : view_(open_fixture(path), dispatcher_) {
+                 const char* path = kPairs, Dispatch dispatch = Dispatch::Inline)
+        : dispatch_(dispatch), view_(open_fixture(path), dispatcher()) {
         const HINSTANCE inst = GetModuleHandleW(nullptr);
         parent_ = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, width, height,
                                   nullptr, nullptr, inst, nullptr);
@@ -332,11 +340,17 @@ public:
     PdfCanvas&    canvas() { return *canvas_; }
     DocumentView& view() { return view_; }
 
+    // (#258) The deferred dispatcher both views queue on. REQUIREs Dispatch::Deferred.
+    litepdf::test_kit::DeferredDispatcher& deferred() {
+        REQUIRE(dispatch_ == Dispatch::Deferred);
+        return deferred_;
+    }
+
     // (#53) A second view, as a second tab on the same document: on the rig's
     // dispatcher, and gone before the canvas. One per rig.
     DocumentView& second_view(const char* path) {
         REQUIRE_FALSE(second_.has_value());
-        second_.emplace(open_fixture(path), dispatcher_);
+        second_.emplace(open_fixture(path), dispatcher());
         return *second_;
     }
 
@@ -463,6 +477,11 @@ public:
     }
 
 private:
+    litepdf::app::ISearchDispatcher& dispatcher() {
+        if (dispatch_ == Dispatch::Deferred) return deferred_;
+        return inline_;
+    }
+
     // The single-page batch: `asked` is the page the worker renders, `page` the
     // one the completion reports.
     void kick_single(DocumentView& v, int asked, int page) {
@@ -530,11 +549,14 @@ private:
         }
     }
 
-    InlineDispatcher            dispatcher_;
-    DocumentView                view_;
-    HWND                        parent_ = nullptr;
-    std::optional<PdfCanvas>    canvas_;
-    std::optional<DocumentView> second_;
+    // Before the views: they hold a reference to one of these, and outlive neither.
+    Dispatch                               dispatch_;
+    InlineDispatcher                       inline_;
+    litepdf::test_kit::DeferredDispatcher  deferred_;
+    DocumentView                           view_;
+    HWND                                   parent_ = nullptr;
+    std::optional<PdfCanvas>               canvas_;
+    std::optional<DocumentView>            second_;
 };
 
 // An 18 pt high quad, 100 pt in from the page's left edge.

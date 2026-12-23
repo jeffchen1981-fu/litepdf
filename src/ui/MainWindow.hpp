@@ -14,9 +14,11 @@
 #include "core/MruList.hpp"
 #include "core/SessionStore.hpp" // Phase 12: SessionState + save_session
 #include "core/ViewPrefs.hpp"    // #55: the continuous-scroll preference
+#include "ui/CopyProgressDlg.hpp"  // #258 PR 2: the copy progress window
 #include "ui/FindBar.hpp"
 #include "ui/OutlinePane.hpp"
 #include "ui/PdfCanvas.hpp"
+#include "ui/PendingCopy.hpp"      // #258 PR 2: the copy that waits
 #include "ui/ResultsPanel.hpp"
 #include "ui/Splitter.hpp"
 #include "ui/StatusBar.hpp"
@@ -268,6 +270,47 @@ private:
     // posters, which run on worker threads and may outlive this window.
     std::shared_ptr<PostCoalescer> search_update_gate_ =
         std::make_shared<PostCoalescer>();
+    // #258 D9: one gate for every tab's "spans landed" posts, its own (not
+    // search_update_gate_: that handler reads the active view only). The
+    // handler releases it, then drains every tab. Shared with the posters.
+    std::shared_ptr<PostCoalescer> extraction_gate_ =
+        std::make_shared<PostCoalescer>();
+
+    // ---- #258 PR 2: a whole-document Copy that waits (spec 3.5 / 3.6) ----
+    // Every rule lives in PendingCopy and ExtractionDrain; these members only
+    // map PendingCopy's steps to Win32 calls.
+    PendingCopy                      pending_copy_;
+    std::unique_ptr<CopyProgressDlg> copy_dlg_;
+    HWND                             copy_saved_focus_ = nullptr;  // BeginWait's GetFocus
+    static constexpr UINT_PTR        kCopyWaitTimer = 0xC0DF;      // periodic, 100 ms
+
+    // The CopyEffects MainWindow implements: each member is one Win32 call (or
+    // a few) and catches its own failures. `view` is the DocumentView whose
+    // selection write_clipboard joins; null for tick / cancel / interrupted
+    // steps, where no WriteClipboard step occurs.
+    struct WindowCopyEffects final : CopyEffects {
+        WindowCopyEffects(MainWindow& w, litepdf::core::DocumentView* v) noexcept
+            : win(w), view(v) {}
+        void begin_wait() noexcept override;
+        bool start_timer() noexcept override;
+        bool show_dialog() noexcept override;
+        void update_progress(CopyProgress p) noexcept override;
+        std::optional<CopyError> write_clipboard() noexcept override;
+        void stop_timer() noexcept override;
+        void enable_owner() noexcept override;
+        void close_dialog() noexcept override;
+        void restore_focus() noexcept override;
+
+        MainWindow&                  win;
+        litepdf::core::DocumentView* view;
+    };
+
+    void on_canvas_copy();       // IDM_EDIT_COPY's canvas branch (#258 D13)
+    void drain_all_tabs();       // WM_USER_EXTRACTION_UPDATE and the wait timer (D9, D12)
+    void cancel_pending_copy();  // spec 3.6: end a waiting copy before a nested loop
+    std::optional<CopyError> run_copy_steps(CopySteps steps,
+                                            litepdf::core::DocumentView* view);
+    void show_copy_error(CopyError e);
     // TODO(phase-6.x): preserve match-case across find-bar reopens once
     // FindBar::show_or_focus grows a second arg. For now each reopen
     // inherits whatever checkbox state the bar keeps internally.

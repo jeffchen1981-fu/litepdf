@@ -20,6 +20,10 @@ release has a matching `vX.Y.Z` git tag. Releases before 1.0.0 were tagged
 - Documents now open at 100%, including the tabs restored from your last
   session, instead of fitting the page width. View > Fit Width (Ctrl+0) still
   fits the width (#261).
+- In continuous scroll, Edit > Select All (Ctrl+A) now selects the whole
+  document, not just the current page, and Edit > Copy copies all of it. A long
+  document's text is gathered in the background; if Copy has to wait for it, a
+  progress window with Cancel appears (#258).
 
 ## [1.11.0] — 2026-12-12 — Full screen, Fit Page, and text selection across pages in continuous scroll
 
