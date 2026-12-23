@@ -547,22 +547,35 @@ std::uint64_t DocumentView::selection_generation() const noexcept {
     return impl_->selection_generation;
 }
 
-void DocumentView::start_extraction(const std::vector<int>& visible_pages) {
+void DocumentView::start_extraction(int built_page,
+                                    const std::vector<int>& visible_pages) {
     const auto& sel = impl_->selection;
     if (!sel || !sel->whole) return;
     impl_->session->start_extraction(impl_->selection_generation, sel->lo_page(),
-                                     sel->hi_page(), visible_pages, current_page());
+                                     sel->hi_page(), visible_pages, built_page);
 }
 
-DocumentView::AbsorbResult DocumentView::absorb_extracted() {
+void DocumentView::set_on_extraction_update(std::function<void()> cb) {
+    impl_->session->set_on_extraction_update(std::move(cb));
+}
+
+DocumentView::AbsorbResult DocumentView::absorb_extracted() noexcept {
     AbsorbResult out;
-    ExtractedBatch batch = impl_->session->take_extracted();
-    auto& sel = impl_->selection;
-    if (!sel || batch.generation != impl_->selection_generation) return out;
-    for (auto& [page, span] : batch.spans) {
-        if (sel->spans.try_emplace(page, std::move(span)).second) out.pages.push_back(page);
+    try {
+        ExtractedBatch batch = impl_->session->take_extracted();
+        auto& sel = impl_->selection;
+        if (!sel || batch.generation != impl_->selection_generation) return out;
+        out.pages.reserve(batch.spans.size());
+        for (auto& [page, span] : batch.spans) {
+            if (sel->spans.try_emplace(page, std::move(span)).second) out.pages.push_back(page);
+        }
+        out.end = batch.end;
+    } catch (...) {
+        // #258 PR 2 carry-over 2: a throw (bad_alloc on take or insert) must not
+        // unwind through the UI-thread caller. Report Failed; the caller clears
+        // the selection on Failed, which cancels the extractor.
+        out.end = ExtractionEnd::Failed;
     }
-    out.end = batch.end;
     return out;
 }
 

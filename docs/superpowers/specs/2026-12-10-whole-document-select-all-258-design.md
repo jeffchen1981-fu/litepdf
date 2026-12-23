@@ -42,6 +42,8 @@ Spec gate (Full, routine):
   - the error box waits for the whole drain loop; the timer is a `PendingCopy` action; §3.5's
     opening order is restated.
 
+2026-12-21: the PR 2 plan rulings amend §4 (R4 gains the FB2 two-worker case, new R11).
+
 Issue: #258. Base: `4e39317` (`origin/main`).
 
 Related records:
@@ -354,13 +356,14 @@ The user's own input cannot reach the window (§3.5). What remains:
 | R1 | Extraction is not re-prioritised on scroll. After a far jump in a large document, pages show no highlight until the extractor reaches them: about 2.5 s for 1,000 pages at the median, longer for slow pages. A #140-style on-screen-first turn can come later. |
 | R2 | After Ctrl+C on an incomplete selection, keys and clicks do nothing for up to 400 ms, then the dialog shows. The mouse wheel may still scroll the canvas: it changes no selection. The find bar's debounce timer and search updates keep running: neither touches the selection. |
 | R3 | A tab close waits for at most one page build in progress (up to about 220 ms on a slow page), plus one D16 delay when the hook is set. The text build cannot be cut short: `TextPageAccess::build` takes no cookie (`Document.cpp:1226-1228`). Search's hit scan does pass one; its text-less formats wait the same way. |
-| R4 | Search and extraction on one tab take turns on one document. Both pool workers can be on that tab, one blocked on `scan_mtx`. |
+| R4 | Search and extraction on one tab take turns on one document. Both pool workers can be on that tab, one blocked on `scan_mtx`. One FB2 tab can occupy both pool workers this way: the blocked one waits while the other holds `scan_mtx` for one page build, and that build first waits for its Scan hold, which `PriorityGate` bounds at `kScanAfterRenders` Render holds plus any Foreground holds (carry-over 6). |
 | R5 | FB2 extraction runs as Scan holds, so it is slower than in a PDF while the strip renders. |
 | R6 | A bad_alloc in extraction with **no** copy pending clears the selection with no message box: the highlight vanishes. One debug log line records it. |
 | R7 | There is no memory cap across tabs. Text is a few KB per page, so 5,000 pages is tens of MB per tab holding a whole-document selection. The Copy briefly holds three more copies: UTF-8, UTF-16 and the `GlobalAlloc` block. A page's quads are capped by `kSelectionQuadsMax` (65,536; `Document.cpp:1059`). |
 | R8 | In the strip, Select All on a text-less current page still builds the selection. Copy is enabled, and nothing is highlighted until other pages land. If no page has text, the selection is cleared on completion. |
 | R9 | A whole-document selection carried into single page (#168 D14) paints the shown page's part. Copy copies all of it, and waits if it is incomplete. Ctrl+A there replaces it with the current page (D4). |
 | R10 | The **wiring** of most §3.6 hooks has no automated test: `WM_DESTROY`, `WM_QUERYENDSESSION`/`WM_ENDSESSION`, `WM_USER_OPEN_FAILED`, `WM_USER_PASSWORD_PROMPT`, `WM_DROPFILES` and `on_tab_close_request`. No unit test builds a `MainWindow`, and no smoke verb can raise them mid-copy. `PendingCopy`'s reaction to each is unit-tested (§5.3), `WM_USER_OPEN_OK`'s wiring is smoke-tested (§5.4), and the rest rely on review. The atomicity of `start` with a worker's check-and-store (§3.3) is likewise a review item: no deterministic test can interleave inside one mutex. |
+| R11 | A MuPDF allocation failure while a page's text is built leaves that page empty and does not fail the extraction: MuPDF reports it like an I/O error, and the drag's own copy (`TextPage::copy`) already behaves the same. The clipboard can then miss a page's text. |
 
 ## 5. Testing
 

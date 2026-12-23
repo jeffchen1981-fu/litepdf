@@ -131,12 +131,15 @@ add_executable(litepdf WIN32
     src/app/SingleInstance.cpp
     src/app/CrashHandler.cpp     # Phase 12 Task 7 (exe-only: minidump filter)
     src/ui/Clipboard.cpp         # #52
+    src/ui/CopyProgressDlg.cpp    # #258 copy progress window
     src/ui/ColdStartTimer.cpp
     src/ui/FindBar.cpp           # Phase 6 Task 8
     src/ui/MainWindow.cpp
     src/ui/OutlinePane.cpp
     src/ui/PdfCanvas.cpp
     src/ui/PdfCanvasStrip.cpp    # #55 continuous strip
+    src/ui/PendingCopy.cpp        # #258 copy that waits
+    src/ui/detail/ExtractionDrain.cpp # #258 completion step (D12)
     src/ui/ResultsPanel.cpp      # Phase 6 Task 13
     src/ui/Splitter.cpp          # Phase 6 Task 12
     src/ui/StatusBar.cpp         # PR-B Task 2

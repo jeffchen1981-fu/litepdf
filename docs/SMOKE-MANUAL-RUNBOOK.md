@@ -190,3 +190,19 @@ uninstalled cleanly both times. Re-installed afterwards so the machine is left o
 the v1.0-candidate build. GOTCHA: an Explorer window open on the data folder
 locks it, so DelTree leaves the `crashes` subfolder behind — close folder windows
 before testing (a test artifact, not a product bug).
+
+## G. Copy progress window (#258)
+
+What no posted message can show. Setup: in PowerShell, `$env:LITEPDF_EXTRACT_DELAY_MS = '10'`,
+then start `build\Release\litepdf.exe tests\fixtures\strip-1000.pdf` from that window (the hook
+is read once at startup, so the 1,000-page extraction takes at least 10 s). In continuous
+scroll, Edit > Select All (Ctrl+A), then Edit > Copy (Ctrl+C): the "Copying page n of 1000"
+window appears after 400 ms and the main window is disabled until the copy ends or is
+cancelled. Remove the variable afterwards (`Remove-Item Env:LITEPDF_EXTRACT_DELAY_MS`).
+
+| # | Action | Expected (PASS) |
+|---|---|---|
+| G1 | Open a second tab first; during the wait press a real **Ctrl+Tab** | Nothing happens: the active tab does not change, and the copy keeps waiting |
+| G2 | Before the Copy, put focus in a pane (click the outline or a thumbnail, F5 / F4), then Copy and press **Cancel**; repeat with focus on the canvas | Focus returns to where it was (the pane, then the canvas), not to the main window frame |
+| G3 | While the progress window shows, **Alt+Tab** to another app and back | The progress window comes back in front of the main window; Esc or Cancel still cancels; the main window stays disabled until then |
+| G4 | While the progress window shows, press **F11**; then enter full screen (F11) first and Copy | During the wait F11 does nothing (accelerators are skipped while a copy waits); in full screen the progress window shows over the full-screen window, and the copy ends or cancels normally |

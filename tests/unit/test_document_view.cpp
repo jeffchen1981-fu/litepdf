@@ -1075,7 +1075,7 @@ TEST_CASE("DocumentView absorbing spans keeps the generation", "[core][view]") {
     DocumentView view(open_search_pdf(), disp);
     view.set_selection(whole_selection(0, 6));
     const auto gen = view.selection_generation();
-    view.start_extraction({});
+    view.start_extraction(0, {});
     disp.run_all();
     const auto r = view.absorb_extracted();
     REQUIRE(r.pages.size() == 6);
@@ -1093,7 +1093,7 @@ TEST_CASE("DocumentView a selection change alone cancels extraction",
         DeferredDispatcher disp;
         DocumentView view(open_search_pdf(), disp);
         view.set_selection(whole_selection(0, 6));
-        view.start_extraction({});
+        view.start_extraction(0, {});
         REQUIRE(disp.queued() > 0);
         view.set_selection(one_page_selection(2));
         REQUIRE(disp.queued() == 0);
@@ -1102,7 +1102,7 @@ TEST_CASE("DocumentView a selection change alone cancels extraction",
         DeferredDispatcher disp;
         DocumentView view(open_search_pdf(), disp);
         view.set_selection(whole_selection(0, 6));
-        view.start_extraction({});
+        view.start_extraction(0, {});
         REQUIRE(disp.queued() > 0);
         view.clear_selection();
         REQUIRE(disp.queued() == 0);
@@ -1116,7 +1116,7 @@ TEST_CASE("DocumentView a selection change alone cancels extraction",
         hooks.before_build = [&](int) { ++builds; };
         SearchSessionTestAccess::set_extraction_hooks(view.search(), hooks);
         view.set_selection(whole_selection(0, 6));
-        view.start_extraction({});
+        view.start_extraction(0, {});
         disp.run(0);
         REQUIRE(builds == 0);
     }
@@ -1143,6 +1143,24 @@ TEST_CASE("DocumentView start_extraction ignores a non-whole selection",
     TextSelection sel = one_page_selection(0);
     sel.extent.page = 6;  // a drag-shaped selection across pages, not whole
     view.set_selection(sel);
-    view.start_extraction({});
+    view.start_extraction(0, {});
     REQUIRE(disp.queued() == 0);
+}
+
+TEST_CASE("DocumentView start_extraction skips the built page not the current page",
+          "[core][view]") {
+    DeferredDispatcher disp;
+    DocumentView view(open_search_pdf(), disp);
+    TextSelection sel = whole_selection(0, 6);
+    sel.spans.clear();
+    sel.spans[3] = litepdf::core::PageSpan{};  // page 3 was built synchronously
+    view.set_selection(std::move(sel));
+    REQUIRE(view.current_page() == 0);
+    view.start_extraction(3, {});
+    REQUIRE(disp.queued() == 6);
+    disp.run_all();
+    const auto r = view.absorb_extracted();
+    REQUIRE(r.pages == std::vector<int>{4, 5, 6, 0, 1, 2});
+    REQUIRE(r.end == ExtractionEnd::Completed);
+    REQUIRE(view.selection()->complete());
 }

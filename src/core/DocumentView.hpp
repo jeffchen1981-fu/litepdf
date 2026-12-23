@@ -272,8 +272,16 @@ public:
 
     // #258: starts the background extraction for a whole selection, tagged with
     // the current generation. A no-op unless the selection has a value and is
-    // `whole`. `visible_pages` are swept first (D7).
-    void start_extraction(const std::vector<int>& visible_pages);
+    // `whole`. `built_page` is the page whose span the caller built
+    // synchronously (skipped; not necessarily current_page()); `visible_pages`
+    // are swept first (D7).
+    void start_extraction(int built_page, const std::vector<int>& visible_pages);
+
+    // #258 D12: forwards to SearchSession::set_on_extraction_update. The
+    // callback may run on a pool thread, so it must only post to the UI thread.
+    // Spelled std::function because this header only forward-declares
+    // SearchSession (SearchSession::OnUpdate cannot be named here).
+    void set_on_extraction_update(std::function<void()> cb);
 
     // What absorb_extracted() took in: the pages it inserted and the batch's end.
     struct AbsorbResult {
@@ -285,8 +293,9 @@ public:
     // the batch's generation equals selection_generation(), each span is
     // try_emplace'd (an entry already there is kept) and the inserted pages are
     // returned with the batch's end; otherwise no pages and Running. Never bumps
-    // the generation.
-    AbsorbResult absorb_extracted();
+    // the generation. Never throws: an exception while taking or inserting is
+    // reported as ExtractionEnd::Failed (pages inserted so far are returned).
+    AbsorbResult absorb_extracted() noexcept;
 
     // Bulk cancel on rapid nav (Phase 3 Task 11 wiring).
     void cancel_stale_renders(int keep_priority_threshold);

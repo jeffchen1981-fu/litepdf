@@ -133,8 +133,10 @@ const TextSelection& committed(Rig& rig) {
 
 }  // namespace
 
-TEST_CASE("PdfCanvas strip select all selects the current page", "[ui][canvas][selection]") {
-    Rig rig(kWidth, kHeight, Layout::Single, kStrip1000);
+// #258 D3 (spec 3.7): the strip selects the document. Only the current page is built at once;
+// the extractor's 999 tasks wait on the deferred dispatcher.
+TEST_CASE("PdfCanvas strip select all selects the whole document", "[ui][canvas][selection]") {
+    Rig rig(kWidth, kHeight, Layout::Single, kStrip1000, Dispatch::Deferred);
     rig.enter_strip();
     REQUIRE(rig.canvas().can_select_all());
     rig.canvas().select_all();
@@ -142,10 +144,13 @@ TEST_CASE("PdfCanvas strip select all selects the current page", "[ui][canvas][s
     const auto& sel = rig.view().selection();
     REQUIRE(sel.has_value());
     CHECK(sel->anchor.page == 0);
-    CHECK(sel->extent.page == 0);
-    CHECK(sel->spans.size() == 1);
+    CHECK(sel->extent.page == 999);
     CHECK(sel->whole);
-    CHECK(join_text(*sel) == "Strip page 1 of 1000.");
+    REQUIRE(sel->spans.size() == 1);
+    REQUIRE(sel->span(0) != nullptr);
+    CHECK(sel->span(0)->text_utf8 == "Strip page 1 of 1000.");
+    CHECK_FALSE(sel->complete());
+    CHECK(rig.deferred().queued() == 999);
 }
 
 TEST_CASE("PdfCanvas single page select all builds a whole current-page selection",
@@ -163,15 +168,25 @@ TEST_CASE("PdfCanvas single page select all builds a whole current-page selectio
     CHECK(join_text(*sel) == "Strip page 1 of 1000.");
 }
 
-TEST_CASE("PdfCanvas strip select all on a text-less page makes no selection",
+// #258 D3 and R8 (spec 3.7): other pages may hold text, so a text-less current page still
+// selects the document; that page gets an empty span.
+TEST_CASE("PdfCanvas strip select all on a text-less page still selects the document",
           "[ui][canvas][selection]") {
-    Rig rig(kWidth, kHeight, Layout::Single, kMarker);
+    Rig rig(kWidth, kHeight, Layout::Single, kMarker, Dispatch::Deferred);
     rig.enter_strip();
     rig.canvas().strip_navigate(1);
     REQUIRE(rig.view().current_page() == 1);
     REQUIRE(rig.canvas().can_select_all());
     rig.canvas().select_all();
-    CHECK_FALSE(rig.view().selection().has_value());
+
+    const auto& sel = rig.view().selection();
+    REQUIRE(sel.has_value());
+    CHECK(sel->whole);
+    CHECK(sel->lo_page() == 0);
+    CHECK(sel->hi_page() == 3);
+    REQUIRE(sel->span(1) != nullptr);
+    CHECK(sel->span(1)->text_utf8.empty());
+    CHECK(sel->span(1)->quads.empty());
 }
 
 TEST_CASE("PdfCanvas a strip drag over a blank page commits no selection",

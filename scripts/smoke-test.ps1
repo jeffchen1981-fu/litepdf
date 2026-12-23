@@ -23,6 +23,11 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 # restore for the whole smoke run; child processes inherit this env var.
 $env:LITEPDF_NO_RESTORE = "1"
 
+# Row 46 sets LITEPDF_EXTRACT_DELAY_MS for one launch. A value already in the caller's session
+# would slow every earlier row, so save it, clear it, and restore it at the very end.
+$origExtractDelay = $env:LITEPDF_EXTRACT_DELAY_MS
+Remove-Item Env:LITEPDF_EXTRACT_DELAY_MS -ErrorAction SilentlyContinue
+
 $exe     = Join-Path $repoRoot "build/Release/litepdf.exe"
 $fixture = Join-Path $repoRoot "tests/fixtures/simple.pdf"
 
@@ -1605,16 +1610,67 @@ try {
     Stop-LitePDF -Process $procStrip -Step "strip carry at FitWidth"
     Start-Sleep -Milliseconds 500
 
-    # Rows 19-20: Select All and Copy in the strip (spec 7.1). IDM_EDIT_COPY = 40071,
-    # IDM_EDIT_SELECT_ALL = 40072. Both go through the clipboard, which is the user's:
-    # its text is saved first and put back in finally.
+    # Rows 19, 20 and 46: Select All and Copy in the strip (#258, spec 5.4). IDM_EDIT_COPY =
+    # 40071, IDM_EDIT_SELECT_ALL = 40072, IDM_VIEW_STATUS_BAR = 40064, IDM_TAB_NEXT = 40031,
+    # IDM_TAB_GOTO_1 = 40033. All go through the clipboard, which is the user's: its text is
+    # saved first and put back in finally.
     # A clipboard another process holds throws; treat it as empty rather than abort.
+
+    # Polls the clipboard every 100 ms until it differs from $Marker or $TimeoutSeconds
+    # expires; returns the last reading ($null when the clipboard could not be read or read
+    # empty). An empty read is not a change: litepdf never writes an empty string, but
+    # Windows PowerShell 5.1's Get-Clipboard -Raw returns "" when the clipboard reports text
+    # while litepdf still holds it open mid-write.
+    function Wait-ClipboardChange {
+        param(
+            [string]$Marker,
+            [int]$TimeoutSeconds = 60
+        )
+        $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+        $clip = $null
+        while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 100
+            $clip = $null
+            try { $clip = Get-Clipboard -Raw } catch { $clip = $null }
+            if ([string]::IsNullOrEmpty($clip)) { $clip = $null; continue }
+            if ($clip -ne $Marker) { break }
+        }
+        return $clip
+    }
+
+    # Throws unless $Text is strip-1000.pdf's whole text: 1,000 lines split on CRLF (join_text
+    # puts one CRLF between pages and none at the end; Get-Clipboard -Raw keeps CRLF on
+    # PowerShell 5.1, probed), the first 'Strip page 1 of 1000.', the last
+    # 'Strip page 1000 of 1000.', and the page numbers increase. Only the ends are printed: the
+    # text is about 25 KB.
+    function Assert-StripWholeText {
+        param(
+            [string]$Text,
+            [string]$What
+        )
+        $lines = @($Text -split "`r`n")
+        if ($lines.Count -ne 1000) {
+            throw "$($What): expected 1000 lines split on CRLF, got $($lines.Count): first '$($lines[0])', last '$($lines[-1])'"
+        }
+        if ($lines[0] -ne 'Strip page 1 of 1000.') { throw "$($What): line 1 is '$($lines[0])', expected 'Strip page 1 of 1000.'" }
+        if ($lines[999] -ne 'Strip page 1000 of 1000.') { throw "$($What): line 1000 is '$($lines[999])', expected 'Strip page 1000 of 1000.'" }
+        $prev = 0
+        for ($i = 0; $i -lt 1000; $i++) {
+            if ($lines[$i] -notmatch '^Strip page (\d+) of 1000\.$') { throw "$($What): line $($i + 1) is '$($lines[$i])'" }
+            $n = [int]$Matches[1]
+            if ($n -le $prev) { throw "$($What): the page numbers do not increase at line $($i + 1): $prev, then $n" }
+            $prev = $n
+        }
+    }
+
     $stripClipSaved = $null
     try { $stripClipSaved = Get-Clipboard -Raw } catch { $stripClipSaved = $null }
     try {
-        # Row 19: Select All selects the current page -- the one the page box shows --
-        # and Copy copies that page's text only. strip-1000.pdf's page n holds
-        # "Strip page n of 1000.", so the next page's text is told apart.
+        # Row 19 (#258): Select All in the strip selects the whole document, not the current
+        # page, and Copy copies all of it. strip-1000.pdf's page n holds "Strip page n of
+        # 1000.", and Select All runs on page 30, so a copy of that page alone, or one that
+        # starts there, fails. The clipboard is written once, so its first change is the whole
+        # text. The row does not claim to exercise the progress window.
         $procStrip = Start-StripLaunch -Fixture $strip1000 -Step "strip select all"
         $clipMarker = "litepdf-smoke-marker-$([guid]::NewGuid().ToString('N'))"
         Set-Clipboard -Value $clipMarker
@@ -1625,30 +1681,25 @@ try {
         }
         & $uxProbe send-cmd 40072 | Out-Null
         & $uxProbe send-cmd 40071 | Out-Null
-        $clip = $null
-        $deadline = (Get-Date).AddSeconds(5)
-        while ((Get-Date) -lt $deadline) {
-            Start-Sleep -Milliseconds 100
-            $clip = $null
-            try { $clip = Get-Clipboard -Raw } catch { $clip = $null }
-            if ($null -ne $clip -and $clip.Contains("Strip page 30 of 1000.")) { break }
+        $copyAt = Get-Date
+        $clip = Wait-ClipboardChange -Marker $clipMarker -TimeoutSeconds 60
+        $copySeconds = ((Get-Date) - $copyAt).TotalSeconds
+        if ($null -eq $clip -or $clip -eq $clipMarker) {
+            throw "Select All + Copy on strip page 30: the clipboard did not change within 60 s"
         }
-        if ($null -eq $clip -or -not $clip.Contains("Strip page 30 of 1000.")) {
-            throw "Select All + Copy on strip page 30: the clipboard does not hold 'Strip page 30 of 1000.' within 5 s: '$clip'"
-        }
-        if ($clip.Contains("Strip page 31")) {
-            throw "Select All + Copy on strip page 30: the clipboard holds page 31's text too: '$clip'"
-        }
-        Write-Host "[OK] continuous strip: Select All + Copy on page 30 copies 'Strip page 30 of 1000.' and nothing of page 31"
+        Assert-StripWholeText -Text $clip -What "Select All + Copy on strip page 30"
+        Write-Host ("[OK] continuous strip: Select All + Copy on page 30 copies all 1,000 pages in order ({0:N1} s from Copy to the clipboard)" -f $copySeconds)
         Stop-LitePDF -Process $procStrip -Step "strip select all"
         Start-Sleep -Milliseconds 500
 
-        # Row 20: Select All on a page with no text (a guard, not a fail-first row).
-        # page-size.pdf's first page has no text, only a filled rectangle (#165's
-        # fixture): Select All must build no selection, so Copy stays grayed and
-        # leaves the clipboard alone. Nothing is expected to change, so a FIFO barrier (Status Bar, 40064:
-        # the canvas height changes) shows that both commands have run before the
-        # oracle is read. (This row used strip-images.cbz until CBZ left the strip.)
+        # Row 20 (#258, re-sequenced): Select All in a document with no text. page-size.pdf
+        # (#165's fixture) has 2 pages and no text on either. In the strip, Select All builds
+        # the selection even on a text-less page (spec R8) and clears it when the extraction
+        # completes with no text, so Copy is enabled for a moment, then grayed, and a Copy then
+        # leaves the clipboard alone. menu-state reads through a cross-thread SendMessage,
+        # which is serviced ahead of posted commands, so a FIFO barrier (Status Bar, 40064: the
+        # canvas height changes) shows Select All has run before Copy's state is polled, and a
+        # second one shows the posted Copy has run before the clipboard is read.
         $noTextFixture = Join-Path $repoRoot "tests/fixtures/page-size.pdf"
         if (-not (Test-Path $noTextFixture)) { throw "fixture not found at $noTextFixture" }
         $procStrip = Start-StripLaunch -Fixture $noTextFixture -Step "strip select all, no text"
@@ -1658,31 +1709,149 @@ try {
         if ($null -eq $cs -or -not $cs.vscroll) { throw "precondition: page-size.pdf is not in the strip: $($cs | ConvertTo-Json -Compress)" }
         $barrierH = $cs.client_h
         & $uxProbe send-cmd 40072 | Out-Null
-        & $uxProbe send-cmd 40071 | Out-Null
         & $uxProbe send-cmd 40064 | Out-Null
         $st = Wait-StripState -Until { param($c, $pb) $c.client_h -ne $barrierH }
         if ($null -eq $st.cs -or $st.cs.client_h -eq $barrierH) {
             throw "FIFO barrier: the canvas height did not change after Status Bar: $(Format-StripState $st)"
         }
-        $ms = (& $uxProbe menu-state 40071 2>&1 | Out-String)
+        $deadline = (Get-Date).AddSeconds(5)
         $msObj = $null
-        try { $msObj = $ms | ConvertFrom-Json -ErrorAction Stop } catch { $msObj = $null }
-        $clip = $null
-        try { $clip = Get-Clipboard -Raw } catch { $clip = $null }
+        while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 100
+            $msObj = Read-MenuState -Ids @("40071")
+            if ($null -ne $msObj -and [bool]$msObj.items.'40071'.found -and [bool]$msObj.items.'40071'.grayed) { break }
+        }
         if ($null -eq $msObj -or -not $msObj.items.'40071'.found -or -not $msObj.items.'40071'.grayed) {
-            throw "Select All on a page with no text: Copy is not grayed: $ms"
+            throw "Select All in a document with no text: Copy is not grayed 5 s after Select All (the selection was not cleared when the extraction completed): $($msObj | ConvertTo-Json -Compress -Depth 5)"
         }
-        if ($clip -ne $clipMarker) {
-            throw "Select All + Copy on a page with no text changed the clipboard: '$clip'"
-        }
+        & $uxProbe send-cmd 40071 | Out-Null
         & $uxProbe send-cmd 40064 | Out-Null
         $st = Wait-StripState -Until { param($c, $pb) $c.client_h -eq $barrierH }
         if ($null -eq $st.cs -or $st.cs.client_h -ne $barrierH) {
             throw "FIFO barrier: the status bar did not come back: $(Format-StripState $st)"
         }
-        Write-Host "[OK] continuous strip: Select All + Copy on a page with no text: Copy grayed, clipboard unchanged"
+        $clip = $null
+        try { $clip = Get-Clipboard -Raw } catch { $clip = $null }
+        if ($clip -ne $clipMarker) {
+            throw "Select All + Copy in a document with no text changed the clipboard: '$clip'"
+        }
+        Write-Host "[OK] continuous strip: Select All in a document with no text: Copy grayed once the extraction completes, clipboard unchanged"
         Stop-LitePDF -Process $procStrip -Step "strip select all, no text"
+        Start-Sleep -Milliseconds 500
+
+        # Row 46 (#258, spec 5.4): a Copy cancelled while it waits. LITEPDF_EXTRACT_DELAY_MS
+        # (D16, read once at startup) sleeps 10 ms before each page's text build, so
+        # strip-1000.pdf's extraction takes at least 10 s and the Copy waits behind the
+        # progress window, shown 400 ms after it (plan ruling 9). $env: is inherited by every
+        # later launch, so the variable is removed right after this one (and in finally).
+        $env:LITEPDF_EXTRACT_DELAY_MS = '10'
+        $procStrip = Start-StripLaunch -Fixture $strip1000 -Step "copy cancelled while pending"
+        Remove-Item Env:LITEPDF_EXTRACT_DELAY_MS -ErrorAction SilentlyContinue
+
+        # Step 2: the second tab is opened first, because a tab's open now cancels a copy.
+        Send-ForwardedFile -Path $strip1000
+        $raw = Wait-UxProbeState -Probe tab-enum -Until { param($s) $s.count -eq 2 }
+        $tabs = $null
+        try { $tabs = $raw | ConvertFrom-Json -ErrorAction Stop } catch { $tabs = $null }
+        if ($null -eq $tabs -or $tabs.count -ne 2) { throw "precondition: a forwarded strip-1000.pdf did not open a second tab: $raw" }
+        & $uxProbe send-cmd 40033 | Out-Null
+        $raw = Wait-UxProbeState -Probe tab-enum -Until { param($s) $s.count -eq 2 -and $s.active -eq 0 }
+        try { $tabs = $raw | ConvertFrom-Json -ErrorAction Stop } catch { $tabs = $null }
+        if ($null -eq $tabs -or $tabs.active -ne 0) { throw "precondition: IDM_TAB_GOTO_1 did not activate the first tab: $raw" }
+
+        # Step 3: Select All, Copy; the progress window appears, and is still there 3 s
+        # after the Copy: with the hook the copy cannot end before 10 s, and without it the
+        # extraction has ended by then on a developer machine (ruling 9; a slow CI runner may
+        # still be extracting at 3 s without the hook, so a survivor there is not a failure).
+        $clipMarker = "litepdf-smoke-marker-$([guid]::NewGuid().ToString('N'))"
+        Set-Clipboard -Value $clipMarker
+        & $uxProbe send-cmd 40072 | Out-Null
+        & $uxProbe send-cmd 40071 | Out-Null
+        $copyAt = Get-Date
+        $raw = Wait-UxProbeState -Probe copy-dialog-state -Until { param($s) $s.present }
+        $ds = $null
+        try { $ds = $raw | ConvertFrom-Json -ErrorAction Stop } catch { $ds = $null }
+        if ($null -eq $ds -or -not $ds.present) {
+            throw "the copy dialog did not appear: the D16 hook or the 400 ms timer is broken: $raw"
+        }
+        $untilThree = 3000 - [int]((Get-Date) - $copyAt).TotalMilliseconds
+        if ($untilThree -gt 0) { Start-Sleep -Milliseconds $untilThree }
+        $ds = Read-UxProbeJson -Probe copy-dialog-state
+        if ($null -eq $ds -or -not $ds.present) {
+            throw "the copy ended within 3 s: LITEPDF_EXTRACT_DELAY_MS was ignored: $($ds | ConvertTo-Json -Compress)"
+        }
+
+        # Step 4: a tab switch, then Esc, both posted while the copy waits. The main window
+        # is disabled, but a posted WM_COMMAND still reaches it: only the WM_COMMAND guard
+        # drops it. The Esc goes through the message loop, so it ends the copy only if
+        # IsDialogMessageW runs before the accelerators (the accelerator pair was probed
+        # killable here: with both halves mutated the window stayed disabled).
+        & $uxProbe send-cmd 40031 | Out-Null
+        try { & $uxProbe copy-dialog-esc | Out-Null } catch { throw "copy-dialog-esc failed: $_" }
+        if ($LASTEXITCODE -ne 0) { throw "copy-dialog-esc exited $LASTEXITCODE (2: no copy dialog, 3: a lost post)" }
+
+        # Step 5: one thread's posted messages are dequeued in order, so once the owner is
+        # enabled again the tab switch has been handled too.
+        $raw = Wait-UxProbeState -Probe copy-dialog-state -Until { param($s) $s.owner_enabled -and -not $s.present }
+        try { $ds = $raw | ConvertFrom-Json -ErrorAction Stop } catch { $ds = $null }
+        if ($null -eq $ds -or -not $ds.owner_enabled -or $ds.present) {
+            throw "Esc in the copy dialog did not end the copy within 5 s (IsDialogMessageW must run before the accelerators): $raw"
+        }
+
+        # Step 6: the tab switch was dropped, and the cancelled copy wrote nothing.
+        $tabs = Read-UxProbeJson -Probe tab-enum
+        if ($null -eq $tabs -or $tabs.count -ne 2 -or $tabs.active -ne 0) {
+            throw "a tab switch posted while the copy waited was not dropped (the WM_COMMAND guard): $($tabs | ConvertTo-Json -Compress)"
+        }
+        $clip = $null
+        try { $clip = Get-Clipboard -Raw } catch { $clip = $null }
+        if ($clip -ne $clipMarker) { throw "the cancelled copy changed the clipboard: '$clip'" }
+
+        # Step 7: Copy again; the selection survived the cancel, so this copy holds the
+        # whole text once the extraction ends.
+        & $uxProbe send-cmd 40071 | Out-Null
+        $clip = Wait-ClipboardChange -Marker $clipMarker -TimeoutSeconds 60
+        if ($null -eq $clip -or $clip -eq $clipMarker) { throw "Copy again after a cancelled copy: the clipboard did not change within 60 s" }
+        Assert-StripWholeText -Text $clip -What "Copy again after a cancelled copy"
+        $raw = Wait-UxProbeState -Probe copy-dialog-state -Until { param($s) $s.owner_enabled -and -not $s.present }
+        try { $ds = $raw | ConvertFrom-Json -ErrorAction Stop } catch { $ds = $null }
+        if ($null -eq $ds -or -not $ds.owner_enabled -or $ds.present) { throw "the finished copy left the main window disabled or the copy dialog shown: $raw" }
+
+        # Step 8: a second instance's open cancels a waiting copy (through WM_USER_OPEN_OK).
+        # Tab 2 holds the same text as tab 1, so step 7's text cannot tell a cancelled copy
+        # from a finished one: a fresh marker goes on the clipboard first. If the open does not
+        # cancel, either the wait times out or the copy finishes and overwrites the marker.
+        & $uxProbe send-cmd 40031 | Out-Null
+        $raw = Wait-UxProbeState -Probe tab-enum -Until { param($s) $s.count -eq 2 -and $s.active -eq 1 }
+        try { $tabs = $raw | ConvertFrom-Json -ErrorAction Stop } catch { $tabs = $null }
+        if ($null -eq $tabs -or $tabs.active -ne 1) { throw "precondition: IDM_TAB_NEXT did not activate the second tab: $raw" }
+        $clipMarker = "litepdf-smoke-marker-$([guid]::NewGuid().ToString('N'))"
+        Set-Clipboard -Value $clipMarker
+        & $uxProbe send-cmd 40072 | Out-Null
+        & $uxProbe send-cmd 40071 | Out-Null
+        $raw = Wait-UxProbeState -Probe copy-dialog-state -Until { param($s) $s.present }
+        try { $ds = $raw | ConvertFrom-Json -ErrorAction Stop } catch { $ds = $null }
+        if ($null -eq $ds -or -not $ds.present) { throw "on the second tab: the copy dialog did not appear: $raw" }
+        Send-ForwardedFile -Path $searchFixture
+        $raw = Wait-UxProbeState -Probe copy-dialog-state -Until { param($s) $s.owner_enabled -and -not $s.present } -TimeoutSeconds 10
+        try { $ds = $raw | ConvertFrom-Json -ErrorAction Stop } catch { $ds = $null }
+        if ($null -eq $ds -or -not $ds.owner_enabled -or $ds.present) {
+            throw "a second instance's open did not cancel the waiting copy within 10 s (WM_USER_OPEN_OK): $raw"
+        }
+        $clip = $null
+        try { $clip = Get-Clipboard -Raw } catch { $clip = $null }
+        if ($clip -ne $clipMarker) { throw "a second instance's open did not cancel the waiting copy: it finished and wrote the clipboard: '$(if ($null -ne $clip -and $clip.Length -gt 80) { $clip.Substring(0, 80) + '...' } else { $clip })'" }
+        $tabs = Read-UxProbeJson -Probe tab-enum
+        if ($null -eq $tabs -or $tabs.count -ne 3) { throw "the forwarded search.pdf did not open a third tab: $($tabs | ConvertTo-Json -Compress)" }
+        Write-Host "[OK] continuous strip: a Copy waiting behind the progress window: Esc cancels it (tab switch dropped, clipboard unchanged), Copy again copies all 1,000 pages, and a second instance's open cancels it"
+        Stop-LitePDF -Process $procStrip -Step "copy cancelled while pending"
     } finally {
+        # Stop first: on a failure path a copy may still be waiting, and it would overwrite
+        # the restored clipboard when it ends. A stop that fails must not skip the rest.
+        if ($null -ne $procStrip -and -not $procStrip.HasExited) {
+            try { Stop-LitePDF -Process $procStrip -Step "strip select all and copy" } catch { Write-Host "[WARN] $_" }
+        }
+        Remove-Item Env:LITEPDF_EXTRACT_DELAY_MS -ErrorAction SilentlyContinue
         if ($null -ne $stripClipSaved) { Set-Clipboard -Value $stripClipSaved } else { Set-Clipboard -Value $null }
     }
     Start-Sleep -Milliseconds 500
@@ -2977,4 +3146,5 @@ Write-Host "[OK] smoke test passed."
 
 } finally {
     Restore-ContinuousPref
+    if ($null -ne $origExtractDelay) { $env:LITEPDF_EXTRACT_DELAY_MS = $origExtractDelay }
 }
