@@ -25,6 +25,12 @@ release has a matching `vX.Y.Z` git tag. Releases before 1.0.0 were tagged
   document's text is gathered in the background; if Copy has to wait for it, a
   progress window with Cancel appears (#258).
 
+### Fixed
+
+- Minimizing and restoring the window at Fit Width or Fit Page keeps your place
+  in the document. It used to jump to another position, such as the top of a
+  short document.
+
 ## [1.11.0] — 2026-12-12 — Full screen, Fit Page, and text selection across pages in continuous scroll
 
 ### Added

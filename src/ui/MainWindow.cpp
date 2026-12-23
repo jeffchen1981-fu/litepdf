@@ -1320,7 +1320,7 @@ void MainWindow::maybe_offer_restore(bool offer) {
 
     // Window geometry, guarded against (a) an off-screen multi-monitor change
     // and (b) a minimized / garbage show state, which would run the whole
-    // restore against a 0x0 client rect (FitWidth/FitPage scale -> 0).
+    // restore against a 0x0 client rect, which FitWidth/FitPage cannot fit.
     if (saved->window.w > 0 && saved->window.h > 0) {
         UINT show = static_cast<UINT>(saved->window.show);
         if (show != SW_SHOWMAXIMIZED) show = SW_SHOWNORMAL;  // whitelist

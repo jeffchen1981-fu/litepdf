@@ -301,9 +301,10 @@ bool validate(const SessionState& s) {
         if (t.page < 0) return false;
         // zoom_scale only matters for Custom zoom; FitWidth/FitPage recompute it
         // from the viewport on restore (restore_on_tab_ready) and never read the
-        // saved value. A minimized window can momentarily save a 0 fit-scale
-        // (0x0 client rect) — rejecting the whole file for that would silently
-        // drop an otherwise-valid restore set. Only enforce positivity for Custom.
+        // saved value. Versions up to 1.11.0 could save a 0 fit-scale from a
+        // minimized window (0x0 client rect) — rejecting the whole file for that
+        // would silently drop an otherwise-valid restore set. Only enforce
+        // positivity for Custom.
         if (t.zoom_mode == SessionZoom::Custom &&
             (!std::isfinite(t.zoom_scale) || t.zoom_scale <= 0.0f)) return false;
     }
