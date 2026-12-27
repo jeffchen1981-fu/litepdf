@@ -1079,10 +1079,10 @@ void PdfCanvas::strip_extend_to(int x_px, int y_px) {
     const float dpi   = static_cast<float>(GetDpiForWindow(hwnd_));
     const float x_dip = client_px_to_dip(static_cast<float>(x_px), dpi);
     const float y_dip = client_px_to_dip(static_cast<float>(y_px), dpi);
-    // D9: the nearest page on screen to the pointer's y clamped to the viewport,
-    // so a gap never freezes the extent and a pointer past the canvas edge
-    // selects to the edge of what is on screen.
-    const std::optional<int> page = impl_->strip_view.extent_page_at(y_dip);
+    // D9: the nearest page on screen to the pointer clamped to the viewport (in
+    // one column by y alone), so a gap never freezes the extent and a pointer
+    // past the canvas edge selects to the edge of what is on screen.
+    const std::optional<int> page = impl_->strip_view.extent_page_at(x_dip, y_dip);
     if (!page) return;
     const float y_clamped =
         std::clamp(y_dip, 0.0f, static_cast<float>(impl_->strip_view.viewport_h()));

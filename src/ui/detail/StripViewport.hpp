@@ -248,7 +248,7 @@ public:
     double viewport_w() const noexcept { return vp_w_; }
     double viewport_h() const noexcept { return vp_h_; }
 
-    // V: the pages on screen.
+    // The pages of the rows on screen vertically; V in one column only.
     StripRange visible() const { return layout_.visible(scroll_y_, scroll_y_ + vp_h_); }
 
     // The search start page (spec 6.3): the first page on screen, else the
@@ -406,6 +406,38 @@ public:
             if (!best || dist < best_dist) {
                 best = p;
                 best_dist = dist;
+            }
+        }
+        return best;
+    }
+
+    // #167 spec 4.9: the drag's extent page. One column: the y form, x ignored.
+    // Two columns, the point clamped to the viewport: of the rows with a page
+    // on screen, the one whose band is nearest y (ties to the lower row); of
+    // that row's on-screen pages, the one whose x extent is nearest x (ties to
+    // the lower page). Nullopt with nothing on screen.
+    std::optional<int> extent_page_at(double x, double y) const {
+        if (columns_ != 2) return extent_page_at(y);
+        const double cx = std::clamp(x, 0.0, vp_w_);
+        const double cy = std::clamp(y, 0.0, vp_h_);
+        const auto gap = [](double v, double lo, double hi) {
+            return v < lo ? lo - v : (v > hi ? v - hi : 0.0);
+        };
+        std::optional<int> best;
+        int best_row = 0;
+        double best_dy = 0;
+        double best_dx = 0;
+        for (int p : on_screen()) {
+            const int row = layout_.row_of(p);
+            const double top = layout_.top(p) - scroll_y_;
+            const double dy = gap(cy, top, top + layout_.row_height(row));
+            const StripPageRect r = page_rect(p);
+            const double dx = gap(cx, r.x, r.x + r.w);
+            if (!best || dy < best_dy || (row == best_row && dx < best_dx)) {
+                best = p;
+                best_row = row;
+                best_dy = dy;
+                best_dx = dx;
             }
         }
         return best;

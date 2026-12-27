@@ -202,6 +202,42 @@ TEST_CASE("PdfCanvas two-column: a rotated hit is panned on screen by its turned
     CHECK((turned_x0 + turned_x1) / 2.0 == Approx(vp_w / 2.0).margin(1.0));
 }
 
+// The clockwise counterpart. kMarker's pages are A4 portrait (595 x 842 pt), so
+// hit_at(1, 412.0f) (100..200 x 412..430 pt) turns to x 412..430 pt: centre 421
+// pt, the middle of the 842 pt wide turned page, where the clamp cannot engage.
+// The unturned edges would centre x = 150 pt instead.
+TEST_CASE("PdfCanvas two-column: a clockwise hit is centred by its turned edges",
+          "[ui][canvas][strip]") {
+    Rig rig(kWidth, kHeight, Layout::Single, kMarker);
+    rig.view().set_zoom_pct(2.0f);
+    rig.enter_two_column_strip();
+    PdfCanvas& c = rig.canvas();
+    c.strip_navigate(1);
+    rig.land_strip(1);
+    rig.rotate(true);
+
+    Access::pan_by(c, -1e6f, 0.0f);   // the right end: the left column is off screen
+    REQUIRE_FALSE(contains(Access::strip_on_screen(c), 1));
+
+    const SearchSession::Hit h = hit_at(1, 412.0f);
+    c.scroll_into_view(h);
+
+    const auto size = rig.view().page_sizes()[1];
+    const litepdf::core::Rotation rot{1};
+    const double zoom = rig.view().zoom_pct();
+    const auto r = Access::strip_page_rect(c, 1);
+    const double vp_w = Access::strip_viewport_w(c);
+    const double turned_x0 =
+        r.x + litepdf::ui::hit_left_pt(h, rot, size.width_pt, size.height_pt) * zoom;
+    const double turned_x1 =
+        r.x + litepdf::ui::hit_right_pt(h, rot, size.width_pt, size.height_pt) * zoom;
+    const double content_w = 2.0 * (4.0 + r.w);
+    const double pan = Access::strip_pan_x(c);
+    REQUIRE(pan < -1.0);
+    REQUIRE(pan > vp_w - content_w + 1.0);
+    CHECK((turned_x0 + turned_x1) / 2.0 == Approx(vp_w / 2.0).margin(1.0));
+}
+
 namespace {
 
 // The pages Pending at P1, in submission order (by seq).
