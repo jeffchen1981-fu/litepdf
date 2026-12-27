@@ -163,6 +163,10 @@ struct PdfCanvasTestAccess {
         return s && v && s->kind == PageStateKind::Ready &&
                !is_stale(*s, v->render_scale(), v->invert_colors());
     }
+    // (#167) A text-only request for `page` is on record.
+    static bool strip_text_requested(const PdfCanvas& c, int page) {
+        return c.impl_->strip_set.state.has_text_request(page);
+    }
     // (#53) The rect a strip page is drawn into, in the view frame (spec R3).
     static Placement strip_drawn_rect(const PdfCanvas& c, int page) {
         return c.strip_drawn_rect(page);
@@ -260,6 +264,8 @@ using litepdf::ui::StripKickActions;
 using litepdf::ui::WM_USER_RENDER_DONE;
 using litepdf::ui::WM_USER_RENDER_DONE_RIGHT;
 using litepdf::ui::WM_USER_STRIP_DONE;
+using litepdf::ui::WM_USER_TEXT_DROPPED;
+using litepdf::ui::WM_USER_TEXT_READY;
 
 using Access = litepdf::ui::PdfCanvasTestAccess;
 
@@ -328,7 +334,7 @@ public:
         view_.cancel_stale_renders(0);
         if (second_) second_->cancel_stale_renders(0);
         MSG m;
-        while (PeekMessageW(&m, canvas_->hwnd(), WM_USER_RENDER_DONE, WM_USER_STRIP_DONE,
+        while (PeekMessageW(&m, canvas_->hwnd(), WM_USER_RENDER_DONE, WM_USER_TEXT_DROPPED,
                             PM_REMOVE)) {
             DispatchMessageW(&m);
         }
@@ -427,8 +433,8 @@ public:
     }
 
     // (#167) Two-page and continuous both on: the two-column strip, with its L1
-    // cap, then the kick. No MainWindow wiring yet (PR 3), so the view's
-    // dual_page stays on and its text prefetch off.
+    // cap, then the kick. No MainWindow wiring yet (PR 4), so the view's
+    // dual_page stays on.
     void enter_two_column_strip() {
         view_.set_dual_page(true);
         view_.set_continuous(true);
@@ -454,6 +460,32 @@ public:
         land_strip_until([this, page] {
             return Access::strip_slot_kind(*canvas_, page) == PageStateKind::Failed;
         });
+    }
+
+    // (#167) Hand the canvas its strip completions, texts and drop notices until
+    // the view holds the text of every page in `pages`.
+    void land_text(const std::vector<int>& pages) {
+        static_assert(WM_USER_TEXT_READY < WM_USER_STRIP_DONE &&
+                      WM_USER_STRIP_DONE < WM_USER_TEXT_DROPPED &&
+                      WM_USER_TEXT_DROPPED - WM_USER_TEXT_READY == 2,
+                      "the range below holds these three messages only");
+        const auto held = [this, &pages] {
+            for (const int p : pages) {
+                if (!view_.has_text_for(p)) return false;
+            }
+            return true;
+        };
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (!held()) {
+            REQUIRE(std::chrono::steady_clock::now() < deadline);
+            MSG m;
+            if (PeekMessageW(&m, canvas_->hwnd(), WM_USER_TEXT_READY, WM_USER_TEXT_DROPPED,
+                             PM_REMOVE)) {
+                DispatchMessageW(&m);
+            } else {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
     }
 
     // MainWindow's rotate command: the canvas turns, then the kick, by layout.

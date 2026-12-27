@@ -1,8 +1,10 @@
 #include "core/DocumentView.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
+#include <map>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -152,17 +154,95 @@ struct DocumentView::Impl {
     std::optional<TextSelection> selection;       // #52; pure data, order-free
     std::uint64_t selection_generation = 0;       // #258 D10
 
-    // (#98) At most the current page's text. Its position among the members
-    // does not matter: the handle's escrow keeps the MuPDF root alive past
+    // (#98) The text of current_row()'s pages: one in one column, up to two in
+    // two columns (#167), in either order. Their position among the members
+    // does not matter: each handle's escrow keeps the MuPDF root alive past
     // `doc`.
-    Document::TextPage text_slot;
-    // (#98) The page whose text is still wanted, -1 for none. Allocated once
+    std::array<Document::TextPage, 2> text_slots;
+    // (#167) Two columns only: each page with a request that may still deliver
+    // its text, and that request's serial. UI thread only.
+    std::map<int, std::uint64_t> text_pending;
+    std::uint64_t next_text_serial = 0;
+    // (#98) The key (row_key) of the text still wanted, -1 for none. Allocated once
     // in the constructor and never reassigned: queued P0 requests hold this
     // same object. Every write is a relaxed store on the UI thread; the
     // worker reads it with a relaxed load (spec §3.5).
     std::shared_ptr<std::atomic<int>> text_wanted;
     // (#168) text_for calls that reached Document::text_page. UI thread only.
     std::size_t sync_text_builds = 0;
+
+    bool two_column() const noexcept { return dual_page && continuous; }
+
+    // (#167) What a change of which empties the slot, and what text_wanted
+    // holds: the row's left page in two columns, else the page.
+    int row_key(int page) const noexcept {
+        return two_column()
+            ? litepdf::ui::dual_page_compute_left(
+                  page, static_cast<int>(doc.page_count()))
+            : page;
+    }
+
+    std::vector<int> current_row() const {
+        if (!two_column()) return {current_page};
+        const int left = row_key(current_page);
+        const int right = litepdf::ui::dual_page_compute_right(
+            left, static_cast<int>(doc.page_count()));
+        if (right < 0) return {left};
+        return {left, right};
+    }
+
+    // The slot's handle for `page`, or null.
+    const Document::TextPage* held_text(int page) const noexcept {
+        for (const auto& t : text_slots) {
+            if (t.page() == page) return &t;
+        }
+        return nullptr;
+    }
+
+    void forget_text_requests() noexcept {
+        text_wanted->store(-1, std::memory_order_relaxed);
+        text_pending.clear();
+    }
+
+    void drop_text() noexcept {
+        forget_text_requests();
+        for (auto& t : text_slots) t = Document::TextPage{};
+    }
+
+    // Stores `t`, a valid text of a page of current_row() not already held, in
+    // the empty slot. Once the whole row is held no request is wanted.
+    void keep_text(Document::TextPage t) {
+        const int page = t.page();
+        text_slots[text_slots[0].valid() ? 1 : 0] = std::move(t);
+        text_pending.erase(page);
+        for (const int p : current_row()) {
+            if (!held_text(p)) return;
+        }
+        forget_text_requests();
+    }
+
+    // Adds `page`'s text request to `req`; the caller has checked that the
+    // text is asked for and not held. Two columns (#167) need a drop callback,
+    // or a skipped build would stay pending with nothing to clear it, and a
+    // page of current_row(), or the row key would be overwritten.
+    void attach_text(RenderEngine::RenderRequest& req, int page,
+                     DocumentView::TextCb on_text,
+                     DocumentView::TextDroppedCb on_text_dropped) {
+        int key = page;
+        if (two_column()) {
+            if (!on_text_dropped) return;
+            const auto row = current_row();
+            if (std::find(row.begin(), row.end(), page) == row.end()) return;
+            key = row_key(page);
+            req.text_key    = key;
+            req.text_serial = ++next_text_serial;
+            text_pending[page] = req.text_serial;
+            req.on_text_dropped = std::move(on_text_dropped);
+        }
+        text_wanted->store(key, std::memory_order_relaxed);
+        req.on_text     = std::move(on_text);
+        req.text_wanted = text_wanted;
+    }
 
     // Declared LAST so it destructs FIRST — see order contract above.
     // The SearchSession holds non-owning refs to `doc` and to the
@@ -318,10 +398,11 @@ bool DocumentView::set_current_page(int idx) {
     // It is never a move itself: the key is then -1 or already this page's.
     impl_->note_travel(clamped, pc);
     if (clamped == impl_->current_page) return false;
+    // (#98) The slot holds only the current row's text (#167: a step across a
+    // two-column row's spine keeps it).
+    const bool row_changed = impl_->row_key(clamped) != impl_->row_key(impl_->current_page);
     impl_->current_page = clamped;
-    // (#98) The slot holds only the current page's text.
-    impl_->text_slot = Document::TextPage{};
-    impl_->text_wanted->store(-1, std::memory_order_relaxed);
+    if (row_changed) impl_->drop_text();
     // Recompute the percentage if not Custom (page size may differ per page).
     // (#55) Not in the strip: its one zoom is refit only at fit events
     // (spec §4.3), or a page of another size would re-layout the strip.
@@ -335,7 +416,9 @@ void DocumentView::set_continuous(bool on) noexcept {
     // (#164) Only an actual change resets the travel key: apply_effective_layout
     // calls this on every tab switch, and a same-value call is not a switch.
     if (impl_->continuous == on) return;
+    const bool was_two_column = impl_->two_column();
     impl_->continuous = on;
+    if (impl_->two_column() != was_two_column) impl_->drop_text();  // (#167)
     impl_->last_travel_key = -1;  // a layout switch is not a move
 }
 
@@ -515,9 +598,13 @@ bool DocumentView::dual_page() const noexcept {
 
 void DocumentView::set_dual_page(bool on) {
     // (#98) Spread mode never prefetches text: drop any build still wanted.
-    if (on) impl_->text_wanted->store(-1, std::memory_order_relaxed);
+    // Not when already in two columns (#167): nothing changes then, and
+    // forgetting would strand the row's text.
+    const bool was_two_column = impl_->two_column();
+    if (on && !was_two_column) impl_->forget_text_requests();
     if (impl_->dual_page == on) return;
     impl_->dual_page = on;
+    if (impl_->two_column() != was_two_column) impl_->drop_text();  // (#167)
     impl_->last_travel_key = -1;  // (#164) a layout switch is not a move
     // (Phase 8 D9 addendum / D10) Drain in-flight single-page renders
     // so their bitmaps don't land in the wrong slot of the new layout.
@@ -605,9 +692,7 @@ void DocumentView::request_render_with_prefetch(int page, RenderCb cb,
         r0.on_complete = std::move(cb);
         r0.invert      = impl_->invert_colors;  // Phase 8 D7
         if (on_text && wants_text_prefetch(page)) {
-            impl_->text_wanted->store(page, std::memory_order_relaxed);
-            r0.on_text     = std::move(on_text);
-            r0.text_wanted = impl_->text_wanted;
+            impl_->attach_text(r0, page, std::move(on_text), {});
         }
         (void)impl_->engine->submit(std::move(r0));
     }
@@ -659,7 +744,8 @@ void DocumentView::request_render_with_prefetch(int page, RenderCb cb,
 
 RenderEngine::RenderToken DocumentView::request_page_render(
         int page, int priority, RenderCb on_complete,
-        std::shared_ptr<std::atomic<bool>> cancel_flag, TextCb on_text) {
+        std::shared_ptr<std::atomic<bool>> cancel_flag, TextCb on_text,
+        TextDroppedCb on_text_dropped) {
     impl_->cache->release_l1_pin();  // (#159) the tab is shown again
     RenderEngine::RenderRequest req;
     req.page_num    = page;
@@ -669,9 +755,7 @@ RenderEngine::RenderToken DocumentView::request_page_render(
     req.invert      = impl_->invert_colors;  // Phase 8 D7
     req.cancel_flag = std::move(cancel_flag);  // #117
     if (on_text && wants_text_prefetch(page)) {  // #98
-        impl_->text_wanted->store(page, std::memory_order_relaxed);
-        req.on_text     = std::move(on_text);
-        req.text_wanted = impl_->text_wanted;
+        impl_->attach_text(req, page, std::move(on_text), std::move(on_text_dropped));
     }
     return impl_->engine->submit(std::move(req));
 }
@@ -731,46 +815,72 @@ std::size_t DocumentView::l1_budget_bytes() const noexcept {
     return impl_->l1_budget;
 }
 
+bool DocumentView::two_column() const noexcept {
+    return impl_->two_column();
+}
+
+std::vector<int> DocumentView::current_row() const {
+    return impl_->current_row();
+}
+
 bool DocumentView::has_text_for(int page) const noexcept {
-    return impl_->text_slot.page() == page;
+    return impl_->held_text(page) != nullptr;
 }
 
 bool DocumentView::wants_text_prefetch(int page) const noexcept {
     // No password condition: since #126 every render worker authenticates its
     // document with the password the tab was opened with (spec §3.6 addendum).
-    return !impl_->dual_page && !has_text_for(page);
+    return (!impl_->dual_page || impl_->two_column()) && !has_text_for(page);
 }
 
 void DocumentView::offer_text(Document::TextPage t) {
-    const int current = impl_->current_page;
     // Never replaces a handle already in the slot, so a sync-built one is not
     // churned by a late worker one. A dropped `t` goes through its own escrow.
-    if (!t.valid() || t.page() != current || has_text_for(current)) return;
-    impl_->text_slot = std::move(t);
-    impl_->text_wanted->store(-1, std::memory_order_relaxed);
+    if (!t.valid() || has_text_for(t.page())) return;
+    const auto row = impl_->current_row();
+    if (std::find(row.begin(), row.end(), t.page()) == row.end()) return;
+    impl_->keep_text(std::move(t));
 }
 
 Document::TextPage DocumentView::text_for(int page) {
     // Shares, never moves out: the slot keeps its handle for the next press.
-    if (has_text_for(page)) return impl_->text_slot.share();
+    if (const auto* held = impl_->held_text(page)) return held->share();
     ++impl_->sync_text_builds;
     Document::TextPage built = impl_->doc.text_page(static_cast<std::size_t>(page));
-    // The slot holds only the current page's, and it is empty here: a full
-    // slot always holds the current page, which has_text_for just ruled out.
-    if (built.valid() && page == impl_->current_page) {
-        impl_->text_slot = std::move(built);
-        impl_->text_wanted->store(-1, std::memory_order_relaxed);
-        return impl_->text_slot.share();
-    }
-    return built;
+    // The slot holds only the current row's, and `page` is not held, so there
+    // is an empty place for it.
+    if (!built.valid()) return built;
+    const auto row = impl_->current_row();
+    if (std::find(row.begin(), row.end(), page) == row.end()) return built;
+    impl_->keep_text(std::move(built));
+    return impl_->held_text(page)->share();
 }
 
 std::size_t DocumentView::sync_text_builds() const noexcept {
     return impl_->sync_text_builds;
 }
 
-int DocumentView::pending_text_page() const noexcept {
+bool DocumentView::text_pending_for(int page) const noexcept {
+    if (impl_->two_column()) return impl_->text_pending.count(page) != 0;
+    return text_wanted_key() == page;
+}
+
+int DocumentView::text_wanted_key() const noexcept {
     return impl_->text_wanted->load(std::memory_order_relaxed);
+}
+
+std::optional<int> DocumentView::text_dropped(std::uint64_t serial) {
+    for (auto it = impl_->text_pending.begin(); it != impl_->text_pending.end(); ++it) {
+        if (it->second != serial) continue;
+        const int page = it->first;
+        impl_->text_pending.erase(it);
+        return page;
+    }
+    return std::nullopt;
+}
+
+void DocumentView::forget_row_text_requests() {
+    if (impl_->two_column()) impl_->forget_text_requests();
 }
 
 fz_context* DocumentView::ui_ctx() const noexcept {

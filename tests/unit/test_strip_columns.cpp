@@ -456,3 +456,62 @@ TEST_CASE("StripColumns: a zero-width viewport has nothing on screen", "[ui][str
     CHECK(v.schedule_sets().visible.pages.empty());
     CHECK(v.schedule_sets().prefetch.pages.empty());
 }
+
+// ---------------------------------------------------------------------------
+// #167 PR 3: the drag extent in two columns. A row by y, then a page of it by x.
+
+TEST_CASE("StripColumns: the extent picks the row then the column", "[ui][strip]") {
+    // Spine at 500: left pages at [96, 496], right ones at [504, 904]. Row 0 is
+    // [8, 308], row 1 [316, 616], row 2 [624, 924].
+    StripViewport v = make2(same(5, 400, 300), 1000, 700);
+    CHECK(v.extent_page_at(300, 400) == std::optional<int>(1));
+    CHECK(v.extent_page_at(700, 400) == std::optional<int>(2));
+    CHECK(v.extent_page_at(499, 400) == std::optional<int>(1));   // the spine
+    CHECK(v.extent_page_at(501, 400) == std::optional<int>(2));
+    CHECK(v.extent_page_at(500, 400) == std::optional<int>(1));   // tie: the lower page
+    CHECK(v.extent_page_at(700, 100) == std::optional<int>(0));   // the cover row's empty column
+    CHECK(v.extent_page_at(300, 312) == std::optional<int>(0));   // tie: the lower row
+    CHECK(v.extent_page_at(300, 5000) == std::optional<int>(3));
+    CHECK(v.extent_page_at(-500, 400) == std::optional<int>(1));
+    // Bands [-192, 108], [116, 416], [424, 724]: viewport, not document, y.
+    v.scroll_to(200);
+    REQUIRE(v.scroll_y() == 200);
+    CHECK(v.extent_page_at(300, 450) == std::optional<int>(3));
+    CHECK(v.extent_page_at(300, 50) == std::optional<int>(0));
+}
+
+TEST_CASE("StripColumns: the extent never leaves the screen", "[ui][strip]") {
+    StripViewport v = make2({{1000, 600}, {1000, 1600}, {1000, 400}, {1000, 600}, {1000, 600}},
+                            1000, 1300);
+    v.scroll_to(v.layout().top(1) + 500);
+    v.pan_x_by(-1e9);
+    // Row 1 is still on screen vertically, but its pages are off it: page 1 to
+    // the left, the short page 2 above.
+    REQUIRE(v.on_screen() == std::vector<int>{4});
+    CHECK(v.extent_page_at(500, 0) == std::optional<int>(4));
+    CHECK(v.extent_page_at(-500, 0) == std::optional<int>(4));
+}
+
+TEST_CASE("StripColumns: the extent has nothing with nothing on screen", "[ui][strip]") {
+    StripViewport v = make2(same(5, 400, 300), 0, 0);
+    CHECK_FALSE(v.extent_page_at(0, 0).has_value());
+}
+
+TEST_CASE("StripColumns: one column ignores the extent's x", "[ui][strip]") {
+    StripViewport v;
+    v.set_viewport(1000, 250);
+    v.build(same(5, 400, 100), 1.0);
+    for (const double x : {-500.0, 0.0, 5000.0}) {
+        for (const double y : {-30.0, 50.0, 112.0, 400.0}) {
+            CAPTURE(x, y);
+            CHECK(v.extent_page_at(x, y) == v.extent_page_at(y));
+        }
+    }
+}
+
+TEST_CASE("StripColumns: the spine and an empty column are gaps", "[ui][strip]") {
+    StripViewport v = make2(same(5, 400, 300), 1000, 700);
+    CHECK_FALSE(v.page_at(500, 400).has_value());
+    CHECK_FALSE(v.page_at(700, 100).has_value());
+    CHECK(v.page_at(700, 400) == std::optional<int>(2));
+}

@@ -122,9 +122,9 @@ public:
     // one per worker, or 0 when shared (#229). Test observability.
     std::size_t render_documents_opened() const noexcept;
     int  current_page() const noexcept;
-    // Clamps to [0, page_count-1]. A change drops the text slot and, unless
-    // the view is continuous or the zoom is Custom, re-derives the fit for
-    // the new page.
+    // Clamps to [0, page_count-1]. A change of page -- in two columns, of row --
+    // drops the text slot; unless the view is continuous or the zoom is Custom,
+    // a change also re-derives the fit for the new page.
     bool set_current_page(int idx);
 
     // (#55) The continuous-scroll strip. While on, a page change does not
@@ -327,8 +327,12 @@ public:
     // request (never the P1 neighbours) also asks the worker for the page's
     // text: `on_text` then runs on the worker with the handle, which the
     // caller posts to the UI thread for offer_text(). The worker may skip
-    // the build (spec §3.3); not getting `on_text` is always allowed.
+    // the build (spec §3.3); not getting `on_text` is always allowed. In two
+    // columns this call submits without text (#167): it has no drop callback.
     using TextCb = std::function<void(Document::TextPage)>;
+    // (#167) Called on the worker with the serial of a request whose text build
+    // was skipped; the caller posts it to the UI thread for text_dropped().
+    using TextDroppedCb = std::function<void(std::uint64_t)>;
     void request_render_with_prefetch(int page, RenderCb on_current_complete,
                                       TextCb on_text = {});
 
@@ -338,34 +342,44 @@ public:
     // returned token's flag: storing true to it cancels the request, with no
     // live engine needed (#117). Iff `on_text` is given and
     // wants_text_prefetch(page), the request also asks for the page's text,
-    // as request_render_with_prefetch's P0 does (#98).
+    // as request_render_with_prefetch's P0 does (#98). In two columns (#167)
+    // the text also needs `on_text_dropped` and a page of current_row().
     RenderEngine::RenderToken request_page_render(
         int page, int priority, RenderCb on_complete,
-        std::shared_ptr<std::atomic<bool>> cancel_flag, TextCb on_text = {});
+        std::shared_ptr<std::atomic<bool>> cancel_flag, TextCb on_text = {},
+        TextDroppedCb on_text_dropped = {});
 
     // (#55) Cancel queued thumbnail renders (P3) only; the strip's P0 and P1
     // requests run on.
     void cancel_thumbnail_renders();
 
     // ------------------------------------------------------------------
-    // (#98) The per-tab text slot: at most one text page, the current
-    // page's (spec §3.5). Dropped on a page change; dies with the tab. A
-    // handle in the slot is never replaced. UI thread only.
+    // (#98) The per-tab text slot (spec §3.5): the text of the current page, or
+    // in two columns (#167) of both pages of its row. Dropped on a change of
+    // page (of row), and on entering or leaving two columns; dies with the tab.
+    // A handle in the slot is never replaced. UI thread only.
+
+    // (#167) The two-column strip: dual_page && continuous.
+    [[nodiscard]] bool two_column() const noexcept;
+
+    // (#167) The pages whose text the slot holds: in two columns the current
+    // page's row, ascending, one or two pages; else the current page alone.
+    [[nodiscard]] std::vector<int> current_row() const;
 
     // The slot holds `page`'s text.
     [[nodiscard]] bool has_text_for(int page) const noexcept;
 
-    // A render of `page` should ask for its text: single-page mode and the
+    // A render of `page` should ask for its text: not the paged spread, and the
     // slot does not hold it yet. Public for the unit tests.
     [[nodiscard]] bool wants_text_prefetch(int page) const noexcept;
 
     // A worker-built handle arriving on the UI thread. Kept iff it is valid,
-    // for the current page, and the slot is empty; otherwise dropped.
+    // for a page of current_row() the slot does not hold; otherwise dropped.
     void offer_text(Document::TextPage t);
 
     // `page`'s text for a selection press or Select All: a share of the
     // slot's handle when it holds `page`, else a synchronous build (today's
-    // path), which fills the slot when `page` is the current page. Empty
+    // path), which fills the slot when `page` is in current_row(). Empty
     // when the build fails; callers must tolerate that.
     [[nodiscard]] Document::TextPage text_for(int page);
 
@@ -374,9 +388,22 @@ public:
     // slot does not count. UI thread only; test observability.
     [[nodiscard]] std::size_t sync_text_builds() const noexcept;
 
-    // The page whose text a queued P0 may still build, -1 for none. Read by
-    // the continuous strip's text request (#55, spec 5.2) and by the tests.
-    [[nodiscard]] int pending_text_page() const noexcept;
+    // A queued request may still deliver `page`'s text. Read by the continuous
+    // strip's text request (#55, spec 5.2) and by the tests.
+    [[nodiscard]] bool text_pending_for(int page) const noexcept;
+
+    // What queued requests' text is keyed by: the page, or in two columns the
+    // row's left page; -1 for none. Test observability only.
+    [[nodiscard]] int text_wanted_key() const noexcept;
+
+    // (#167) The request with `serial` had its text build skipped. Forgets the
+    // pending page that serial entered and returns it; nullopt, and no change,
+    // for any other serial.
+    std::optional<int> text_dropped(std::uint64_t serial);
+
+    // (#167) Two columns: forgets every pending text request and keeps the
+    // slot, for a caller that will ignore their callbacks. One column: nothing.
+    void forget_row_text_requests();
 
     // (#49) Render requests queued in this view's engine and not yet taken by
     // a worker, cancelled ones included. Test observability only.

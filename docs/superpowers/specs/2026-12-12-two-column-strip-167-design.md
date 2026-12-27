@@ -100,8 +100,8 @@ scrolled as one vertical strip, with every text feature the one-column strip has
 **Non-goals.**
 - Right-to-left (RTL) pairing. No layout reads `/Direction` or pairs right-to-left today
   (`rg -i "rtl|right.to.left|/Direction" src`); the paged spread has none either. Follow-up issue.
-- Whole-document Select All in the strip (#258, open). The two-column strip keeps today's
-  current-page Select All.
+- Any Select All rule of its own: the two-column strip takes the one-column strip's, the whole
+  document since #258.
 - Persisting Two-Page per tab in the session. The spread flag stays in memory (F2).
 - Any change to the one-column strip's behaviour or numbers (§4.2 states the bit-identity claim).
 - Any change to the paged spread's behaviour, except that it is no longer the only two-page view.
@@ -111,7 +111,7 @@ scrolled as one vertical strip, with every text feature the one-column strip has
 | # | Decision | Why |
 |---|---|---|
 | U1 | **Two preferences.** A new persisted `ViewPrefs` value `TwoPageContinuous` (REG_DWORD), **default off**, beside `ContinuousScroll`. The one View > Continuous Scroll menu item reads and writes the preference that matches the tab's mode: `TwoPageContinuous` in a tab whose Two-Page Spread is on, else `ContinuousScroll`. Neither menu item changes the other's state. | User, 2026-12-12. Reaching the paged spread must not require turning continuous scrolling off for single-page tabs too. Default off keeps every user's current two-page behaviour; #55 U3 becomes the default instead of a rule. |
-| U2 | **All text features in the two-column strip**: selection (press, drag across pages, auto-scroll), Select All (current page, as in the one-column strip), search highlight, I-beam, #98 text prefetch. | User, 2026-12-12. The one-column strip has them; dropping them would be a regression inside continuous mode. |
+| U2 | **All text features in the two-column strip**: selection (press, drag across pages, auto-scroll), Select All (as in the one-column strip), search highlight, I-beam, #98 text prefetch. | User, 2026-12-12. The one-column strip has them; dropping them would be a regression inside continuous mode. |
 | U3 | **Row layout**: top-aligned; a spine between the columns; the cover row and an odd tail put their one page in the **left** column, the right column empty. | User, 2026-12-12. Top alignment keeps every "measured from the page top" contract; the left column matches the paged spread (`dual_page_compute_left` treats page 0 as a left page), so switching between the two two-page views never moves the cover to the other column. (Its exact x may differ: the paged spread centres a page in its slot, the strip puts it against the spine.) |
 | D1 | `LayoutKind` keeps three values. `LayoutKind::Strip` means **any** strip; the column count (1 or 2) is a separate canvas state. `effective_layout` returns `{kind, columns}`. | 28 sites compare `layout()` with `LayoutKind::Strip` (`PdfCanvas.cpp` 19, `MainWindow.cpp` 6, `PdfCanvasStrip.cpp` 3); a new kind would silently send the two-column strip down paged branches. |
 | D2 | `StripLayout` becomes **row-based internally**; its **public API stays page-indexed**. One column is the identity row map. | Every consumer keys on pages (`std::map<int, PageSlot>`, `bytes_of(page)`, `CarriedPosition.page`, selection, search). |
@@ -440,18 +440,22 @@ The #98 slot becomes **row-wide in two columns** (one page otherwise). Five chan
    it synchronously (#98 §3.4).
    In two columns it is backed by a per-view set `text_pending`, read and written on the UI thread
    only (the worker reads `text_wanted` alone). Every two-column store is a current-row page
-   (item 4 and the fallback request only current-row pages), so the set holds at most the row's
-   pages. A page **enters** it wherever today's code stores `text_wanted = page` — both submit
+   (item 4 and the fallback request only current-row pages, and the view refuses the text part of a
+   request for any other page), so the set holds at most the row's pages. A page **enters** it wherever today's code stores `text_wanted = page` — both submit
    paths that attach `on_text` (`DocumentView.cpp:561`, `:625`) — so a text carried by a P0 is
-   pending. In two columns both submit paths set `text_key` to the row key. Each text submission
+   pending. In two columns only
+   `request_page_render` carries text and sets `text_key` to the row key; the paged
+   `request_render_with_prefetch`, which has no drop callback, submits without it. Each text submission
    takes the next value of a per-view serial; the set records, per page, the serial that entered
    it, and `RenderRequest` carries it as `text_serial`. A page **leaves** when `offer_text`/
    `text_for` takes that page's text, or when the worker ends that submission without a text:
-   `RenderRequest` gains `on_text_dropped(serial)`, called once on **every** exit of a request
-   carrying `on_text` that does not call `on_text` — a cancel checkpoint, a failed render, skip
-   rules 2–4 before or after the build, a gate refusal (`RenderEngine.cpp:189-192`), a build that
-   yields no text — except the engine stopping (rule 1), and posted to the UI thread like
-   `on_text`. A drop whose serial is not the page's current one changes nothing (a replaced
+   `RenderRequest` gains `on_text_dropped(serial)`, called once when a request carrying `on_text`
+   is **skipped** — a cancel checkpoint, or skip rules 2–4 before or after the build — and posted
+   to the UI thread like `on_text`. The engine stopping (rule 1) calls nothing. **A failure is not
+   a skip** (amended 2026-12-23): a failed render, a gate refusal and a build that yields no text
+   call nothing, and the page stays pending until its row changes, as in one column. The handler
+   below asks again at once, so a drop for a page whose text never builds would rebuild it at
+   message speed for as long as its row is current. Only two-column requests carry the callback. A drop whose serial is not the page's current one changes nothing (a replaced
    request's late drop). The UI handler, after removing the page, runs the fallback for it at once
    (the completion hook's `request_text` call, `PdfCanvasStrip.cpp:953`), because the drop
    arrives after that hook already saw the page pending (`on_complete` runs before
@@ -470,7 +474,9 @@ The #98 slot becomes **row-wide in two columns** (one page otherwise). Five chan
 5. `StripRenderState::text_flag_` becomes one flag per page. `request_text` cancels the flags of
    pages **outside the current row** and the page's own previous flag (one column: every earlier
    flag, today's behaviour, so `test_strip_schedule.cpp:379`'s "page 5's request cancels page 4's"
-   stays unedited). `test_text_prefetch_view.cpp:231-251` asserts `pending_text_page()`; PR 3
+   stays unedited). In two columns the pages outside the row are cancelled even when the call submits
+   nothing (a page not yet in L1), so a cold row does not leave the last row's requests queued
+   (amended 2026-12-28). `test_text_prefetch_view.cpp:231-251` asserts `pending_text_page()`; PR 3
    rewrites it to `text_pending_for` with the same expected values, and adds the one-column case
    that case never reaches (two text submissions without a page change, §5.3).
 
@@ -478,7 +484,16 @@ The #98 slot becomes **row-wide in two columns** (one page otherwise). Five chan
 strip left or entered) empties the slot and sets `text_wanted` to −1, whether or not the current
 row changes, so a one-column view never holds a second page's text or a row-keyed request. The
 current page's text is requested again by the next pass (one build). Today `set_dual_page(true)`
-already drops a wanted build (`DocumentView.cpp:511-513`); `false` does not.
+already drops a wanted build (`DocumentView.cpp:511-513`); `false` does not. Set again while
+`two_column()` is already true, it drops nothing. In the app, turning
+Two-Page on in a strip tab sets the spread flag before `apply_effective_layout` clears
+`continuous`, so `two_column()` is true between the two calls and the slot empties: one text
+rebuild on the way back from the paged spread, accepted.
+
+**A new view epoch** (2026-12-23). `set_view` and `switch_layout` bump the canvas's epoch, so the
+texts and drops still queued are ignored and nothing would take their pages out of `text_pending`.
+In two columns both therefore clear the set and set `text_wanted` to −1 on the view they show; the
+slot is kept. One column is unchanged.
 
 `wants_text_prefetch` becomes `(!dual_page || two_column()) && !has_text_for(page)` (the paged
 spread keeps today's false). The #98 rules "a handle in the slot is never replaced", "P0 is never cancelled" and "no text
@@ -508,7 +523,8 @@ are unaffected.
   order, as Copy expects (§6).
 - **I-beam.** `update_cursor` uses `page_at` (strip branch already); arrow over the spine and the
   empty column.
-- **Select All.** Today's strip rule: the current page (§4.7).
+- **Select All.** The strip's rule since #258 (#263, #265): the whole document, with the current page
+  (§4.7) built at once. (Written as "the current page" before #258; amended 2026-12-23.)
 - **Auto-scroll.** Vertical only, unchanged (#168 D12).
 
 ### 4.12 Rotation
@@ -609,9 +625,11 @@ Canvas rig (`CanvasRig.hpp`, new `enter_two_column_strip` helper):
 - Rule 3 drop (deterministic, engine with one worker or the view driven directly): page 2's
   request ends with `on_text_dropped`; `text_pending_for(2)` is false and page 2's text is
   submitted by the drop handler itself, with no further input or pass. A late drop naming a
-  replaced serial leaves the newer entry pending. A gate refusal and a cancelled render of a
-  request carrying `on_text` each call `on_text_dropped` once (engine test); the engine stopping
-  calls it never.
+  replaced serial leaves the newer entry pending. A cancelled render of a request carrying
+  `on_text` calls `on_text_dropped` once (engine test); a failed render and the engine stopping
+  call it never.
+- A tab switch and back with both texts still queued: neither page is pending, and both land.
+- A build that yields no text calls `on_text_dropped` never; a cancel past the gate calls it once.
 - Set cleared: page 2 entered (submitted with `on_text`, never offered), then the row changes:
   `text_pending_for(2)` is false. Entered again, then Two-Page off inside the strip: false.
 - One column unchanged: text submissions for page A then page B with no page change give
@@ -704,6 +722,11 @@ handler (PR 4).
 - **Background tab keeps up to 10 shown pages** in a two-column strip (CHANGELOG 1.6.0 says 5 for
   the strip); half-slot pages are about a quarter of a full-width page's bytes, and the 1 GiB
   budget bounds it.
+- **A page's text can be built twice in two columns** (§4.10): a press while its request is in flight
+  and the other page keeps the key wanted, or a zoom step that submits its P0 again. The first handle
+  stays; the second is dropped.
+- **A page can stay without prefetched text in two columns** (§4.10) when a text or drop message
+  cannot be posted, or when its pixmap has left L1 before its drop is handled. A press builds it.
 - **Restored tabs open single-page** (F2).
 - **Gap press semantics** extend to the spine and the empty column (§4.11).
 
@@ -734,7 +757,6 @@ risk; PR 4 is where the amended rulings become user-visible.
 ## 9. Out of scope, follow-ups
 
 - RTL pairing (file an issue with PR 4).
-- #258 whole-document Select All (open).
 - Two-Page in the session (not requested).
 - A smarter prefetch near the spine at high zoom, if the §5.5 measurement is not accepted (e.g. a
   row-pair P1 that admits one page over the byte budget, the #163 "over-budget slot" trade).

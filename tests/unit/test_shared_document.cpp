@@ -298,6 +298,66 @@ TEST_CASE("SharedDocument: no live page is left past the gate", "[core][shared]"
     }
 }
 
+// #167: a text build skipped by a cancel or an unwanted row reports it once.
+// Park 1 is after the display list (checkpoint B follows), park 2 after the
+// text build (the worker's re-check follows).
+TEST_CASE("SharedDocument: a cancel past the gate drops the text once", "[core][shared]") {
+    Document doc = open_fb2();
+    auto slot   = std::make_shared<RenderSlot>();
+    auto after  = std::make_shared<RenderSlot>();
+    auto wanted = std::make_shared<std::atomic<int>>(0);
+    auto cancel = std::make_shared<std::atomic<bool>>(false);
+    auto texts  = std::make_shared<std::atomic<int>>(0);
+    // Written on the worker, read after the sentinel `after` has completed.
+    auto drops  = std::make_shared<std::vector<std::uint64_t>>();
+    Parker parker(GateClass::Render);
+    SharedDocumentAccess::set_after_release_hook(doc, &Parker::hook, &parker);
+    RenderEngine eng(doc, 1, nullptr, std::nullopt, DocumentShare::Shared);
+    ReleaseAll release{parker};
+
+    auto req = render_into(0, 0.5f, slot);
+    req.cancel_flag     = cancel;
+    req.text_wanted     = wanted;
+    req.text_serial     = 7;
+    req.on_text         = [texts](Document::TextPage) { texts->fetch_add(1); };
+    req.on_text_dropped = [drops](std::uint64_t serial) { drops->push_back(serial); };
+    eng.submit(std::move(req));
+    REQUIRE(parker.wait_parked(1));
+
+    // A P1 sentinel runs after the whole iteration, drop notice included.
+    const auto finish = [&] {
+        auto sentinel = render_into(0, 0.5f, after);
+        sentinel.priority = 1;
+        eng.submit(std::move(sentinel));
+        parker.release_all();
+        REQUIRE(after->wait());
+    };
+    bool pixmap = false;
+
+    SECTION("cancelled at checkpoint B") {
+        cancel->store(true);
+        finish();
+    }
+    SECTION("cancelled after the text build") {
+        parker.release_one();
+        REQUIRE(parker.wait_parked(2));
+        cancel->store(true);
+        finish();
+        pixmap = true;
+    }
+    SECTION("no longer wanted after the text build") {
+        parker.release_one();
+        REQUIRE(parker.wait_parked(2));
+        wanted->store(-1, std::memory_order_relaxed);
+        finish();
+        pixmap = true;
+    }
+
+    CHECK(*drops == std::vector<std::uint64_t>{7});
+    CHECK(texts->load() == 0);
+    CHECK(slot->non_null == pixmap);
+}
+
 // Review Focus 3: a page that fails to load inside the hold is caught there,
 // and the gate is released for the next page.
 TEST_CASE("RenderEngine: a shared worker's failed page releases the gate", "[core][shared]") {

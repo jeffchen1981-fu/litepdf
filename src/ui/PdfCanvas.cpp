@@ -283,6 +283,10 @@ void PdfCanvas::set_view(litepdf::core::DocumentView* view) {
     // flight for the previous view is recognised as stale at completion
     // and dropped instead of painted over the new view (issue #35).
     ++impl_->view_epoch;
+    // (#167) Texts and drops still queued for this view are now ignored, so its
+    // pages must not stay pending. The incoming view only: the outgoing one may
+    // be destroyed.
+    if (view) view->forget_row_text_requests();
     // The RIGHT slot must be dropped on EVERY swap, not only the null one.
     // set_dual_page returns early when the flag already matches, so switching
     // between two tabs that are both in spread mode never cleared it and the
@@ -1075,10 +1079,10 @@ void PdfCanvas::strip_extend_to(int x_px, int y_px) {
     const float dpi   = static_cast<float>(GetDpiForWindow(hwnd_));
     const float x_dip = client_px_to_dip(static_cast<float>(x_px), dpi);
     const float y_dip = client_px_to_dip(static_cast<float>(y_px), dpi);
-    // D9: the nearest page on screen to the pointer's y clamped to the viewport,
-    // so a gap never freezes the extent and a pointer past the canvas edge
-    // selects to the edge of what is on screen.
-    const std::optional<int> page = impl_->strip_view.extent_page_at(y_dip);
+    // D9: the nearest page on screen to the pointer clamped to the viewport (in
+    // one column by y alone), so a gap never freezes the extent and a pointer
+    // past the canvas edge selects to the edge of what is on screen.
+    const std::optional<int> page = impl_->strip_view.extent_page_at(x_dip, y_dip);
     if (!page) return;
     const float y_clamped =
         std::clamp(y_dip, 0.0f, static_cast<float>(impl_->strip_view.viewport_h()));
@@ -1148,8 +1152,8 @@ void PdfCanvas::on_left_button_down(bool is_double_click_message, int x_px, int 
             }
             return;
         }
-        // The #98 slot when the page is the current one and its text is
-        // ready, else a synchronous build (text_for's contract).
+        // The #98 slot when the page is in the current row (#167) and its
+        // text is ready, else a synchronous build (text_for's contract).
         litepdf::core::Document::TextPage text = impl_->view->text_for(*page);
         if (!text.valid()) return;
         // (#53, spec 3.5) Mapped through the page's drawn rect, the one
@@ -1627,6 +1631,15 @@ LRESULT PdfCanvas::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             // when a text lands, so there is no invalidate.
             if (!impl_->view || meta->epoch != impl_->view_epoch) return 0;
             impl_->view->offer_text(std::move(meta->text));
+            return 0;
+        }
+        case WM_USER_TEXT_DROPPED: {
+            // (#167) A skipped text build: ask again at once. strip_active()
+            // implies a view.
+            if (static_cast<std::uint64_t>(l) != impl_->view_epoch || !strip_active()) return 0;
+            if (const auto page = impl_->view->text_dropped(static_cast<std::uint64_t>(w))) {
+                strip_request_text(*page);
+            }
             return 0;
         }
         case WM_USER_RENDER_DONE:

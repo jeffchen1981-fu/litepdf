@@ -65,8 +65,9 @@ std::wstring title_base() {
 
 constexpr UINT WM_USER_OPEN_OK       = WM_USER + 1;
 constexpr UINT WM_USER_OPEN_FAILED   = WM_USER + 2;
-// WM_USER + 3 to + 6 are WM_USER_RENDER_DONE, WM_USER_RENDER_DONE_RIGHT,
-// WM_USER_TEXT_READY and WM_USER_STRIP_DONE, reserved by PdfCanvas.
+// WM_USER + 3 to + 7 are WM_USER_RENDER_DONE, WM_USER_RENDER_DONE_RIGHT,
+// WM_USER_TEXT_READY, WM_USER_STRIP_DONE and WM_USER_TEXT_DROPPED, reserved by
+// PdfCanvas.
 // Phase 8 Task 1: encrypted-PDF password handshake. Worker thread can't
 // run a modal dialog (no message pump, no parent HWND), so on
 // OpenError::NeedsPassword the worker posts this message carrying the
@@ -1118,7 +1119,7 @@ void MainWindow::apply_effective_layout(litepdf::core::Tab* tab, bool carry_posi
     const bool strip_involved = target == litepdf::ui::LayoutKind::Strip ||
                                 current == litepdf::ui::LayoutKind::Strip;
     if (strip_involved && target != current) {
-        canvas_->switch_layout(target, 1, carry_position);  // #167 PR 3 wires 2
+        canvas_->switch_layout(target, 1, carry_position);  // #167 PR 4 wires 2
     } else {
         // Paged single <-> spread: today's path (spec deviation 2).
         canvas_->set_dual_page(target == litepdf::ui::LayoutKind::PagedSpread);

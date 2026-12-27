@@ -16,7 +16,8 @@
 //               attempt when it enters V, and is not retried while outside it)
 //   cancel      Pending pages outside V u P (inside retain), and P1 pages in V
 //               that are promoted, take their cancel transition
-//   submit_p0   V pages, largest visible area first; the first carries on_text
+//   submit_p0   V pages, largest visible area first; the first carries on_text,
+//               or in two columns every page of the current row does (#167)
 //   submit_p1   P pages, nearest first, while they fit in L1 beside V and the
 //               P pages already resident (Pending or Ready)
 //
@@ -155,6 +156,7 @@ struct ScheduleInput {
     std::size_t l1_budget = 0;
     std::function<std::size_t(int)> bytes_of;
     StripPageSet previous_visible;      // V as of the previous pass
+    std::vector<int> text_row;          // two columns: the current row's pages; empty in one
 };
 
 // Applied in member order; see the comment at the top of this file.
@@ -165,7 +167,7 @@ struct SchedulePlan {
     std::vector<int> cancel;
     std::vector<int> submit_p0;
     std::vector<int> submit_p1;
-    int text_on_p0 = -1;          // the page in submit_p0 that carries on_text
+    std::vector<int> text_on_p0;  // the pages of submit_p0 that carry on_text, in its order
     bool visible_changed = false;
 };
 
@@ -281,10 +283,13 @@ inline SchedulePlan plan_strip_pass(const std::map<int, PageSlot>& slots,
         }
     }
 
-    if (!in.visible_by_area.empty() &&
-        std::find(plan.submit_p0.begin(), plan.submit_p0.end(), in.visible_by_area.front()) !=
-            plan.submit_p0.end())
-        plan.text_on_p0 = in.visible_by_area.front();
+    for (int page : plan.submit_p0) {
+        const bool wants_text =
+            in.text_row.empty()
+                ? page == in.visible_by_area.front()
+                : std::find(in.text_row.begin(), in.text_row.end(), page) != in.text_row.end();
+        if (wants_text) plan.text_on_p0.push_back(page);
+    }
 
     plan.visible_changed = !strip_detail::same_visible(v, in.previous_visible);
     return plan;
@@ -319,7 +324,11 @@ public:
         }
         for (int page : plan.fail_reset) slots_[page] = PageSlot{};
         for (int page : plan.cancel) cancel_pending(slots_[page]);
-        for (int page : plan.submit_p0) submit(page, 0, page == plan.text_on_p0, in, out);
+        for (int page : plan.submit_p0) {
+            const bool with_text = std::find(plan.text_on_p0.begin(), plan.text_on_p0.end(),
+                                             page) != plan.text_on_p0.end();
+            submit(page, 0, with_text, in, out);
+        }
         for (int page : plan.submit_p1) submit(page, 1, false, in, out);
 
         if (plan.visible_changed) out.cancel_thumbnails();
@@ -352,17 +361,39 @@ public:
         }
     }
 
-    // spec 5.2 text prefetch, for a current-page change or the current page's P0
-    // completing. The text-only request is tracked apart from the page's slot and
-    // never changes it; a P0 carrying text is never cancelled here.
+    // spec 5.2 text prefetch, for a current-page change (the page, and in two
+    // columns the row's other page, #167), a completion of any page of the current
+    // row, or a drop notice. The text-only request is tracked apart from the
+    // page's slot and never changes it; a P0 carrying text is never cancelled here. A new
+    // request supersedes the page's own earlier one and those of pages not in `row`
+    // (two columns: the current row, #167), so an empty row keeps one at most.
+    // With a row, pages outside it are cancelled even when nothing is submitted:
+    // a row not yet in L1 must not leave the last row's requests queued. The page's
+    // own request then stays, as it may be what makes the page pending.
     bool request_text(int page, bool slot_has_text, bool text_pending, bool l1_contains,
-                      Submitter& out) {
-        if (slot_has_text || text_pending || !l1_contains) return false;
-        if (text_flag_) text_flag_->store(true);
-        text_flag_ = std::make_shared<std::atomic<bool>>(false);
-        out.submit(page, 1, true, text_flag_);
+                      Submitter& out, const std::vector<int>& row = {}) {
+        const bool refused = slot_has_text || text_pending || !l1_contains;
+        if (refused && row.empty()) return false;
+        for (auto it = text_flags_.begin(); it != text_flags_.end();) {
+            const bool keep = it->first == page
+                                  ? refused
+                                  : std::find(row.begin(), row.end(), it->first) != row.end();
+            if (keep) {
+                ++it;
+                continue;
+            }
+            it->second->store(true);
+            it = text_flags_.erase(it);
+        }
+        if (refused) return false;
+        auto flag = std::make_shared<std::atomic<bool>>(false);
+        text_flags_[page] = flag;
+        out.submit(page, 1, true, std::move(flag));
         return true;
     }
+
+    // A text-only request is on record. Test observability.
+    bool has_text_request(int page) const { return text_flags_.count(page) != 0; }
 
     const PageSlot* slot(int page) const {
         const auto it = slots_.find(page);
@@ -377,8 +408,8 @@ public:
             out.released(page);
         }
         slots_.clear();
-        if (text_flag_) text_flag_->store(true);
-        text_flag_.reset();
+        for (auto& [page, flag] : text_flags_) flag->store(true);
+        text_flags_.clear();
     }
 
 private:
@@ -411,7 +442,8 @@ private:
     }
 
     std::map<int, PageSlot> slots_;
-    std::shared_ptr<std::atomic<bool>> text_flag_;  // the latest text-only request
+    // The text-only requests on record, by page.
+    std::map<int, std::shared_ptr<std::atomic<bool>>> text_flags_;
 };
 
 }  // namespace litepdf::ui

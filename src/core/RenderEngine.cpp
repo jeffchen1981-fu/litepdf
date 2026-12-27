@@ -142,9 +142,12 @@ struct RenderEngine::Impl {
     // Document's under one gate hold in the Render class (Shared, #229) -- and
     // hands it to on_text, unless a skip rule holds (spec §3.3). Not calling
     // on_text is always allowed: the UI then builds the text synchronously.
+    // Returns true when rule 2, 3 or 4 ended it, before or after the build (the
+    // caller then sends on_text_dropped); false when it delivered, when stopping,
+    // when the gate refused, or when the built text is invalid (#167).
     //   1. stopping: the engine is being destroyed; the queue still drains, so
     //      without this every queued build would run while the UI thread joins.
-    //   2. text_wanted no longer holds req.page_num.
+    //   2. text_wanted no longer holds text_key (page_num while that is -1).
     //   3. a priority-0 request is waiting: it is newer and must not wait
     //      behind this build. If it needs text, it carries its own on_text.
     //   4. the request's cancel flag is set.
@@ -154,25 +157,26 @@ struct RenderEngine::Impl {
     // stext page through its own escrow. The check is not atomic with the start
     // of the build: a change that lands in between costs one build that cannot
     // be pre-empted (spec §3.3 residual).
-    static void maybe_deliver_text(Impl* impl, const RenderRequest& req,
+    static bool maybe_deliver_text(Impl* impl, const RenderRequest& req,
                                    const std::shared_ptr<std::atomic<bool>>& canceled,
                                    fz_context* ctx, std::size_t idx) {
-        if (!req.on_text) return;
+        if (!req.on_text) return false;
         {
             std::lock_guard<std::mutex> lk(impl->mtx);
-            if (impl->stopping) return;
+            if (impl->stopping) return false;
             // q is heap-ordered, not sorted; any entry may be a P0.
             for (const auto& entry : impl->q) {
                 if (entry.priority == 0 && !(entry.canceled && entry.canceled->load()))
-                    return;
+                    return true;
             }
         }
         const auto still_wanted = [&req, &canceled] {
+            const int key = req.text_key >= 0 ? req.text_key : req.page_num;
             return req.text_wanted
-                && req.text_wanted->load(std::memory_order_relaxed) == req.page_num
+                && req.text_wanted->load(std::memory_order_relaxed) == key
                 && !(canceled && canceled->load());
         };
-        if (!still_wanted()) return;
+        if (!still_wanted()) return true;
 
         impl->text_builds.fetch_add(1);
         Document::TextPage text;
@@ -189,16 +193,28 @@ struct RenderEngine::Impl {
             } catch (...) {
                 // The gate refused the acquire (std::system_error). Skipping
                 // the text is always allowed.
-                return;
+                return false;
             }
         }
 
         {
             std::lock_guard<std::mutex> lk(impl->mtx);
+            if (impl->stopping) return false;
+        }
+        if (!still_wanted()) return true;
+        if (text.valid()) req.on_text(std::move(text));
+        return false;
+    }
+
+    // (#167) Tells the caller that `req`'s text build was skipped. `stopping` is
+    // read under mtx; the callback runs with no lock held.
+    static void notify_text_dropped(Impl* impl, const RenderRequest& req) {
+        if (!req.on_text || !req.on_text_dropped) return;
+        {
+            std::lock_guard<std::mutex> lk(impl->mtx);
             if (impl->stopping) return;
         }
-        if (!still_wanted()) return;
-        if (text.valid()) req.on_text(std::move(text));
+        req.on_text_dropped(req.text_serial);
     }
 
     // Opens a per-worker fz_document on each worker's ctx (DocumentShare::Own):
@@ -376,6 +392,7 @@ struct RenderEngine::Impl {
             // tracking pending_tasks can decrement (e.g. ThumbnailRenderer drain).
             if (canceled && canceled->load()) {
                 if (req.on_complete) req.on_complete(nullptr, ctx);
+                notify_text_dropped(impl, req);
                 continue;
             }
 
@@ -390,12 +407,14 @@ struct RenderEngine::Impl {
                     // D3: L1-hit fast path still honors late cancellation before callback.
                     if (canceled && canceled->load()) {
                         fz_drop_pixmap(ctx, cached);
+                        notify_text_dropped(impl, req);
                         continue;
                     }
                     if (req.on_complete) {
                         req.on_complete(cached, ctx);
                         // (#98) cached is non-null here.
-                        maybe_deliver_text(impl, req, canceled, ctx, idx);
+                        if (maybe_deliver_text(impl, req, canceled, ctx, idx))
+                            notify_text_dropped(impl, req);
                     } else {
                         fz_drop_pixmap(ctx, cached);
                     }
@@ -442,6 +461,7 @@ struct RenderEngine::Impl {
             if (canceled && canceled->load()) {
                 if (dlist) fz_drop_display_list(ctx, dlist);
                 if (req.on_complete) req.on_complete(nullptr, ctx);
+                notify_text_dropped(impl, req);
                 continue;
             }
 
@@ -525,6 +545,7 @@ struct RenderEngine::Impl {
             if (canceled && canceled->load()) {
                 if (pix) fz_drop_pixmap(ctx, pix);
                 if (req.on_complete) req.on_complete(nullptr, ctx);
+                notify_text_dropped(impl, req);
                 continue;
             }
 
@@ -536,7 +557,8 @@ struct RenderEngine::Impl {
                 // (#98) Text only after a non-null pixmap: pix is not read
                 // again, only tested. A failed page load, rasterise or invert
                 // has no text (pinned by "sends no text after a failed render").
-                if (pix) maybe_deliver_text(impl, req, canceled, ctx, idx);
+                if (pix && maybe_deliver_text(impl, req, canceled, ctx, idx))
+                    notify_text_dropped(impl, req);
             } else if (pix) {
                 // No callback supplied; we own pix — drop to avoid a leak.
                 fz_drop_pixmap(ctx, pix);

@@ -129,13 +129,20 @@ std::uint64_t PageBitmapSet::Submitter::submit(int page, int priority, bool with
                             StripCompletionMeta{epoch, page, seq, flag && flag->load()});
         };
     litepdf::core::DocumentView::TextCb text_cb;
+    litepdf::core::DocumentView::TextDroppedCb dropped_cb;
     if (with_text) {
         text_cb = [target, epoch](litepdf::core::Document::TextPage t) {
             PdfCanvas::post_text_ready(target, std::move(t), epoch);
         };
+        // (#167) The view attaches it in two columns only. Runs on the worker;
+        // a failed post leaves the page pending until its row changes.
+        dropped_cb = [target, epoch](std::uint64_t serial) {
+            PostMessageW(target, WM_USER_TEXT_DROPPED, static_cast<WPARAM>(serial),
+                         static_cast<LPARAM>(epoch));
+        };
     }
     view_->request_page_render(page, priority, std::move(cb), std::move(flag),
-                               std::move(text_cb));
+                               std::move(text_cb), std::move(dropped_cb));
     return seq;
 }
 
@@ -253,6 +260,9 @@ void PdfCanvas::switch_layout(LayoutKind next, int columns, bool carry_position)
     impl_->right_bitmap.Reset();
     impl_->strip_set.bitmaps.clear();   // already empty when the strip was left
     ++impl_->view_epoch;
+    // (#167) Texts and drops still queued are now ignored, so their pages must
+    // not stay pending.
+    if (impl_->view) impl_->view->forget_row_text_requests();
     set_dual_page(next == LayoutKind::PagedSpread);
 
     // spec 6.2: the scrollbar exists only while the strip is shown, and the style
@@ -576,13 +586,13 @@ void PdfCanvas::strip_after_change() {
     strip_reschedule();
     if (changed) {
         // spec 5.2 text prefetch: the current page changed to c. After the
-        // pass, so a P0 that already carries c's text makes this a no-op.
-        auto* v = impl_->view;
-        const int c = v->current_page();
-        PageBitmapSet::Submitter sub(impl_->strip_set, v, hwnd_, impl_->view_epoch);
-        impl_->strip_set.state.request_text(c, v->has_text_for(c),
-                                            v->pending_text_page() == c,
-                                            v->l1_contains(c), sub);
+        // pass, so a P0 that already carries c's text makes this a no-op. Then
+        // the other page of c's row, in two columns (#167).
+        const int c = impl_->view->current_page();
+        strip_request_text(c);
+        for (const int p : impl_->view->current_row()) {
+            if (p != c) strip_request_text(p);
+        }
     }
     if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
     // spec 7.1: Windows sends no WM_SETCURSOR when content scrolls under a still
@@ -674,6 +684,14 @@ void PdfCanvas::strip_update_scrollbar() {
     SetScrollInfo(hwnd_, SB_VERT, &si, TRUE);
 }
 
+void PdfCanvas::strip_request_text(int page) {
+    auto* v = impl_->view;
+    PageBitmapSet::Submitter sub(impl_->strip_set, v, hwnd_, impl_->view_epoch);
+    impl_->strip_set.state.request_text(
+        page, v->has_text_for(page), v->text_pending_for(page), v->l1_contains(page), sub,
+        v->two_column() ? v->current_row() : std::vector<int>{});
+}
+
 void PdfCanvas::strip_reschedule() {
     if (!strip_active()) return;
     auto* v = impl_->view;
@@ -712,6 +730,8 @@ void PdfCanvas::strip_reschedule() {
         return litepdf::core::estimated_pixmap_bytes(s.width_pt, s.height_pt, scale);
     };
     in.previous_visible = set.previous_visible;
+    // #167: two columns ask for the text of both pages of the current row.
+    if (v->two_column()) in.text_row = v->current_row();
 
     PageBitmapSet::Submitter sub(set, v, hwnd_, impl_->view_epoch);
     set.state.run_pass(in, sub);
@@ -961,12 +981,11 @@ void PdfCanvas::strip_on_done(WPARAM w, LPARAM l) {
                 set.bitmaps[id.page] = std::move(bmp);
                 ColdStartTimer::mark(3);   // first pixmap -> D2D bitmap (idempotent)
                 auto* v = impl_->view;
-                if (id.page == v->current_page()) {
-                    // spec 5.2: the current page's P0 completed.
-                    PageBitmapSet::Submitter sub(set, v, hwnd_, impl_->view_epoch);
-                    set.state.request_text(id.page, v->has_text_for(id.page),
-                                           v->pending_text_page() == id.page,
-                                           v->l1_contains(id.page), sub);
+                const std::vector<int> row = v->current_row();
+                if (std::find(row.begin(), row.end(), id.page) != row.end()) {
+                    // spec 5.2: the current page's P0 completed (#167: or that
+                    // of the other page of its row).
+                    strip_request_text(id.page);
                 }
             } else {
                 // OtherFailure turns a Pending page holding a stale bitmap into

@@ -1,6 +1,7 @@
-// #98: DocumentView keeps at most one text page per tab -- the current page's --
-// in a slot, asks its P0 render request for the page's text while the slot does
-// not hold it, and serves text-selection presses from the slot (spec §3.5,
+// #98: DocumentView keeps the current page's text in a slot (at most one text
+// page per tab; two in a two-column strip, the current row's, #167), asks its
+// P0 render request for the page's text while the slot does not hold it, and
+// serves text-selection presses from the slot (spec §3.5,
 // §5.1-2, -3, -6).
 //
 // Every view gets a viewport right after it is built: without one the fit
@@ -14,13 +15,17 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <future>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 // The few C-ABI entry points the callbacks and the probe need; keeps this TU
 // MuPDF-header-free (see test_document_view.cpp).
@@ -104,6 +109,40 @@ EscrowContext family_probe(const DocumentView& view) {
 
 std::size_t contexts(const EscrowContext& probe) {
     return litepdf::core::detail::family_context_count(probe.get());
+}
+
+// --- the two-column strip (#167) -------------------------------------------
+// selection.pdf's rows are (0), (1,2), (3,4), (5,6), (7).
+
+void two_column_view(DocumentView& view, int page) {
+    set_test_viewport(view);
+    view.set_dual_page(true);
+    view.set_continuous(true);
+    (void)view.set_current_page(page);
+}
+
+// A strip request for `page` with both text callbacks. Its cancel flag is set
+// already, so no text is built. When the request carried text, the worker
+// reports the skipped build and the future yields its serial.
+std::future<std::uint64_t> request_text(DocumentView& view, int page) {
+    auto promise = std::make_shared<std::promise<std::uint64_t>>();
+    auto serial = promise->get_future();
+    (void)view.request_page_render(
+        page, 0, drop_pixmap, std::make_shared<std::atomic<bool>>(true),
+        [](Document::TextPage) {},
+        [promise](std::uint64_t s) { promise->set_value(s); });
+    return serial;
+}
+
+std::uint64_t serial_of(std::future<std::uint64_t> f) {
+    REQUIRE(f.wait_for(kWait) == std::future_status::ready);
+    return f.get();
+}
+
+void offer(DocumentView& view, int page) {
+    Document::TextPage t = view.document().text_page(static_cast<std::size_t>(page));
+    REQUIRE(t.valid());
+    view.offer_text(std::move(t));
 }
 
 }  // namespace
@@ -228,27 +267,27 @@ TEST_CASE("DocumentView keeps text_wanted in step with the page",
     const DocumentView::TextCb ignore_text = [](Document::TextPage) {};
 
     REQUIRE(view.current_page() == 0);
-    REQUIRE(view.pending_text_page() == -1);
+    REQUIRE(view.text_wanted_key() == -1);
     view.request_render_with_prefetch(0, drop_pixmap, ignore_text);
-    REQUIRE(view.pending_text_page() == 0);
+    REQUIRE(view.text_pending_for(0));
 
     REQUIRE(view.set_current_page(1));
-    REQUIRE(view.pending_text_page() == -1);
+    REQUIRE(view.text_wanted_key() == -1);
     view.request_render_with_prefetch(1, drop_pixmap, ignore_text);
-    REQUIRE(view.pending_text_page() == 1);
+    REQUIRE(view.text_pending_for(1));
     view.offer_text(view.document().text_page(1));
     REQUIRE(view.has_text_for(1));
-    REQUIRE(view.pending_text_page() == -1);
+    REQUIRE(view.text_wanted_key() == -1);
 
     // The slot holds page 1: no text is requested.
     view.request_render_with_prefetch(1, drop_pixmap, ignore_text);
-    REQUIRE(view.pending_text_page() == -1);
+    REQUIRE(view.text_wanted_key() == -1);
 
     REQUIRE(view.set_current_page(2));
     view.request_render_with_prefetch(2, drop_pixmap, ignore_text);
-    REQUIRE(view.pending_text_page() == 2);
+    REQUIRE(view.text_pending_for(2));
     view.set_dual_page(true);
-    REQUIRE(view.pending_text_page() == -1);
+    REQUIRE(view.text_wanted_key() == -1);
 }
 
 namespace {
@@ -289,4 +328,233 @@ TEST_CASE("DocumentView a worker-built text page outlives its view",
           "[core][view][text_prefetch]") {
     SECTION("selection.pdf") { require_worker_text_outlives_view(kSelection, nullptr); }
     SECTION("type3.pdf")     { require_worker_text_outlives_view("tests/fixtures/type3.pdf", "ABBA"); }
+}
+
+TEST_CASE("DocumentView two-column: the slot holds both pages of the row",
+          "[core][view][text_prefetch]") {
+    InlineDispatcher disp;
+    DocumentView view(open_fixture(kSelection), disp);
+    two_column_view(view, 1);
+    REQUIRE(view.current_row() == std::vector<int>{1, 2});
+
+    (void)request_text(view, 1);
+    (void)request_text(view, 2);
+    REQUIRE(view.text_wanted_key() == 1);
+
+    offer(view, 1);
+    REQUIRE(view.text_wanted_key() == 1);
+    REQUIRE(view.has_text_for(1));
+    REQUIRE_FALSE(view.text_pending_for(1));
+    REQUIRE(view.text_pending_for(2));
+
+    offer(view, 2);
+    REQUIRE(view.text_wanted_key() == -1);
+    REQUIRE(view.has_text_for(1));
+    REQUIRE(view.has_text_for(2));
+
+    const std::size_t builds = view.sync_text_builds();
+    REQUIRE(view.text_for(1).page() == 1);
+    REQUIRE(view.text_for(2).page() == 2);
+    REQUIRE(view.sync_text_builds() == builds);
+}
+
+TEST_CASE("DocumentView two-column: text_for fills the row and keeps the other page wanted",
+          "[core][view][text_prefetch]") {
+    InlineDispatcher disp;
+    DocumentView view(open_fixture(kSelection), disp);
+    two_column_view(view, 1);
+    (void)request_text(view, 1);
+    (void)request_text(view, 2);
+
+    REQUIRE(view.text_for(2).page() == 2);
+    REQUIRE(view.sync_text_builds() == 1);
+    REQUIRE(view.has_text_for(2));
+    REQUIRE(view.text_wanted_key() == 1);
+    REQUIRE(view.text_pending_for(1));
+}
+
+TEST_CASE("DocumentView two-column: crossing the spine keeps the text",
+          "[core][view][text_prefetch]") {
+    InlineDispatcher disp;
+    DocumentView view(open_fixture(kSelection), disp);
+    two_column_view(view, 1);
+    offer(view, 1);
+    offer(view, 2);
+
+    REQUIRE(view.set_current_page(2));
+    REQUIRE(view.has_text_for(1));
+    REQUIRE(view.has_text_for(2));
+
+    REQUIRE(view.set_current_page(3));
+    REQUIRE_FALSE(view.has_text_for(1));
+    REQUIRE_FALSE(view.has_text_for(2));
+}
+
+TEST_CASE("DocumentView two-column: a row change forgets the row's requests",
+          "[core][view][text_prefetch]") {
+    InlineDispatcher disp;
+    DocumentView view(open_fixture(kSelection), disp);
+    two_column_view(view, 1);
+    const std::uint64_t serial = serial_of(request_text(view, 2));
+    REQUIRE(view.text_pending_for(2));
+
+    REQUIRE(view.set_current_page(3));
+    REQUIRE_FALSE(view.text_pending_for(2));
+    REQUIRE(view.text_wanted_key() == -1);
+    REQUIRE(view.text_dropped(serial) == std::nullopt);
+    offer(view, 2);
+    REQUIRE_FALSE(view.has_text_for(2));
+}
+
+TEST_CASE("DocumentView two-column: a drop forgets only its own request",
+          "[core][view][text_prefetch]") {
+    InlineDispatcher disp;
+    DocumentView view(open_fixture(kSelection), disp);
+    two_column_view(view, 1);
+    const std::uint64_t s1 = serial_of(request_text(view, 2));
+    const std::uint64_t s2 = serial_of(request_text(view, 2));
+    REQUIRE(s1 != s2);
+
+    REQUIRE(view.text_dropped(s1) == std::nullopt);
+    REQUIRE(view.text_pending_for(2));
+    REQUIRE(view.text_dropped(s2) == std::optional<int>(2));
+    REQUIRE_FALSE(view.text_pending_for(2));
+    REQUIRE(view.text_dropped(s2) == std::nullopt);
+}
+
+TEST_CASE("DocumentView two-column: a page outside the row carries no text",
+          "[core][view][text_prefetch]") {
+    InlineDispatcher disp;
+    DocumentView view(open_fixture(kSelection), disp);
+    two_column_view(view, 1);
+    (void)request_text(view, 5);
+    REQUIRE(view.text_wanted_key() == -1);
+    REQUIRE_FALSE(view.text_pending_for(5));
+}
+
+TEST_CASE("DocumentView two-column: leaving empties the slot",
+          "[core][view][text_prefetch]") {
+    InlineDispatcher disp;
+    DocumentView view(open_fixture(kSelection), disp);
+    two_column_view(view, 1);
+    offer(view, 1);
+    (void)request_text(view, 2);
+    REQUIRE(view.text_pending_for(2));
+
+    SECTION("two-page off") { view.set_dual_page(false); }
+    SECTION("continuous off") { view.set_continuous(false); }
+
+    REQUIRE_FALSE(view.has_text_for(1));
+    REQUIRE_FALSE(view.has_text_for(2));
+    REQUIRE_FALSE(view.text_pending_for(1));
+    REQUIRE_FALSE(view.text_pending_for(2));
+    REQUIRE(view.text_wanted_key() == -1);
+}
+
+TEST_CASE("DocumentView two-column: a row of one page completes alone",
+          "[core][view][text_prefetch]") {
+    InlineDispatcher disp;
+    DocumentView view(open_fixture(kSelection), disp);
+    two_column_view(view, 0);
+    for (const int page : {0, 7}) {
+        INFO("page " << page);
+        (void)view.set_current_page(page);
+        REQUIRE(view.current_row() == std::vector<int>{page});
+        (void)request_text(view, page);
+        REQUIRE(view.text_wanted_key() == page);
+        offer(view, page);
+        REQUIRE(view.text_wanted_key() == -1);
+    }
+}
+
+TEST_CASE("DocumentView two-column: forgetting the row's requests keeps the slot",
+          "[core][view][text_prefetch]") {
+    InlineDispatcher disp;
+    DocumentView view(open_fixture(kSelection), disp);
+
+    SECTION("two columns") {
+        two_column_view(view, 1);
+        offer(view, 1);
+        (void)request_text(view, 2);
+        REQUIRE(view.text_pending_for(2));
+        view.forget_row_text_requests();
+        REQUIRE(view.has_text_for(1));
+        REQUIRE_FALSE(view.text_pending_for(2));
+        REQUIRE(view.text_wanted_key() == -1);
+    }
+
+    SECTION("one column") {
+        set_test_viewport(view);
+        (void)request_text(view, 0);
+        REQUIRE(view.text_pending_for(0));
+        view.forget_row_text_requests();
+        REQUIRE(view.text_pending_for(0));
+        REQUIRE(view.text_wanted_key() == 0);
+    }
+}
+
+TEST_CASE("DocumentView one column: the last text request is the pending one",
+          "[core][view][text_prefetch]") {
+    InlineDispatcher disp;
+    // One worker, so the sentinel below is taken after both requests.
+    DocumentView view(open_fixture(kSelection), disp, std::nullopt, 1);
+    set_test_viewport(view);
+
+    auto drops = std::make_shared<std::atomic<int>>(0);
+    for (const int page : {0, 1}) {
+        (void)view.request_page_render(
+            page, 0, drop_pixmap, std::make_shared<std::atomic<bool>>(true),
+            [](Document::TextPage) {},
+            [drops](std::uint64_t) { ++*drops; });
+    }
+    REQUIRE_FALSE(view.text_pending_for(0));
+    REQUIRE(view.text_pending_for(1));
+    for (std::uint64_t n = 0; n <= 3; ++n) REQUIRE(view.text_dropped(n) == std::nullopt);
+    REQUIRE(view.text_pending_for(1));
+
+    auto done = std::make_shared<std::promise<void>>();
+    auto sentinel = done->get_future();
+    (void)view.request_page_render(
+        2, 1,
+        [done](fz_pixmap* p, fz_context* ctx) {
+            drop_pixmap(p, ctx);
+            done->set_value();
+        },
+        std::make_shared<std::atomic<bool>>(false));
+    REQUIRE(sentinel.wait_for(kWait) == std::future_status::ready);
+    REQUIRE(drops->load() == 0);
+}
+
+TEST_CASE("DocumentView two-column: setting two-page again keeps the requests",
+          "[core][view][text_prefetch]") {
+    InlineDispatcher disp;
+    DocumentView view(open_fixture(kSelection), disp);
+    two_column_view(view, 1);
+    offer(view, 1);
+    (void)request_text(view, 2);
+
+    view.set_dual_page(true);
+    REQUIRE(view.has_text_for(1));
+    REQUIRE(view.text_pending_for(2));
+    REQUIRE(view.text_wanted_key() == 1);
+}
+
+TEST_CASE("DocumentView two-column: the paged submit carries no text",
+          "[core][view][text_prefetch]") {
+    InlineDispatcher disp;
+    DocumentView view(open_fixture(kSelection), disp);
+    two_column_view(view, 1);
+    view.request_render_with_prefetch(1, drop_pixmap, [](Document::TextPage) {});
+    REQUIRE_FALSE(view.text_pending_for(1));
+    REQUIRE(view.text_wanted_key() == -1);
+}
+
+TEST_CASE("DocumentView two-column: the prefetch gate is open",
+          "[core][view][text_prefetch]") {
+    InlineDispatcher disp;
+    DocumentView view(open_fixture(kSelection), disp);
+    two_column_view(view, 1);
+    REQUIRE(view.wants_text_prefetch(1));
+    view.set_continuous(false);   // the paged spread
+    REQUIRE_FALSE(view.wants_text_prefetch(1));
 }

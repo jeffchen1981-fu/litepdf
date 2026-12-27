@@ -122,7 +122,7 @@ TEST_CASE("StripSchedule: visible pages get P0 largest area first and the first 
     const SchedulePlan plan = s.run_pass(in, out);
 
     CHECK(plan.submit_p0 == std::vector<int>{3, 2, 4});
-    CHECK(plan.text_on_p0 == 3);
+    CHECK(plan.text_on_p0 == std::vector<int>{3});
     REQUIRE(out.submitted.size() == 3);
     CHECK(out.pages_at(0) == std::vector<int>{3, 2, 4});
     CHECK(out.submitted[0].with_text);
@@ -384,6 +384,97 @@ TEST_CASE("StripSchedule: a text request goes out only for a page still in L1",
     slot4_unchanged();
 }
 
+TEST_CASE("StripSchedule: both pages of the row carry text", "[ui][strip]") {
+    StripRenderState s;
+    FakeSubmitter out;
+    ScheduleInput in = input({1, 4});
+    in.visible_by_area = {2, 1, 3, 4};
+    in.text_row = {1, 2};
+
+    const SchedulePlan plan = s.run_pass(in, out);
+
+    CHECK(plan.text_on_p0 == std::vector<int>{2, 1});
+    REQUIRE(out.submitted.size() == 4);
+    for (const Submitted& x : out.submitted)
+        CHECK(x.with_text == (x.page == 1 || x.page == 2));
+}
+
+TEST_CASE("StripSchedule: a row page that needs no render carries no text", "[ui][strip]") {
+    StripRenderState s;
+    FakeSubmitter out;
+    s.slots()[1] = ready(1.0f);
+    ScheduleInput in = input({1, 4});
+    in.visible_by_area = {2, 1, 3, 4};
+    in.text_row = {1, 2};
+
+    const SchedulePlan plan = s.run_pass(in, out);
+
+    CHECK(plan.text_on_p0 == std::vector<int>{2});
+    REQUIRE(out.submitted.size() == 3);
+    for (const Submitted& x : out.submitted) CHECK(x.with_text == (x.page == 2));
+}
+
+TEST_CASE("StripSchedule: text requests of one row do not cancel each other", "[ui][strip]") {
+    StripRenderState s;
+    FakeSubmitter out;
+
+    CHECK(s.request_text(1, false, false, true, out, {1, 2}));
+    CHECK(s.request_text(2, false, false, true, out, {1, 2}));
+    REQUIRE(out.submitted.size() == 2);
+    CHECK_FALSE(out.submitted[0].flag->load());
+    CHECK_FALSE(out.submitted[1].flag->load());
+
+    CHECK(s.request_text(2, false, false, true, out, {1, 2}));
+    REQUIRE(out.submitted.size() == 3);
+    CHECK_FALSE(out.submitted[0].flag->load());
+    CHECK(out.submitted[1].flag->load());
+    CHECK_FALSE(out.submitted[2].flag->load());
+
+    CHECK(s.request_text(3, false, false, true, out, {3, 4}));
+    REQUIRE(out.submitted.size() == 4);
+    CHECK(out.submitted[0].flag->load());
+    CHECK(out.submitted[2].flag->load());
+    CHECK_FALSE(out.submitted[3].flag->load());
+    CHECK_FALSE(s.has_text_request(1));
+    CHECK_FALSE(s.has_text_request(2));
+    CHECK(s.has_text_request(3));
+
+    s.clear(out);
+    CHECK(out.submitted[3].flag->load());
+    CHECK_FALSE(s.has_text_request(3));
+}
+
+TEST_CASE("StripSchedule: a cold row still cancels the last row's text requests", "[ui][strip]") {
+    StripRenderState s;
+    FakeSubmitter out;
+
+    CHECK(s.request_text(1, false, false, true, out, {1, 2}));
+    CHECK(s.request_text(2, false, false, true, out, {1, 2}));
+    REQUIRE(s.has_text_request(1));
+    REQUIRE(s.has_text_request(2));
+
+    CHECK_FALSE(s.request_text(3, false, false, false, out, {3, 4}));  // not in L1
+    REQUIRE(out.submitted.size() == 2);
+    CHECK(out.submitted[0].flag->load());
+    CHECK(out.submitted[1].flag->load());
+    CHECK_FALSE(s.has_text_request(1));
+    CHECK_FALSE(s.has_text_request(2));
+
+    // The page's own request may be the one that makes it pending: it stays.
+    CHECK(s.request_text(3, false, false, true, out, {3, 4}));
+    REQUIRE(out.submitted.size() == 3);
+    CHECK_FALSE(s.request_text(3, false, true, true, out, {3, 4}));
+    CHECK_FALSE(out.submitted[2].flag->load());
+    CHECK(s.has_text_request(3));
+
+    // One column: a call that submits nothing touches nothing.
+    CHECK_FALSE(s.request_text(3, false, false, false, out));
+    CHECK_FALSE(s.request_text(5, false, false, false, out));
+    CHECK_FALSE(out.submitted[2].flag->load());
+    CHECK(s.has_text_request(3));
+    CHECK(out.submitted.size() == 3);
+}
+
 TEST_CASE("StripSchedule: prefetch range follows the travel direction", "[ui][strip]") {
     const StripLayout l = three_pages();
 
@@ -519,7 +610,7 @@ TEST_CASE("StripSchedule: no text rides on P0 when the current page needs no ren
     in.visible_by_area = {3, 2, 4};
     const SchedulePlan plan = s.run_pass(in, out);
     CHECK(plan.submit_p0 == std::vector<int>{2, 4});
-    CHECK(plan.text_on_p0 == -1);
+    CHECK(plan.text_on_p0.empty());
     for (const Submitted& x : out.submitted) CHECK_FALSE(x.with_text);
 }
 
