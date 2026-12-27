@@ -49,7 +49,7 @@ namespace litepdf::ui {
 // from a superseded view (issue #35), from a submission a newer batch has
 // superseded, from a page the user has left, and a right-slot pixmap
 // arriving while the layout is single-page.
-// Must match the reservation in MainWindow.cpp (WM_USER + 3 to + 6).
+// Must match the reservation in MainWindow.cpp (WM_USER + 3 to + 7).
 inline constexpr UINT WM_USER_RENDER_DONE = WM_USER + 3;
 // (Phase 8 D10) Same payload as WM_USER_RENDER_DONE but the bitmap
 // lands in the RIGHT slot of the two-page spread layout instead of the
@@ -66,6 +66,12 @@ inline constexpr UINT WM_USER_TEXT_READY = WM_USER + 5;
 // escrow is empty for a null result. Same escrow discipline as
 // WM_USER_RENDER_DONE. Posted from PdfCanvasStrip.cpp.
 inline constexpr UINT WM_USER_STRIP_DONE = WM_USER + 6;
+// (#167) A two-column strip render skipped its text build. WPARAM = the
+// request's text serial, LPARAM = its view epoch; no heap payload. Posted from
+// PdfCanvasStrip.cpp.
+inline constexpr UINT WM_USER_TEXT_DROPPED = WM_USER + 7;
+static_assert(sizeof(WPARAM) >= sizeof(std::uint64_t),
+              "WM_USER_TEXT_DROPPED carries the text serial in WPARAM");
 
 class PdfCanvas {
 public:
@@ -728,6 +734,11 @@ private:
     // One scheduling pass (spec 5.2), then the bitmaps of the pages whose slot no
     // longer holds one are released.
     void strip_reschedule();
+
+    // (#98) A text-only request for `page`, unless the view holds its text, a
+    // request for it is pending or L1 lacks its pixmap. In two columns it leaves
+    // the current row's other text request alone (#167). Needs a view.
+    void strip_request_text(int page);
 
     // The scrollbar from the viewport model (spec 6.2).
     void strip_update_scrollbar();

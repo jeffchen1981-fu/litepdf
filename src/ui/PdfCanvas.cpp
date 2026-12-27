@@ -283,6 +283,10 @@ void PdfCanvas::set_view(litepdf::core::DocumentView* view) {
     // flight for the previous view is recognised as stale at completion
     // and dropped instead of painted over the new view (issue #35).
     ++impl_->view_epoch;
+    // (#167) Texts and drops still queued for this view are now ignored, so its
+    // pages must not stay pending. The incoming view only: the outgoing one may
+    // be destroyed.
+    if (view) view->forget_row_text_requests();
     // The RIGHT slot must be dropped on EVERY swap, not only the null one.
     // set_dual_page returns early when the flag already matches, so switching
     // between two tabs that are both in spread mode never cleared it and the
@@ -1627,6 +1631,15 @@ LRESULT PdfCanvas::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             // when a text lands, so there is no invalidate.
             if (!impl_->view || meta->epoch != impl_->view_epoch) return 0;
             impl_->view->offer_text(std::move(meta->text));
+            return 0;
+        }
+        case WM_USER_TEXT_DROPPED: {
+            // (#167) A skipped text build: ask again at once. strip_active()
+            // implies a view.
+            if (static_cast<std::uint64_t>(l) != impl_->view_epoch || !strip_active()) return 0;
+            if (const auto page = impl_->view->text_dropped(static_cast<std::uint64_t>(w))) {
+                strip_request_text(*page);
+            }
             return 0;
         }
         case WM_USER_RENDER_DONE:
