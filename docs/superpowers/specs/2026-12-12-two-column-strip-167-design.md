@@ -474,7 +474,9 @@ The #98 slot becomes **row-wide in two columns** (one page otherwise). Five chan
 5. `StripRenderState::text_flag_` becomes one flag per page. `request_text` cancels the flags of
    pages **outside the current row** and the page's own previous flag (one column: every earlier
    flag, today's behaviour, so `test_strip_schedule.cpp:379`'s "page 5's request cancels page 4's"
-   stays unedited). `test_text_prefetch_view.cpp:231-251` asserts `pending_text_page()`; PR 3
+   stays unedited). In two columns the pages outside the row are cancelled even when the call submits
+   nothing (a page not yet in L1), so a cold row does not leave the last row's requests queued
+   (amended 2026-12-28). `test_text_prefetch_view.cpp:231-251` asserts `pending_text_page()`; PR 3
    rewrites it to `text_pending_for` with the same expected values, and adds the one-column case
    that case never reaches (two text submissions without a page change, §5.3).
 
