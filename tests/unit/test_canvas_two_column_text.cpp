@@ -148,6 +148,34 @@ TEST_CASE("PdfCanvas two-column: a tab switch forgets the row's requests",
     rig.land_text({1, 2});
 }
 
+TEST_CASE("PdfCanvas two-column: a row already rendered asks for both pages' text",
+          "[ui][canvas][strip]") {
+    TextRig rig;
+    rig.enter_two_column_strip();
+    rig.land_strip(1);
+    rig.land_strip(2);
+    REQUIRE(rig.view().current_page() == 0);
+    rig.canvas().strip_navigate(1);
+    // No render is left to complete for row 1, so the page change alone asks.
+    CHECK(Access::strip_text_requested(rig.canvas(), 1));
+    CHECK(Access::strip_text_requested(rig.canvas(), 2));
+    rig.land_text({1, 2});
+}
+
+TEST_CASE("PdfCanvas two-column: a layout switch forgets the row's requests",
+          "[ui][canvas][strip]") {
+    TextRig rig;
+    rig.enter_at_row_1();
+    rig.land_strip(1);
+    rig.land_strip(2);
+    REQUIRE(rig.view().text_pending_for(2));
+    rig.canvas().switch_layout(LayoutKind::Strip, 2, true);
+    CHECK_FALSE(rig.view().text_pending_for(1));
+    CHECK_FALSE(rig.view().text_pending_for(2));
+    rig.strip_kick(KickReason::Layout);
+    rig.land_text({1, 2});
+}
+
 TEST_CASE("PdfCanvas one column: a text drop message changes nothing", "[ui][canvas][strip]") {
     TextRig rig;
     rig.enter_strip();
