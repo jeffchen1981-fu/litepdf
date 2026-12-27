@@ -385,7 +385,8 @@ nearest y, ties to the lower row; among that row's on-screen pages take the one 
   - `PdfCanvas two-column: auto-scroll carries the extent to a lower row`: press on page 2, hold at
     client height + 40, step the clock 100 ms at a time until the scroll has grown by 330 DIP (at
     most 40 steps, REQUIRE it got there) → after each step the live extent page is in
-    `strip_on_screen`, and at the end its row is below row 1.
+    `strip_on_screen`, and at the end its row is below the row held right after the arming move,
+    which already reaches a lower row. (Task 5's review: "below row 1" passes with a frozen extent.)
   - `PdfCanvas two-column: select all selects the document`: 1000 pages, `whole`, `lo_page() == 0`,
     `hi_page() == 999` (A3).
   - `PdfCanvas two-column: a hit paints on the right page`: `kPairs`, `hits_on_every_page()`,
@@ -394,10 +395,10 @@ nearest y, ties to the lower row; among that row's on-screen pages take the one 
 - [ ] **Step 4: Add the owed clockwise test** to `test_canvas_two_column_strip.cpp`:
   `PdfCanvas two-column: a clockwise hit is centred by its turned edges`: `kMarker`, zoom 2.0, two
   columns, navigate to page 1, `rotate(true)`, pan to the right end, REQUIRE page 1 off screen,
-  `scroll_into_view(hit_at(1, 412.0f))`. With `Rotation{1}` the turned quad's centre is at
-  `vp_w / 2` within 1 DIP, and REQUIRE the pan strictly inside its clamp range. (412 puts the turned
-  centre 421 pt from the page's left edge, where the clamp cannot engage; the unturned edges would
-  centre x = 150 pt instead.)
+  `scroll_into_view(hit_at(1, 300.0f))`. With `Rotation{1}` the turned quad's centre is at
+  `vp_w / 2` within 1 DIP, and REQUIRE the pan strictly inside its clamp range. (300 puts the turned
+  centre 533 pt from the page's left edge, 309 pt if turned the other way; the unturned edges would
+  centre x = 150 pt instead. The first draft's 412 sits at the page's middle, where both turns agree.)
 - [ ] **Step 5: Run** `"[strip]"`, `"[canvas]"`: PASS.
 - [ ] **Step 6: Mutants:** candidate rows from `visible()` → "the extent never leaves the screen";
   the row's last page always taken → "the extent picks the row then the column"; `strip_extend_to`
