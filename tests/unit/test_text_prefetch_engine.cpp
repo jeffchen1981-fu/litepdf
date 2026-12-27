@@ -23,6 +23,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -167,6 +168,8 @@ struct Probe {
     std::atomic<int>  text_calls{0};
     std::promise<void>               completed;
     std::promise<Document::TextPage> text;
+    std::mutex                 drops_m;
+    std::vector<std::uint64_t> drops;   // guarded by drops_m
 
     // on_complete: records whether the pixmap was non-null and drops it on the
     // worker's context (valid for the callback's duration).
@@ -182,6 +185,16 @@ struct Probe {
         return [this](Document::TextPage t) {
             if (text_calls.fetch_add(1) == 0) text.set_value(std::move(t));
         };
+    }
+    std::function<void(std::uint64_t)> on_text_dropped() {
+        return [this](std::uint64_t serial) {
+            std::lock_guard<std::mutex> g(drops_m);
+            drops.push_back(serial);
+        };
+    }
+    std::vector<std::uint64_t> dropped() {
+        std::lock_guard<std::mutex> g(drops_m);
+        return drops;
     }
 };
 
@@ -205,6 +218,30 @@ template <class T>
     return f.wait_for(kWait) == std::future_status::ready;
 }
 
+// Probes a worker may still be touching after a test has seen their result (a
+// promise is still inside set_value when its future wakes). Declared before the
+// engine, so they are destroyed only after ~RenderEngine has joined.
+using Probes = std::vector<std::unique_ptr<Probe>>;
+
+// request() with text and a drop notice carrying serial 7.
+RenderEngine::RenderRequest drop_request(int page, int priority, Probe& probe,
+                                         ParkLatch* latch,
+                                         const std::shared_ptr<std::atomic<int>>& wanted) {
+    auto r = request(page, priority, probe, latch, true, wanted);
+    r.text_serial     = 7;
+    r.on_text_dropped = probe.on_text_dropped();
+    return r;
+}
+
+// Waits for every earlier request of a one-worker engine to finish its whole
+// iteration, text check and drop notice included: a P1 sentinel runs after them.
+void run_sentinel(RenderEngine& engine, Probes& probes) {
+    Probe& s = *probes.emplace_back(std::make_unique<Probe>());
+    auto done = s.completed.get_future();
+    engine.submit(request(kWordsPage, 1, s, nullptr, false, nullptr));
+    REQUIRE(ready(done));
+}
+
 bool quads_equal(const std::vector<Quad>& a, const std::vector<Quad>& b) {
     if (a.size() != b.size()) return false;
     for (std::size_t i = 0; i < a.size(); ++i) {
@@ -217,11 +254,6 @@ bool quads_equal(const std::vector<Quad>& a, const std::vector<Quad>& b) {
     }
     return true;
 }
-
-// Probes a worker may still be touching after a test has seen their result (a
-// promise is still inside set_value when its future wakes). Declared before the
-// engine, so they are destroyed only after ~RenderEngine has joined.
-using Probes = std::vector<std::unique_ptr<Probe>>;
 
 // The worker-built handle for `page` from a one-worker engine: a fresh `wanted`
 // per page, no park, so nothing skips the build.
@@ -490,6 +522,215 @@ TEST_CASE("RenderEngine sends no text after a failed render",
     CHECK(engine.text_builds_started() == 0);
     // Non-vacuity: the sentinel did render, so the worker was healthy.
     CHECK(s.got_pixmap.load());
+}
+
+TEST_CASE("RenderEngine builds text for either page of the wanted row",
+          "[core][render][text_prefetch]") {
+    Document doc = open_fixture("tests/fixtures/selection.pdf");
+    auto wanted = std::make_shared<std::atomic<int>>(3);
+    Probe a, b;
+    auto a_text = a.text.get_future();
+    auto b_text = b.text.get_future();
+    Probes probes;
+
+    RenderEngine engine(doc, 1);
+    auto first = drop_request(3, 0, a, nullptr, wanted);
+    first.text_key = 3;
+    engine.submit(std::move(first));
+    REQUIRE(ready(a_text));
+    auto second = drop_request(4, 0, b, nullptr, wanted);
+    second.text_key = 3;
+    engine.submit(std::move(second));
+    REQUIRE(ready(b_text));
+    run_sentinel(engine, probes);
+
+    CHECK(a_text.get().page() == 3);
+    CHECK(b_text.get().page() == 4);
+    CHECK(a.dropped().empty());
+    CHECK(b.dropped().empty());
+}
+
+TEST_CASE("RenderEngine reports a skipped text build once",
+          "[core][render][text_prefetch]") {
+    Document doc = open_fixture("tests/fixtures/selection.pdf");
+    auto wanted = std::make_shared<std::atomic<int>>(kWordsPage);
+    auto cancel_flag = std::make_shared<std::atomic<bool>>(false);
+    ParkLatch latch;
+    Probe a, b;
+    Probes probes;
+    const std::vector<std::uint64_t> once{7};
+
+    SECTION("cancelled before submit") {
+        cancel_flag->store(true);
+        RenderEngine engine(doc, 1);
+        auto req = drop_request(kWordsPage, 0, a, nullptr, wanted);
+        req.cancel_flag = cancel_flag;
+        engine.submit(std::move(req));
+        run_sentinel(engine, probes);
+        CHECK(a.dropped() == once);
+        CHECK(a.text_calls.load() == 0);
+    }
+
+    SECTION("cancelled while parked") {
+        RenderEngine engine(doc, 1);
+        const ReleaseOnExit guard{latch};
+        auto req = drop_request(kWordsPage, 0, a, &latch, wanted);
+        req.cancel_flag = cancel_flag;
+        engine.submit(std::move(req));
+        REQUIRE(latch.wait_entered());
+        cancel_flag->store(true);
+        latch.open();
+        run_sentinel(engine, probes);
+        CHECK(a.dropped() == once);
+        CHECK(a.text_calls.load() == 0);
+    }
+
+    SECTION("no longer wanted while parked") {
+        RenderEngine engine(doc, 1);
+        const ReleaseOnExit guard{latch};
+        engine.submit(drop_request(kWordsPage, 0, a, &latch, wanted));
+        REQUIRE(latch.wait_entered());
+        wanted->store(-1, std::memory_order_relaxed);
+        latch.open();
+        run_sentinel(engine, probes);
+        CHECK(a.dropped() == once);
+        CHECK(a.text_calls.load() == 0);
+    }
+
+    SECTION("a newer P0 queued while parked") {
+        auto b_done = b.completed.get_future();
+        RenderEngine engine(doc, 1);
+        const ReleaseOnExit guard{latch};
+        engine.submit(drop_request(kWordsPage, 0, a, &latch, wanted));
+        REQUIRE(latch.wait_entered());
+        engine.submit(request(kWordsPage, 0, b, nullptr, false, nullptr));
+        latch.open();
+        REQUIRE(ready(b_done));   // runs after a's whole iteration
+        CHECK(a.dropped() == once);
+        CHECK(a.text_calls.load() == 0);
+    }
+
+    SECTION("cancelled while parked on an L1 hit") {
+        fz_context* cache_ctx = doc.clone_context();
+        REQUIRE(cache_ctx);
+        {
+            PageCache cache(5, 10, cache_ctx);
+            auto warm_done = b.completed.get_future();
+            RenderEngine engine(doc, 1, &cache);
+            const ReleaseOnExit guard{latch};
+            engine.submit(request(kWordsPage, 0, b, nullptr, false, nullptr));
+            REQUIRE(ready(warm_done));
+            fz_pixmap* hit = cache.get_pixmap(kWordsPage, 1.0f);
+            REQUIRE(hit != nullptr);   // non-vacuity: the next request is an L1 hit
+            fz_drop_pixmap(cache_ctx, hit);
+
+            auto req = drop_request(kWordsPage, 0, a, &latch, wanted);
+            req.cancel_flag = cancel_flag;
+            engine.submit(std::move(req));
+            REQUIRE(latch.wait_entered());
+            cancel_flag->store(true);
+            latch.open();
+            run_sentinel(engine, probes);
+            CHECK(a.got_pixmap.load());
+            CHECK(a.dropped() == once);
+            CHECK(a.text_calls.load() == 0);
+        }
+        fz_drop_context(cache_ctx);
+    }
+}
+
+// A page past the end whose L1 entry exists: the worker delivers the pixmap and
+// starts a build, which yields no text. That is a failure, not a skip.
+TEST_CASE("RenderEngine a build without text sends no drop",
+          "[core][render][text_prefetch]") {
+    Document doc = open_fixture("tests/fixtures/selection.pdf");
+    const int past_end = static_cast<int>(doc.page_count());
+    fz_context* cache_ctx = doc.clone_context();
+    REQUIRE(cache_ctx);
+    {
+        PageCache cache(5, 10, cache_ctx);
+        auto wanted = std::make_shared<std::atomic<int>>(past_end);
+        Probe warm, a;
+        auto warm_done = warm.completed.get_future();
+        Probes probes;
+
+        RenderEngine engine(doc, 1, &cache);
+        engine.submit(request(kWordsPage, 0, warm, nullptr, false, nullptr));
+        REQUIRE(ready(warm_done));
+        fz_pixmap* pix = cache.get_pixmap(kWordsPage, 1.0f);
+        REQUIRE(pix != nullptr);
+        cache.put_pixmap(past_end, 1.0f, false, pix);   // the cache takes the ref
+
+        engine.submit(drop_request(past_end, 0, a, nullptr, wanted));
+        run_sentinel(engine, probes);
+
+        CHECK(a.got_pixmap.load());
+        CHECK(engine.text_builds_started() == 1);
+        CHECK(a.text_calls.load() == 0);
+        CHECK(a.dropped().empty());
+    }
+    fz_drop_context(cache_ctx);
+}
+
+TEST_CASE("RenderEngine a failed render sends no drop",
+          "[core][render][text_prefetch]") {
+    Document doc = open_fixture("tests/fixtures/selection.pdf");
+    const int past_end = static_cast<int>(doc.page_count());
+    auto wanted = std::make_shared<std::atomic<int>>(past_end);
+    Probe a;
+    Probes probes;
+
+    RenderEngine engine(doc, 1);
+    engine.submit(drop_request(past_end, 0, a, nullptr, wanted));
+    run_sentinel(engine, probes);
+
+    CHECK(a.completions.load() == 1);
+    CHECK_FALSE(a.got_pixmap.load());
+    CHECK(engine.text_builds_started() == 0);
+    CHECK(a.dropped().empty());
+}
+
+TEST_CASE("RenderEngine sends no drop once shutdown has begun",
+          "[core][render][text_prefetch]") {
+    Document doc = open_fixture("tests/fixtures/selection.pdf");
+    auto wanted = std::make_shared<std::atomic<int>>(kWordsPage);
+    auto cancel_flag = std::make_shared<std::atomic<bool>>(true);
+    ParkLatch latch;
+    Probe a, b;
+    Probes probes;
+    Probe& s = *probes.emplace_back(std::make_unique<Probe>());
+    auto s_done = s.completed.get_future();
+
+    RenderEngine engine(doc, 1);
+    const ReleaseOnExit guard{latch};
+    engine.submit(drop_request(kWordsPage, 0, a, &latch, wanted));
+    REQUIRE(latch.wait_entered());
+    auto req = drop_request(kWordsPage, 0, b, nullptr, wanted);
+    req.cancel_flag = cancel_flag;
+    engine.submit(std::move(req));
+    engine.submit(request(kWordsPage, 1, s, nullptr, false, nullptr));
+    engine.begin_shutdown();
+    latch.open();
+    REQUIRE(ready(s_done));
+
+    CHECK(b.completions.load() == 1);
+    CHECK(a.dropped().empty());
+    CHECK(b.dropped().empty());
+}
+
+TEST_CASE("RenderEngine sends no drop with delivered text",
+          "[core][render][text_prefetch]") {
+    Document doc = open_fixture("tests/fixtures/selection.pdf");
+    auto wanted = std::make_shared<std::atomic<int>>(kWordsPage);
+    Probe a;
+    Probes probes;
+
+    RenderEngine engine(doc, 1);
+    engine.submit(drop_request(kWordsPage, 0, a, nullptr, wanted));
+    run_sentinel(engine, probes);
+
+    CHECK(a.text_calls.load() == 1);
+    CHECK(a.dropped().empty());
 }
 
 TEST_CASE("TextPrefetch worker text equals Document text",

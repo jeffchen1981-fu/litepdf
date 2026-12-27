@@ -19,6 +19,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -81,8 +82,24 @@ public:
         // is always allowed, and the UI then builds synchronously.
         std::function<void(Document::TextPage)> on_text;
         // (#98) The page whose text is still wanted. on_text runs only while this holds
-        // req.page_num. Owned by the DocumentView, which writes it on the UI thread.
+        // text_key, or page_num while text_key is -1. Owned by the DocumentView, which
+        // writes it on the UI thread.
         std::shared_ptr<const std::atomic<int>> text_wanted;
+        // (#167) What text_wanted must hold for this request's text: a row's key,
+        // so either page of a two-column row passes. -1 means page_num.
+        int text_key = -1;
+        // (#167) Passed back by on_text_dropped, so the caller can tell which of
+        // its requests was dropped.
+        std::uint64_t text_serial = 0;
+        // (#167) Called on the worker with text_serial when this request's text build
+        // was SKIPPED (cancelled, no longer wanted, or a newer P0 waiting), so the
+        // caller may ask again. A FAILURE sends nothing -- a failed render, a refused
+        // gate, a build that yields no text -- or a page whose text never builds
+        // would be rebuilt as fast as messages post. Called after on_complete, at
+        // most once, and never when on_text was called; needs on_text set. Like
+        // on_text it is not synchronised with begin_shutdown(): one that passed the
+        // `stopping` check may still start just after that returns.
+        std::function<void(std::uint64_t)> on_text_dropped;
     };
 
     // The worker count a view gets unless it asks for fewer
