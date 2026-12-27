@@ -411,7 +411,7 @@ public:
         return best;
     }
 
-    // #167 spec 4.9: the drag's extent page. One column: the y form, x ignored.
+    // #167 spec 4.11: the drag's extent page. One column: the y form, x ignored.
     // Two columns, the point clamped to the viewport: of the rows with a page
     // on screen, the one whose band is nearest y (ties to the lower row); of
     // that row's on-screen pages, the one whose x extent is nearest x (ties to
