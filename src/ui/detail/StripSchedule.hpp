@@ -364,20 +364,28 @@ public:
     // spec 5.2 text prefetch, for a current-page change (the page, and in two
     // columns the row's other page, #167), a completion of any page of the current
     // row, or a drop notice. The text-only request is tracked apart from the
-    // page's slot and never changes it; a P0 carrying text is never cancelled here. It cancels
-    // the page's own earlier text-only request and those of pages not in `row`
+    // page's slot and never changes it; a P0 carrying text is never cancelled here. A new
+    // request supersedes the page's own earlier one and those of pages not in `row`
     // (two columns: the current row, #167), so an empty row keeps one at most.
+    // With a row, pages outside it are cancelled even when nothing is submitted:
+    // a row not yet in L1 must not leave the last row's requests queued. The page's
+    // own request then stays, as it may be what makes the page pending.
     bool request_text(int page, bool slot_has_text, bool text_pending, bool l1_contains,
                       Submitter& out, const std::vector<int>& row = {}) {
-        if (slot_has_text || text_pending || !l1_contains) return false;
+        const bool refused = slot_has_text || text_pending || !l1_contains;
+        if (refused && row.empty()) return false;
         for (auto it = text_flags_.begin(); it != text_flags_.end();) {
-            if (it->first != page && std::find(row.begin(), row.end(), it->first) != row.end()) {
+            const bool keep = it->first == page
+                                  ? refused
+                                  : std::find(row.begin(), row.end(), it->first) != row.end();
+            if (keep) {
                 ++it;
                 continue;
             }
             it->second->store(true);
             it = text_flags_.erase(it);
         }
+        if (refused) return false;
         auto flag = std::make_shared<std::atomic<bool>>(false);
         text_flags_[page] = flag;
         out.submit(page, 1, true, std::move(flag));

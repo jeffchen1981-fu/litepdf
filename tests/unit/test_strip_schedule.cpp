@@ -444,6 +444,37 @@ TEST_CASE("StripSchedule: text requests of one row do not cancel each other", "[
     CHECK_FALSE(s.has_text_request(3));
 }
 
+TEST_CASE("StripSchedule: a cold row still cancels the last row's text requests", "[ui][strip]") {
+    StripRenderState s;
+    FakeSubmitter out;
+
+    CHECK(s.request_text(1, false, false, true, out, {1, 2}));
+    CHECK(s.request_text(2, false, false, true, out, {1, 2}));
+    REQUIRE(s.has_text_request(1));
+    REQUIRE(s.has_text_request(2));
+
+    CHECK_FALSE(s.request_text(3, false, false, false, out, {3, 4}));  // not in L1
+    REQUIRE(out.submitted.size() == 2);
+    CHECK(out.submitted[0].flag->load());
+    CHECK(out.submitted[1].flag->load());
+    CHECK_FALSE(s.has_text_request(1));
+    CHECK_FALSE(s.has_text_request(2));
+
+    // The page's own request may be the one that makes it pending: it stays.
+    CHECK(s.request_text(3, false, false, true, out, {3, 4}));
+    REQUIRE(out.submitted.size() == 3);
+    CHECK_FALSE(s.request_text(3, false, true, true, out, {3, 4}));
+    CHECK_FALSE(out.submitted[2].flag->load());
+    CHECK(s.has_text_request(3));
+
+    // One column: a call that submits nothing touches nothing.
+    CHECK_FALSE(s.request_text(3, false, false, false, out));
+    CHECK_FALSE(s.request_text(5, false, false, false, out));
+    CHECK_FALSE(out.submitted[2].flag->load());
+    CHECK(s.has_text_request(3));
+    CHECK(out.submitted.size() == 3);
+}
+
 TEST_CASE("StripSchedule: prefetch range follows the travel direction", "[ui][strip]") {
     const StripLayout l = three_pages();
 
