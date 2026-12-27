@@ -414,7 +414,9 @@ A Two-Page toggle inside the strip (one ↔ two columns) goes through `switch_la
 - `strip_view.reset()` and `strip_set.clear()` run for strip → strip as for any switch (the scale
   usually changes).
 
-Strip ↔ paged spread and strip ↔ paged single keep today's carries (`StripCarry.hpp`,
+Two columns → paged single (amended with PR 4): the page's own left-edge x is carried and clamped;
+the two-column pan places the spine, not the page. Otherwise strip ↔ paged spread and strip ↔ paged
+single keep today's carries (`StripCarry.hpp`,
 #197/#210/#217/#218 rulings). A two-column strip's carry **out** to the paged spread takes the
 carried page as the spread's held page, as the one-column strip's does.
 

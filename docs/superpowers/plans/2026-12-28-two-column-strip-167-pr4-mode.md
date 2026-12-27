@@ -30,7 +30,10 @@ the PR 4 mutant of §5.6, and §6–§9, **as amended with this plan** (next sec
   "called once"). The carried page is already the view's current page.
 - **A3 — the horizontal carry's two edge cases** (§4.8). In one column a page that fits the viewport
   is centred whatever the pan, so there the pan becomes 0. In two columns, if the clamp or a
-  smaller page width leaves the carried page off screen, the §4.7 pin rule brings it back.
+  smaller page width leaves the carried page off screen, the §4.7 pin rule brings it back. Leaving
+  two columns for the paged single page also carries the page's own x: the strip's pan places the
+  spine there, so handing it on would throw a right page to its right edge. (Two columns with
+  `ContinuousScroll` off, then Two-Page off, reaches it.)
 - **A4 — `ApplyLayout.hpp`** (§4.1). `MainWindow` is not in the unit-test binary. The L1 cap on every
   call and the Two-Page handler's snap rule move to functions the rig can call.
 - **A5 — smoke "sets the default" by removing the value** (§5.4), as it does for `ContinuousScroll`:
@@ -175,6 +178,11 @@ TEST_CASE("PdfCanvas strip to strip: the page keeps its screen x at a custom zoo
     // zoom 3.0 (page 1260 wide, viewport about 983); enter_strip(); strip_navigate(2);
     // pan_by(-200, 0): strip_page_rect(2).x == Approx(-200).
     // to_columns 2: x == Approx(-200). to_columns 1: x == Approx(-200).
+TEST_CASE("PdfCanvas two-column: leaving for a single page keeps the page's x", ...)
+    // zoom 3.0; enter_two_column_strip(); strip_navigate(2): x == Approx(0). pan_by(-100, 0):
+    //   x == Approx(-100). view().set_dual_page(false); view().set_continuous(false);
+    //   switch_layout(PagedSingle, 1, true): rig.pan_x() == Approx(-100) (today: the clamp's
+    //   1000 - 1260 = -260).
 TEST_CASE("PdfCanvas strip to strip: a live thumb drag is ignored until it ends", ...)
     // enter_strip(); strip_navigate(2). Positive control: SendMessageW(hwnd, WM_VSCROLL,
     //   SB_THUMBTRACK, 0) ends the pin (CHECK_FALSE strip_pinned) and sets live.
@@ -204,20 +212,23 @@ TEST_CASE("PdfCanvas strip to strip: a live drag ends at a strip to strip switch
   then `keep_pin_on_screen()`. A no-op without a layout or for a page out of range. Not an input:
   it never ends the pin itself.
 - [ ] **Step 5: Implement the switch.** In `switch_layout`:
-  - after `carried` is captured, when `was_strip && next == LayoutKind::Strip` and the strip view has
-    a layout, keep `page_x = impl_->strip_view.page_rect(carried.page).x`;
+  - after `carried` is captured, when `was_strip`, the strip view has a layout, and either
+    `next == LayoutKind::Strip` or the outgoing `strip_columns` is 2, keep
+    `page_x = impl_->strip_view.page_rect(carried.page).x` (before `strip_columns` is overwritten);
   - the flags are cleared only when `impl_->strip && !was_strip`; a strip → strip switch touches
     neither (`strip_kick`'s relayout then marks a live drag dead); leaving the strip is unchanged;
   - pass `page_x` to `apply_layout_carry`, whose `Strip` case calls `sv.place_page_x(c.page, *page_x)`
     when it has a value, else today's `set_desired_pan_x(pan)` + `bring_page_on_screen_x(c.page)`.
-    Clamp `c.page` before both, as today.
+    Clamp `c.page` before both, as today. Its `PagedSingle` case clamps `*page_x` instead of `pan`
+    when it has a value; `PagedSpread` ignores it (pan 0, as today).
 
   Update the comments that say a strip entry always clears the flags, and `switch_layout`'s header
   comment ("into or out of the strip") to name the one ↔ two column switch.
 - [ ] **Step 6: Run** `"[strip]"`, `"[canvas]"`: PASS.
 - [ ] **Step 7: Mutants:** the pan scaled instead of `place_page_x` → "keeps its screen x"; the flags
   cleared on every strip entry → both thumb cases; the flags never cleared → "entering the strip
-  from a paged layout"; no `keep_pin_on_screen` → "brings a page the clamp leaves off screen back".
+  from a paged layout"; `page_x` kept for strip → strip only → "leaving for a single page";
+  no `keep_pin_on_screen` → "brings a page the clamp leaves off screen back".
 - [ ] **Step 8: Commit** `feat(strip): carry the reader between one and two columns (#167)`.
 
 ## Task 3: An unsizable page takes its row partner's size (A1)
@@ -384,22 +395,25 @@ TEST_CASE("apply_layout: a rotation keeps a right page current", ...)
   make 251 rows (the cover, then 250), so `8.0 + 251.0 * (792.0 * $Zoom + 8.0)`.
 - [ ] **Step 3: Rewrite Row 22.** It starts from Row 21's state: page 30, zoom `$zMenu`, a one-column
   strip. The range tells one column from two; `vscroll` alone cannot. Every wait uses
-  `Wait-StripState`, and each failure prints the last reading.
+  `Wait-StripState` on the range, pos or page box; check marks are read after it. Each failure prints
+  the last reading. The second tab is a copy of `large.pdf` in its own temp directory, removed in a
+  `finally` (Row 45's pattern, `:2519`); it opens at 100 %, so its ranges are the two formulas at 1.0.
   - **a.** 40062 → no scroll bar; 40062 checked, 40066 **unchecked**.
   - **b.** 40066 → two-column range (±2), page box 30; `TwoPageContinuous` 1, `ContinuousScroll` still
     1; both items checked.
   - **c.** `page-box-go 31` (a right page) → pos `15 × (792 × $zMenu + 8)` (±1). 40062 → one-column
     range, page box 31, pos `30 × (792 × $zMenu + 8)` (±1); 40062 unchecked, 40066 checked. 40062 →
     two-column range, page box 31, the first pos again.
-  - **d.** Forward `simple.pdf` → tab 2 active in a strip; 40062 unchecked, 40066 checked. 40033 →
+  - **d.** Forward the copy → tab 2 active, one-column range at 1.0; 40062 unchecked, 40066 checked. 40033 →
     tab 1: two-column range, page box 31, its pos (±1).
   - **e.** 40062 posted 10 times, then 40064 (Status Bar) as Row 23's FIFO barrier: once `client_h` has
     changed, all ten have run. 40064 again restores it. Then: two-column range, page box 31, the same
     pos (±1); five readings 100 ms apart agree; the process is alive.
-  - **f.** 40034 → tab 2; 40062 → two columns at once (`TwoPageContinuous` is 1): 40062 and 40066 both read checked;
+  - **f.** 40034 → tab 2; 40062 → two-column range at 1.0 at once (`TwoPageContinuous` is 1), both
+    items checked;
     40066 → no scroll bar, `TwoPageContinuous` 0, 40066 unchecked, 40062 checked. 40033 → tab 1: no
     scroll bar, page box 30 (the pair's left page).
-  - **g.** 40034, 40062 → tab 2 back to a strip, `ContinuousScroll` still 1. 40030 → one tab left
+  - **g.** 40034, 40062 → tab 2 back to the one-column range at 1.0, `ContinuousScroll` still 1. 40030 → one tab left
     (`tab-enum`), tab 1. Row 23 then runs unchanged.
 - [ ] **Step 4: Run the whole script through the wrapper**, `-ExpectDev`, in the background with file
   redirects. Expect every row `[OK]`, and both registry values, `session.json` and the MRU as before.
@@ -457,15 +471,16 @@ TEST_CASE("apply_layout: a rotation keeps a right page current", ...)
   - **(a)** one column, from page 2.
   - **(b)** two columns, `page-box-go 2`: a page wider than the viewport lands with its left edge at
     x = 0, so the right column is off screen and beyond the retain margin.
-  - **(c)** two columns, `page-box-go 3`, then `canvas-key 0x25` (Left, 48 DIP) 8 times: the spine sits
-    near the middle of the viewport and both columns are on screen.
+  - **(c)** two columns, `page-box-go 3`, then `canvas-key 0x25` (Left, `kStripArrowStepDip` = 100 DIP) 4
+    times: page 3's left edge is at x = 400 and the spine at 396 of about 770 DIP. The driver asserts
+    a client width of 600 to 1000 DIP, or stops.
 
-  Assert `max + 1` for the arm's column count at 800 %. Capture the window once in (c), DPI-aware, to
-  confirm that both columns show rendered pages. Dry-run one arm first and check that private bytes
+  Assert `max + 1` for the arm's column count at 800 %. Capture the window at the first
+  recorded step of each (b) and (c) run, DPI-aware: one column in (b), both in (c). Dry-run one arm first and check that private bytes
   move by at least 100 MiB on the zoom.
 - [ ] **Step 4: Run a, b, c, a, b, c**, in the background through the wrapper. Frozen before the first
-  run: **(b) passes** when its largest per-step private-bytes sample is no more than the larger of
-  5 % and the spread between the two (a) runs above (a)'s. On a miss, stop and report; no rerun and no
+  run: with a1, a2, b1, b2 = each run's largest per-step private bytes and A = max(a1, a2), **(b) passes**
+  when max(b1, b2) ≤ A + max(0.05 × A, |a1 − a2|). On a miss, stop and report; no rerun and no
   change to the driver. (c) has no pass mark.
 - [ ] **Step 5: Record** the readings in spec §5.5 as a table, and commit
   `docs(spec): two-column strip memory measurement (#167)`.
