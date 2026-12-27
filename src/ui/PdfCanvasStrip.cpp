@@ -581,7 +581,7 @@ void PdfCanvas::strip_after_change() {
         const int c = v->current_page();
         PageBitmapSet::Submitter sub(impl_->strip_set, v, hwnd_, impl_->view_epoch);
         impl_->strip_set.state.request_text(c, v->has_text_for(c),
-                                            v->pending_text_page() == c,
+                                            v->text_pending_for(c),
                                             v->l1_contains(c), sub);
     }
     if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
@@ -965,7 +965,7 @@ void PdfCanvas::strip_on_done(WPARAM w, LPARAM l) {
                     // spec 5.2: the current page's P0 completed.
                     PageBitmapSet::Submitter sub(set, v, hwnd_, impl_->view_epoch);
                     set.state.request_text(id.page, v->has_text_for(id.page),
-                                           v->pending_text_page() == id.page,
+                                           v->text_pending_for(id.page),
                                            v->l1_contains(id.page), sub);
                 }
             } else {
