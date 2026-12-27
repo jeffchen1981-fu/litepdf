@@ -40,6 +40,11 @@ Spec gate (Full, routine):
 Issue: #167. Base: `ab2b332` (`origin/main`, Release 1.11.0; `src/` equal to `9df2f88`). Code
 anchors are `ab2b332`'s. On `e556a7d` (#263) `DocumentView.cpp` moved: :260/:323/:513 are +1 and
 :561/:625/:698/:710/:720 are +30; each PR's plan re-anchors against its own base.
+**Amended with the PR 4 plan (2026-12-28, base `6b7edaa`)**; anchors in §4.1, §4.8 and §5.4 are
+that commit's. An unsizable page takes its row partner's size (§4.2); the page observer is not
+called by a toggle inside the strip (§5.4); the horizontal carry's edge cases (§4.8); the wiring
+moves to `ApplyLayout.hpp` (§4.1); the measurement uses US Letter and 3 rows (§5.5).
+
 Related records:
 - continuous-scroll spec `docs/superpowers/specs/2026-10-22-continuous-scroll-design.md` (#55: U3,
   §4.2, §4.6, §7.3);
@@ -154,7 +159,7 @@ fails it shows the paged spread or paged single, as today.
 deleted. `IDM_VIEW_CONTINUOUS` flips the preference the check reads, saves, and calls
 `apply_effective_layout`; it never touches the spread flag. `IDM_VIEW_DUAL_PAGE` is unchanged
 except below. The check now matches the screen in a spread tab (today it is checked while the
-paged spread shows, `EffectiveLayout.hpp:27-29`). Like `ContinuousScroll` today, a preference
+paged spread shows, `EffectiveLayout.hpp:47-60`). Like `ContinuousScroll` today, a preference
 change re-applies the effective layout to the active tab only; a background tab picks it up at its
 next tab switch (#55 §7.3).
 
@@ -163,7 +168,9 @@ next tab switch (#55 §7.3).
   `canvas_->switch_layout(target.kind, target.columns, carry)`, including strip → strip
   (one ↔ two columns);
 - otherwise → today's `set_dual_page` path (paged single ↔ paged spread).
-It sets the view's L1 entry cap (§4.5) and `v->set_continuous(kind == Strip)` before the switch.
+It sets the view's L1 entry cap (§4.5) and `v->set_continuous(kind == Strip)` before the switch, on
+every call, a tab switch that changes no layout included. The body is `apply_layout` in
+`src/ui/detail/ApplyLayout.hpp` (amended with PR 4), so the canvas rig runs what `MainWindow` runs.
 
 **`PdfCanvas::switch_layout(LayoutKind next, int columns, bool carry_position)`** (signature
 change in **PR 2**, where the rig is its only two-column caller; PR 4 wires `MainWindow`). It
@@ -171,14 +178,14 @@ stores `impl_->strip_columns = (next == Strip ? columns : 1)` beside `impl_->str
 strip view is rebuilt, and `strip_columns()` exposes it. The existing two-argument callers pass 1
 until PR 4.
 
-**`IDM_VIEW_DUAL_PAGE` handler** (`MainWindow.cpp:2067-2073`): the left-page snap
+**`IDM_VIEW_DUAL_PAGE` handler** (`MainWindow.cpp:2086-2106`): the left-page snap
 (`change_current_page(left)`) runs only when the effective layout after `apply_effective_layout`
 is `PagedSpread`. In a strip the carried page (left or right) is pinned by the carry (§4.8); a snap
 there would fire the page observer twice, drop the text slot and record a backward travel. The
-rotate handler's left-page `p` (`:2085-2090`) is harmless (the strip kick does not read `p`) and
+rotate handler's left-page `p` (`:2107-2123`) is harmless (the strip kick does not read `p`) and
 stays.
 
-**Tab switch** (`MainWindow.cpp:987-1002`) already calls `apply_effective_layout(incoming, false)`;
+**Tab switch** (`MainWindow.cpp:1024`) already calls `apply_effective_layout(incoming, false)`;
 a one-column strip tab and a two-column strip tab now switch through `switch_layout`, without a
 carry (`carry_position == false`), and the incoming tab's position comes from its `strip_state`
 (TabSwitch kick), as today.
@@ -212,6 +219,11 @@ Internally:
   short page of a row is still `InPage`, the fraction stays in `[0, 1)`, and a re-layout keeps the
   viewport-top point exactly (#55 §4.5). One column: identical to today.
 - `widest(range)` is unchanged.
+- **An unsizable page (amended with PR 4).** In two columns a page that cannot be sized is laid out
+  at its row partner's size when the partner has one; with neither, both keep page 0's size, as in
+  one column. The fit already uses the partner (§4.6), so page 0's size could make the row wider
+  than the viewport at Fit Width. The fit does not change: a good page never shrinks for a page that
+  shows nothing (#198).
 
 The one-column numbers are bit-identical: every existing test in `test_strip_layout.cpp`,
 `test_strip_scroll.cpp`, `test_strip_viewport*.cpp`, `test_strip_carry.cpp` passes unedited (§5.1).
@@ -391,11 +403,14 @@ A Two-Page toggle inside the strip (one ↔ two columns) goes through `switch_la
   `apply_layout_carry` already does. `apply_carry` navigates to the page and pins it
   (`StripViewport.hpp:280-286`), so a right page carried into two columns stays current, and a
   round trip without scrolling returns to it.
-- **Horizontal.** The carried page's left edge keeps its screen x, then the new model's clamp.
+- **Horizontal.** The carried page's left edge keeps its screen x, then the new model's clamp. In
+  one column a page that fits the viewport is centred whatever the pan, so the pan becomes 0. In two
+  columns a carried page that the clamp leaves off screen is panned back on, as any pinned page is
+  (§4.7).
 - **Thumb drag.** `switch_layout` clears `thumb_drag_live` and `thumb_drag_dead` only when entering
   the strip from a paged layout. Strip → strip keeps both as they were, so `strip_kick`'s relayout
-  (`PdfCanvasStrip.cpp:524`) ends a live drag, and a dead flag set by `set_view` on a tab switch
-  survives (consult 4, F5). Today's code (`:225-232`) clears them on every entry into the strip.
+  (`PdfCanvasStrip.cpp:543`) ends a live drag, and a dead flag set by `set_view` on a tab switch
+  survives (consult 4, F5). Today's code (`:235-247`) clears them on every entry into the strip.
 - `strip_view.reset()` and `strip_set.clear()` run for strip → strip as for any switch (the scale
   usually changes).
 
@@ -657,7 +672,7 @@ Canvas rig (`CanvasRig.hpp`, new `enter_two_column_strip` helper):
 
 - `test_effective_layout.cpp`: the five-row table of §4.1, including `{PagedSpread, 1}` when the
   format fails and `{Strip, 2}` only with both spread and `pref2`. The old "spread wins" case
-  (`:29-34`) is rewritten to the new table.
+  (`:29`) is rewritten to the new table.
 - `test_strip_overlay.cpp:147-158` (`continuous_menu_state`, three arguments today): rewritten for
   the five-argument form (checked from `pref2` in a spread tab, from `pref` otherwise; enable
   unchanged). `:162-175` (`continuous_toggle`): deleted with the function.
@@ -668,10 +683,11 @@ Canvas rig (`CanvasRig.hpp`, new `enter_two_column_strip` helper):
 - Rig: strip → strip carry both ways keeps the page and in-page offset (scaled); a right page
   carried into two columns stays current and pinned; a round trip without scrolling returns to the
   same page; a thumb drag live across a strip → strip tab switch ignores its queued track messages;
-  the Two-Page handler does not snap in a strip (observer called once).
+  the Two-Page handler does not snap in a strip (the page observer is not called: the carried page is
+  already current).
 - Smoke (`scripts/smoke-test.ps1`, run locally through the wrapper per
   `reference_litepdf_smoke_script_rules`):
-  - **Row 22 is rewritten** (`smoke-test.ps1:1733-1752` asserts today's rule: from a two-page tab,
+  - **Row 22 is rewritten** (`smoke-test.ps1:1921-1940` asserts today's rule: from a two-page tab,
     40066 turns the spread off and 40062 reads unchecked). New Row 22: from a two-page tab
     (`TwoPageContinuous` 0, the paged spread, no scroll bar), 40066 keeps the spread on, turns
     `TwoPageContinuous` to 1 and shows the two-column strip (scroll bar on); 40062 and 40066 both
@@ -679,16 +695,16 @@ Canvas rig (`CanvasRig.hpp`, new `enter_two_column_strip` helper):
     (`TwoPageContinuous` 0, 40066 unchecked, 40062 checked) while a second single-page tab stays
     in the strip.
   - **The smoke run owns `TwoPageContinuous`** as it owns `ContinuousScroll`: captured before the
-    first launch, set to its default (0) by `Set-SmokeDefaultPref` (`smoke-test.ps1:119`, called
-    at `:167` and `:2340`) before every row that does not set it, restored at the end and from the
-    trap (#55 PR 4 latch). With that default, Row 43 (`:2202`, 40062 on, expects the paged
+    first launch, set to its default (the value removed) by `Set-SmokeDefaultPref`
+    (`smoke-test.ps1:124`, called at `:172` and `:2571`) before every row that does not set it, restored at the end and from the
+    trap (#55 PR 4 latch). With that default, Row 43 (`:2427`, 40062 on, expects the paged
     spread's half-slot fit) is untouched.
 
 ### 5.5 Measurement gate (on the PR 4 branch, before it merges)
 
-Local, at 800 % on the 200 % display, `large.pdf` A4: the #55 memory gate's per-step private bytes
+Local, at 800 % on the 200 % display, `large.pdf` (US Letter): the #55 memory gate's per-step private bytes
 and GPU process memory for (a) the one-column strip, (b) two columns with the reader away from the
-spine, (c) two columns at the spine, scrolling one row per step. It runs on the PR 4 build, the
+spine, (c) two columns at the spine, scrolling by PgDn through 3 rows, two runs per arm. It runs on the PR 4 build, the
 first in which the app reaches two columns (PRs 1–3 reach them only from the rig, D9). The result
 goes to the user before PR 4 merges (the §4.5 residual). (b) must be within noise of (a).
 
