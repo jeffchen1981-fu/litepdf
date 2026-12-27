@@ -361,9 +361,10 @@ public:
         }
     }
 
-    // spec 5.2 text prefetch, for a current-page change or the current page's P0
-    // completing. The text-only request is tracked apart from the page's slot and
-    // never changes it; a P0 carrying text is never cancelled here. It cancels
+    // spec 5.2 text prefetch, for a current-page change (the page, and in two
+    // columns the row's other page, #167), a completion of any page of the current
+    // row, or a drop notice. The text-only request is tracked apart from the
+    // page's slot and never changes it; a P0 carrying text is never cancelled here. It cancels
     // the page's own earlier text-only request and those of pages not in `row`
     // (two columns: the current row, #167), so an empty row keeps one at most.
     bool request_text(int page, bool slot_has_text, bool text_pending, bool l1_contains,

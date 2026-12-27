@@ -55,7 +55,8 @@ inline constexpr UINT WM_USER_RENDER_DONE = WM_USER + 3;
 // lands in the RIGHT slot of the two-page spread layout instead of the
 // (single / left) slot. Posted by PdfCanvas::post_render_done_right.
 inline constexpr UINT WM_USER_RENDER_DONE_RIGHT = WM_USER + 4;
-// (#98) A worker-built page text for the active tab's current page. LPARAM = a
+// (#98) A worker-built page text for the active tab's current page (#167: in
+// two columns, either page of the current row). LPARAM = a
 // heap TextMeta { core::Document::TextPage text; std::uint64_t epoch; }, freed
 // by the handler; WPARAM is unused. Posted by PdfCanvas::post_text_ready.
 inline constexpr UINT WM_USER_TEXT_READY = WM_USER + 5;

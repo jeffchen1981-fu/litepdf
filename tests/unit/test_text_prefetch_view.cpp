@@ -1,6 +1,7 @@
-// #98: DocumentView keeps at most one text page per tab -- the current page's --
-// in a slot, asks its P0 render request for the page's text while the slot does
-// not hold it, and serves text-selection presses from the slot (spec §3.5,
+// #98: DocumentView keeps the current page's text in a slot (at most one text
+// page per tab; two in a two-column strip, the current row's, #167), asks its
+// P0 render request for the page's text while the slot does not hold it, and
+// serves text-selection presses from the slot (spec §3.5,
 // §5.1-2, -3, -6).
 //
 // Every view gets a viewport right after it is built: without one the fit

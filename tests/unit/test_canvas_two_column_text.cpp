@@ -166,6 +166,8 @@ TEST_CASE("PdfCanvas two-column: a row reached after its renders were sent still
           "[ui][canvas][strip]") {
     TextRig rig;
     rig.enter_two_column_strip();
+    // Room for all 11 renders, so no landing order evicts page 1 before its text is asked for.
+    rig.view().set_l1_capacity(20);
     rig.canvas().strip_navigate(1);
     rig.land_text({1, 2});
     const std::size_t builds = rig.view().sync_text_builds();

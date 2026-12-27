@@ -95,8 +95,10 @@ public:
         // was SKIPPED (cancelled, no longer wanted, or a newer P0 waiting), so the
         // caller may ask again. A FAILURE sends nothing -- a failed render, a refused
         // gate, a build that yields no text -- or a page whose text never builds
-        // would be rebuilt as fast as messages post. Called after on_complete, at
-        // most once, and never when on_text was called; needs on_text set. Like
+        // would be rebuilt as fast as messages post. A failed render that is also
+        // cancelled drops, as a cancel. Follows on_complete where there is one (a
+        // late-cancelled L1 hit sends the drop alone), at most once, and never
+        // when on_text was called; needs on_text set. Like
         // on_text it is not synchronised with begin_shutdown(): one that passed the
         // `stopping` check may still start just after that returns.
         std::function<void(std::uint64_t)> on_text_dropped;

@@ -1152,8 +1152,8 @@ void PdfCanvas::on_left_button_down(bool is_double_click_message, int x_px, int 
             }
             return;
         }
-        // The #98 slot when the page is the current one and its text is
-        // ready, else a synchronous build (text_for's contract).
+        // The #98 slot when the page is in the current row (#167) and its
+        // text is ready, else a synchronous build (text_for's contract).
         litepdf::core::Document::TextPage text = impl_->view->text_for(*page);
         if (!text.valid()) return;
         // (#53, spec 3.5) Mapped through the page's drawn rect, the one
