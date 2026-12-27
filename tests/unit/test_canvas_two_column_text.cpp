@@ -327,6 +327,9 @@ TEST_CASE("PdfCanvas two-column: auto-scroll carries the extent to a lower row",
     press(rig, start);
     move(rig, Px{start.x, static_cast<int>(rc.bottom - rc.top) + 40});
     REQUIRE(Access::auto_scroll_running(c));
+    // The arming move already reaches a lower row without a scroll: the scroll
+    // steps have to carry the extent past it.
+    const int armed_row = Access::strip_layout(c).row_of(Access::live_extent_page(c));
 
     const double s0 = Access::strip_scroll_y(c);
     for (int i = 0; i < 40 && Access::strip_scroll_y(c) - s0 < 330.0; ++i) {
@@ -336,7 +339,7 @@ TEST_CASE("PdfCanvas two-column: auto-scroll carries the extent to a lower row",
         CHECK(std::find(on.begin(), on.end(), Access::live_extent_page(c)) != on.end());
     }
     REQUIRE(Access::strip_scroll_y(c) - s0 >= 330.0);
-    CHECK(Access::strip_layout(c).row_of(Access::live_extent_page(c)) > 1);
+    CHECK(Access::strip_layout(c).row_of(Access::live_extent_page(c)) > armed_row);
 }
 
 TEST_CASE("PdfCanvas two-column: select all selects the document", "[ui][canvas][selection]") {

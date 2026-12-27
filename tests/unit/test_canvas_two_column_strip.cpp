@@ -203,9 +203,10 @@ TEST_CASE("PdfCanvas two-column: a rotated hit is panned on screen by its turned
 }
 
 // The clockwise counterpart. kMarker's pages are A4 portrait (595 x 842 pt), so
-// hit_at(1, 412.0f) (100..200 x 412..430 pt) turns to x 412..430 pt: centre 421
-// pt, the middle of the 842 pt wide turned page, where the clamp cannot engage.
-// The unturned edges would centre x = 150 pt instead.
+// hit_at(1, 300.0f) (100..200 x 300..318 pt) turns to x 524..542 pt on the
+// 842 pt wide turned page: centre 533 pt, where the clamp cannot engage. A
+// counter-clockwise turn would centre x = 309 pt instead, the unturned edges
+// x = 150 pt.
 TEST_CASE("PdfCanvas two-column: a clockwise hit is centred by its turned edges",
           "[ui][canvas][strip]") {
     Rig rig(kWidth, kHeight, Layout::Single, kMarker);
@@ -219,7 +220,7 @@ TEST_CASE("PdfCanvas two-column: a clockwise hit is centred by its turned edges"
     Access::pan_by(c, -1e6f, 0.0f);   // the right end: the left column is off screen
     REQUIRE_FALSE(contains(Access::strip_on_screen(c), 1));
 
-    const SearchSession::Hit h = hit_at(1, 412.0f);
+    const SearchSession::Hit h = hit_at(1, 300.0f);
     c.scroll_into_view(h);
 
     const auto size = rig.view().page_sizes()[1];
