@@ -37,6 +37,11 @@ Spec gate (Full, routine):
   PR 2; the x clamp limited to choosing the page; `travel` filled by today's expression in one
   column.
 
+PR 4 plan gate (Full, routine), 2026-12-28: Opus at `163d862` (the two-column → paged single carry;
+arm (c)'s pan; the pass rule's baseline; Row 22's second tab), then Codex lens 3 at `aea128c` (the
+measurement arms turn Two-Page on; GPU memory in the pass rule; absolute scroll targets; the menu
+sentence in the CHANGELOG; registry values restored unexpanded). Each fixed in one batch.
+
 Issue: #167. Base: `ab2b332` (`origin/main`, Release 1.11.0; `src/` equal to `9df2f88`). Code
 anchors are `ab2b332`'s. On `e556a7d` (#263) `DocumentView.cpp` moved: :260/:323/:513 are +1 and
 :561/:625/:698/:710/:720 are +30; each PR's plan re-anchors against its own base.
@@ -708,7 +713,7 @@ Local, at 800 % on the 200 % display, `large.pdf` (US Letter): the #55 memory ga
 and GPU process memory for (a) the one-column strip, (b) two columns with the reader away from the
 spine, (c) two columns at the spine, scrolling by PgDn through 3 rows, two runs per arm. It runs on the PR 4 build, the
 first in which the app reaches two columns (PRs 1–3 reach them only from the rig, D9). The result
-goes to the user before PR 4 merges (the §4.5 residual). (b) must be within noise of (a).
+goes to the user before PR 4 merges (the §4.5 residual). (b) must be within noise of (a), in both.
 
 ### 5.6 Mutation
 

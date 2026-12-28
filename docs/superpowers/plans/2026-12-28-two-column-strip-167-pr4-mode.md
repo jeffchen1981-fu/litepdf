@@ -258,7 +258,7 @@ TEST_CASE("PdfCanvas two-column: a row with an unsizable page fits the viewport"
     // set_zoom_mode_fit_width(); apply_viewport(); strip_kick(KickReason::Zoom).
     // rect(4).w == Approx(slot_w(c)) (the good page is not shrunk); rect(3).w == Approx(rect(4).w);
     // rect(3).h == Approx(rect(4).h); strip_pan_x(c) == 0; hwheel(c, 120) leaves strip_pan_x 0.
-    // rig.rotate(true): rect(3).w == Approx(rect(4).w).
+    // rig.rotate(true): rect(4).w == Approx(800 * view().zoom_pct()); rect(3).w == Approx(rect(4).w).
 TEST_CASE("PdfCanvas strip: an unsizable page keeps page 0's size in one column", "[ui][canvas][strip]")
     // Same fixture, enter_strip(), zoom 1.0 + strip_kick(Zoom): rect(3).w == Approx(420),
     // rect(3).h == Approx(595).
@@ -288,7 +288,7 @@ TEST_CASE("PdfCanvas strip: an unsizable page keeps page 0's size in one column"
 
 ```cpp
 // EffectiveLayout.hpp
-friend bool operator==(const EffectiveLayout&, const EffectiveLayout&);   // and !=
+friend bool operator==(const EffectiveLayout&, const EffectiveLayout&);   // and !=, defined inline
 EffectiveLayout effective_layout(bool has_view, bool spread, bool pref_continuous,
                                  bool pref_two_page_continuous, bool format_ok) noexcept;
 ContinuousMenuState continuous_menu_state(bool has_view, bool format_ok, bool spread,
@@ -314,7 +314,7 @@ int two_page_kick_page(PdfCanvas& canvas, litepdf::core::DocumentView& view);
   Write the rows out as literals for the 16 inputs with a view; a loop checks the 16 without one.
   Rewrite "continuous menu state": enabled is `has_view && format_ok`; checked is
   `pref_two_page_continuous` in a spread tab and `pref_continuous` otherwise, each case with the
-  other preference set the opposite way. Delete "continuous toggle".
+  other preference set the opposite way, plus both on and both off. Delete "continuous toggle".
 - [ ] **Step 2: Write the failing wiring tests** (`test_apply_layout.cpp`, `[ui][canvas][strip]`;
   register it in `tests/CMakeLists.txt` after `test_canvas_two_column_text.cpp`):
 
@@ -387,7 +387,8 @@ TEST_CASE("apply_layout: a rotation keeps a right page current", ...)
 
 - [ ] **Step 1: Own both preferences.** The capture, `Get-ContinuousPref`, `Set-SmokeDefaultPref`,
   `Restore-ContinuousPref` and `Wait-ContinuousPref` handle `ContinuousScroll` **and**
-  `TwoPageContinuous`: captured with kind before the first launch, both removed by
+  `TwoPageContinuous`: captured with kind before the first launch
+  (`GetValue(name, $null, 'DoNotExpandEnvironmentNames')`, so a wrong-typed value is put back as it was), both removed by
   `Set-SmokeDefaultPref`, both restored (or removed) by the one latched restore, and the key deleted
   only when the run created it and it is empty. `Get-ContinuousPref` and `Wait-ContinuousPref` take
   `-Name` with default `ContinuousScroll`, so existing calls stay as they are.
@@ -413,8 +414,8 @@ TEST_CASE("apply_layout: a rotation keeps a right page current", ...)
     items checked;
     40066 → no scroll bar, `TwoPageContinuous` 0, 40066 unchecked, 40062 checked. 40033 → tab 1: no
     scroll bar, page box 30 (the pair's left page).
-  - **g.** 40034, 40062 → tab 2 back to the one-column range at 1.0, `ContinuousScroll` still 1. 40030 → one tab left
-    (`tab-enum`), tab 1. Row 23 then runs unchanged.
+  - **g.** 40034, 40062 → tab 2 back to the one-column range at 1.0, `ContinuousScroll` still 1. 40030 (Tab Close) → `tab-enum`
+    reads one tab, tab 1. Row 23 then runs unchanged.
 - [ ] **Step 4: Run the whole script through the wrapper**, `-ExpectDev`, in the background with file
   redirects. Expect every row `[OK]`, and both registry values, `session.json` and the MRU as before.
 - [ ] **Step 5: Prove the row can fail:** with the exe built from Task 4's "comparing kinds only"
@@ -438,8 +439,7 @@ TEST_CASE("apply_layout: a rotation keeps a right page current", ...)
   and under `### Changed`:
 
   > - In two-page view, View > Continuous Scroll no longer turns Two-Page Spread off. Its check mark
-  >   now shows whether the tab on screen scrolls continuously; it used to be checked beside a
-  >   two-page spread that did not (#167).
+  >   now shows the choice for the view the tab is in, single pages or two-page (#167).
   > - A background tab in the new two-column layout keeps up to 10 rendered pages in memory instead of
   >   5, within the same 1 GiB limit (#167).
 
@@ -466,8 +466,10 @@ TEST_CASE("apply_layout: a rotation keeps a right page current", ...)
   `ux-probe zoom-box-set 800` and `zoom-readout` (the readout is an Edit since #261, so the old
   `Static` walk finds nothing); both preferences set by the driver and restored in its `finally`.
   Window 1600×1200 physical at 200 %; per PgDn step, once idle: private bytes, GPU dedicated and
-  shared, CPU time. Each arm goes to its start page, takes the PgDn steps of one unrecorded warm-up
-  row, then records 3 rows, stopping on `pos`. Record the GPU's name and dedicated memory.
+  shared, CPU time. Arms (b) and (c) then post 40062 and wait for the two-column range, because every
+  launch opens with Two-Page off; each command's effect is waited for before the next. Every arm starts
+  at pos 6344 (one row is 792 × 8 + 8 = 6344 DIP), presses PgDn unrecorded until pos ≥ 12688, then
+  records every step up to and including the first with pos ≥ 31720 (3 rows). The driver asserts 192 dpi. Record the GPU's name and dedicated memory.
   - **(a)** one column, from page 2.
   - **(b)** two columns, `page-box-go 2`: a page wider than the viewport lands with its left edge at
     x = 0, so the right column is off screen and beyond the retain margin.
@@ -475,12 +477,13 @@ TEST_CASE("apply_layout: a rotation keeps a right page current", ...)
     times: page 3's left edge is at x = 400 and the spine at 396 of about 770 DIP. The driver asserts
     a client width of 600 to 1000 DIP, or stops.
 
-  Assert `max + 1` for the arm's column count at 800 %. Capture the window at the first
+  Assert `canvas-scroll`'s `max + 1` at 800 %: 3172008 in (a), 1592352 in (b) and (c). Capture the window at the first
   recorded step of each (b) and (c) run, DPI-aware: one column in (b), both in (c). Dry-run one arm first and check that private bytes
   move by at least 100 MiB on the zoom.
 - [ ] **Step 4: Run a, b, c, a, b, c**, in the background through the wrapper. Frozen before the first
   run: with a1, a2, b1, b2 = each run's largest per-step private bytes and A = max(a1, a2), **(b) passes**
-  when max(b1, b2) ≤ A + max(0.05 × A, |a1 − a2|). On a miss, stop and report; no rerun and no
+  when max(b1, b2) ≤ A + max(0.05 × A, |a1 − a2|), and the
+  same holds for GPU process memory (dedicated + shared). On a miss, stop and report; no rerun and no
   change to the driver. (c) has no pass mark.
 - [ ] **Step 5: Record** the readings in spec §5.5 as a table, and commit
   `docs(spec): two-column strip memory measurement (#167)`.
