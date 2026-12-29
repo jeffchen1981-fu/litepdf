@@ -463,3 +463,41 @@ TEST_CASE("PdfCanvas: entering the strip from a paged layout clears a dead thumb
     CHECK_FALSE(Access::thumb_drag_live(c));
     CHECK_FALSE(Access::thumb_drag_dead(c));
 }
+
+// ---- PR 4: a page that cannot be sized takes its row partner's size (spec 4.2).
+// kDamaged: 0 420 x 595, 1 420 x 400, 4 300 x 800, 7 500 x 500; 2, 3, 5, 6 fail.
+
+TEST_CASE("PdfCanvas two-column: a row with an unsizable page fits the viewport",
+          "[ui][canvas][strip]") {
+    Rig rig(kWidth, kHeight, Layout::Single, kDamaged);
+    rig.enter_two_column_strip();
+    PdfCanvas& c = rig.canvas();
+    c.strip_navigate(4);
+    rig.view().set_zoom_mode_fit_width();
+    c.apply_viewport();
+    rig.strip_kick(KickReason::Zoom);
+
+    const auto r3 = Access::strip_page_rect(c, 3);
+    const auto r4 = Access::strip_page_rect(c, 4);
+    CHECK(r4.w == Approx(slot_w(c)));   // the readable page is not shrunk (#198)
+    CHECK(r3.w == Approx(r4.w));
+    CHECK(r3.h == Approx(r4.h));
+    CHECK(Access::strip_pan_x(c) == 0);
+    Access::hwheel(c, 120);
+    CHECK(Access::strip_pan_x(c) == 0);
+
+    rig.rotate(true);
+    CHECK(Access::strip_page_rect(c, 4).w == Approx(800.0 * rig.view().zoom_pct()));
+    CHECK(Access::strip_page_rect(c, 3).w == Approx(Access::strip_page_rect(c, 4).w));
+}
+
+TEST_CASE("PdfCanvas strip: an unsizable page keeps page 0's size in one column",
+          "[ui][canvas][strip]") {
+    Rig rig(kWidth, kHeight, Layout::Single, kDamaged);
+    rig.enter_strip();
+    rig.view().set_zoom_pct(1.0f);
+    rig.strip_kick(KickReason::Zoom);
+    const auto r3 = Access::strip_page_rect(rig.canvas(), 3);
+    CHECK(r3.w == Approx(420));
+    CHECK(r3.h == Approx(595));
+}

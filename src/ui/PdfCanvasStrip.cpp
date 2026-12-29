@@ -323,6 +323,10 @@ void PdfCanvas::strip_build_layout() {
     for (const auto& s : sizes) {
         strip_sizes.push_back(StripPageSize{s.width_pt, s.height_pt});
     }
+    if (impl_->strip_columns == 2) {
+        use_partner_sizes(strip_sizes,
+                          [v = impl_->view](int page) { return v->has_own_size(page); });
+    }
     impl_->strip_view.build(std::move(strip_sizes), impl_->view->zoom_pct(),
                             impl_->strip_columns);
 }

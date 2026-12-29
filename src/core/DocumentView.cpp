@@ -426,6 +426,13 @@ bool DocumentView::continuous() const noexcept {
     return impl_->continuous;
 }
 
+bool DocumentView::has_own_size(int page) const noexcept {
+    const auto& cache = impl_->page_sizes;
+    if (page < 0 || static_cast<std::size_t>(page) >= cache.size()) return false;
+    const auto& size = cache[static_cast<std::size_t>(page)];
+    return size && detail::page_size_usable(*size);
+}
+
 const std::vector<PageSize>& DocumentView::page_sizes() {
     if (!impl_->strip_sized) {
         // Every page is about to be sized: a CBZ reads its pages' headers ahead
