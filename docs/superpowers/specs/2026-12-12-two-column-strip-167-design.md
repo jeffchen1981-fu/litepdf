@@ -715,6 +715,23 @@ spine, (c) two columns at the spine, scrolling by PgDn through 3 rows, two runs 
 first in which the app reaches two columns (PRs 1–3 reach them only from the rig, D9). The result
 goes to the user before PR 4 merges (the §4.5 residual). (b) must be within noise of (a), in both.
 
+**Measured 2026-12-29** on the build of `e4b8d4a`, NVIDIA GeForce RTX 3060 Ti (8 GiB dedicated),
+192 dpi, canvas 1540 x 982 px (770 DIP wide), runs in the order a, b, c, a, b, c. Each run recorded
+43 PgDn steps, from pos 12972 to 31974 (the page or row at index 2 to that at index 5), each read
+once the process was idle. The largest reading of each run, in MiB:
+
+| Arm | Private bytes, run 1 / 2 | GPU process memory (dedicated + shared), run 1 / 2 | CPU per step, median / largest (ms), both runs |
+|---|---|---|---|
+| (a) one column | 2101.9 / 2142.6 | 1109.1 / 1150.9 | 0 / 453 |
+| (b) two columns, only the left one on screen | 2096.0 / 2128.4 | 1104.5 / 1137.0 | 0 / 562 |
+| (c) two columns, both on screen | 3078.8 / 3133.1 | 2083.7 / 2139.4 | 0 / 859 |
+
+The rule for (b), fixed before the first run: its larger run at most A + max(5 % of A, the
+difference between the two (a) runs), A being the larger (a) run. **(b) passes both:** 2128.4 against
+2249.7, and 1137.0 against 1208.4. **(c)**, which has no pass mark, takes about 1.0 GiB more than
+(a): 1.46 times the private bytes and 1.86 times the GPU memory. That is the §6 residual, for the
+user to accept or not before the merge.
+
 ### 5.6 Mutation
 
 Per PR, hand mutants that the new tests must kill: the identity map's accumulation order (PR 1);
