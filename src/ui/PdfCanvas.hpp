@@ -219,7 +219,8 @@ public:
     int strip_columns() const noexcept;
 
     // The layout-switch reset of spec 3.4, for a switch into or out of the strip
-    // (a paged single <-> spread switch keeps set_dual_page). Cancels any live
+    // or between its one and two columns (#167; a paged single <-> spread switch
+    // keeps set_dual_page). Cancels any live
     // gesture first (without committing it), then the old layout's work, drops
     // every bitmap, bumps the render epoch, sets the dual-page flag for `next`
     // and adds or removes WS_VSCROLL, so a fit read after it already sees the
@@ -233,7 +234,9 @@ public:
     // carried page becomes current (a spread's left page), the viewport refits
     // for the new layout, and the offset and pan are scaled by the zoom ratio
     // (after / before) and applied -- into the strip by building its layout
-    // here. False (a tab switch) skips both: the incoming tab restores its own
+    // here. One <-> two columns, and two columns -> a single page, keep the carried
+    // page's left edge at its screen x instead of scaling the pan (#167 spec 4.8).
+    // False (a tab switch) skips both: the incoming tab restores its own
     // position with its TabSwitch kick (spec 7.4).
     // `columns` (#167 spec 4.1): 2 lays a Strip out in two columns; anything
     // else, or any other layout, stores 1. It is stored before the strip view is
@@ -785,10 +788,11 @@ private:
     // switch_layout's carry (spec 7.3, deviation 1), around its reset. The
     // capture reads the layout still on screen; `pan_before` receives its
     // horizontal pan (0 from a spread). The apply runs once the reset has set
-    // the dual-page flag and the scroll bar style for `next`.
+    // the dual-page flag and the scroll bar style for `next`. `page_x`, when set,
+    // is the carried page's left edge on screen and is used instead of the pan.
     CarriedPosition capture_layout_carry(double& pan_before);
     void apply_layout_carry(LayoutKind next, CarriedPosition c, double pan_before,
-                            double zoom_before);
+                            double zoom_before, std::optional<double> page_x);
 
     // The strip's input (spec 6.1, 6.2): the strip branches of on_wheel_scroll,
     // on_hwheel_scroll, on_key_down and pan_by, and WM_VSCROLL. Each moves the

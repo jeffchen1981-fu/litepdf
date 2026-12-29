@@ -380,3 +380,26 @@ TEST_CASE("PdfCanvas two-column: a hit paints on the right page", "[ui][canvas][
     CHECK(Access::painted_pixel(c, x, below) == kWhite);
     c.set_hits_source(nullptr);
 }
+
+// PR 4, Review Focus 3: Two-Page pressed during a selection drag.
+TEST_CASE("PdfCanvas strip to strip: a live drag ends at a strip to strip switch",
+          "[ui][canvas][strip]") {
+    TextRig rig;
+    rig.enter_strip();
+    rig.canvas().strip_navigate(1);
+    press(rig, line_start(rig, 1));
+    move(rig, line_end(rig, 1));
+    REQUIRE(Access::gesture_live(rig.canvas()));
+
+    rig.view().set_dual_page(true);
+    rig.canvas().switch_layout(LayoutKind::Strip, 2, true);
+    rig.strip_kick(KickReason::Spread);
+    CHECK_FALSE(Access::gesture_live(rig.canvas()));
+    CHECK_FALSE(rig.view().selection().has_value());   // ended, not committed
+
+    press(rig, line_start(rig, 1));
+    CHECK(Access::gesture_live(rig.canvas()));
+    move(rig, line_end(rig, 1));
+    release(rig, line_end(rig, 1));
+    CHECK(span_pages(committed(rig)) == std::vector<int>{1});
+}

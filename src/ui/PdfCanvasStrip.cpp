@@ -212,6 +212,9 @@ void PdfCanvas::switch_layout(LayoutKind next, int columns, bool carry_position)
     CarriedPosition carried{};
     double pan_before  = 0.0;
     double zoom_before = 0.0;
+    // (#167 spec 4.8) The carried page's left edge on screen, where the pan alone
+    // does not say it: two columns pan the spine, not the page.
+    std::optional<double> page_x;
     // A search hit still landing (#218). The carry keeps the viewport top its
     // landing would show, and the strip's zoom can push a hit low on the page
     // below the viewport, so the strip places it once the carry has landed.
@@ -219,6 +222,10 @@ void PdfCanvas::switch_layout(LayoutKind next, int columns, bool carry_position)
     if (carry) {
         zoom_before = impl_->view->zoom_pct();
         carried = capture_layout_carry(pan_before);
+        if (was_strip && impl_->strip_view.has_layout() &&
+            (next == LayoutKind::Strip || impl_->strip_columns == 2)) {
+            page_x = impl_->strip_view.page_rect(carried.page).x;
+        }
         if (next == LayoutKind::Strip && impl_->anchor.kind() == PageAnchor::Kind::Hit
             && landing_here(impl_->anchor, impl_->view->current_page(),
                             impl_->view->page_count(), impl_->dual_page)) {
@@ -232,7 +239,11 @@ void PdfCanvas::switch_layout(LayoutKind next, int columns, bool carry_position)
     impl_->strip = (next == LayoutKind::Strip);
     impl_->strip_columns = (next == LayoutKind::Strip && columns == 2) ? 2 : 1;
     if (was_strip && !impl_->strip) impl_->strip_view.reset();
-    if (impl_->strip) {
+    if (impl_->strip && was_strip) {
+        // One <-> two columns: both flags stay as they are. The kick's re-layout
+        // ends a live drag, and one that set_view ended on a tab switch stays
+        // ended (#167 spec 4.8).
+    } else if (impl_->strip) {
         // Entering the strip, no thumb drag can be in progress: paged layouts
         // have no scroll bar. A drag that a switch out of the strip ended never
         // delivered its SB_ENDSCROLL to the strip handler (the canvas was paged
@@ -282,7 +293,7 @@ void PdfCanvas::switch_layout(LayoutKind next, int columns, bool carry_position)
     // Without a carry the layout itself is built by the kick that follows.
     if (impl_->strip) impl_->strip_view.reset();
     // spec 7.3, deviation 1: applied after the new layout's fit.
-    if (carry) apply_layout_carry(next, carried, pan_before, zoom_before);
+    if (carry) apply_layout_carry(next, carried, pan_before, zoom_before, page_x);
     // spec 6.3, as the strip's own Find: left alone when on screen, else centred.
     if (landing_hit) {
         // In the view frame (#53), from the turned size the strip laid out.
@@ -445,7 +456,7 @@ CarriedPosition PdfCanvas::capture_layout_carry(double& pan_before) {
 }
 
 void PdfCanvas::apply_layout_carry(LayoutKind next, CarriedPosition c, double pan_before,
-                                   double zoom_before) {
+                                   double zoom_before, std::optional<double> page_x) {
     auto* v = impl_->view;
     const int total = v->page_count();
     c.page = std::clamp(c.page, 0, total - 1);
@@ -474,10 +485,14 @@ void PdfCanvas::apply_layout_carry(LayoutKind next, CarriedPosition c, double pa
             sv.set_viewport(vp.w, vp.h);
             strip_build_layout();
             sv.apply_carry(c);            // scroll to the position, pin the page
-            sv.set_desired_pan_x(pan);
-            // #167 spec 4.7: a carried right page is panned on screen; a no-op
-            // in one column.
-            sv.bring_page_on_screen_x(c.page);
+            if (page_x) {
+                sv.place_page_x(c.page, *page_x);
+            } else {
+                sv.set_desired_pan_x(pan);
+                // #167 spec 4.7: a carried right page is panned on screen; a no-op
+                // in one column.
+                sv.bring_page_on_screen_x(c.page);
+            }
             break;
         }
         case LayoutKind::PagedSpread: {
@@ -494,7 +509,7 @@ void PdfCanvas::apply_layout_carry(LayoutKind next, CarriedPosition c, double pa
         case LayoutKind::PagedSingle:
             // The switch cleared the anchor, so the paged completion only
             // re-clamps these against the real bitmap (spec 7.3).
-            impl_->pan_x = clamp_pan(static_cast<float>(pan),
+            impl_->pan_x = clamp_pan(static_cast<float>(page_x.value_or(pan)),
                                      static_cast<float>(page_w_dip(sizes, c.page, zoom)),
                                      static_cast<float>(vp.w));
             impl_->pan_y = paged_pan_y_for(c, page_h_dip(sizes, c.page, zoom), vp.h);

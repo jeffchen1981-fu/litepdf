@@ -515,3 +515,52 @@ TEST_CASE("StripColumns: the spine and an empty column are gaps", "[ui][strip]")
     CHECK_FALSE(v.page_at(700, 100).has_value());
     CHECK(v.page_at(700, 400) == std::optional<int>(2));
 }
+
+// ---- PR 4: place_page_x, the strip-to-strip carry's horizontal half (spec 4.8).
+
+TEST_CASE("StripColumns: place_page_x puts the page's left edge at x", "[ui][strip]") {
+    StripViewport v = make2(same(3, 1200, 400), 1000, 400);   // W = 2408, pan in [-1408, 0]
+    v.navigate(2);
+    v.place_page_x(2, -150);
+    CHECK(v.page_rect(2).x == Approx(-150));
+    CHECK(v.pinned());
+    CHECK(v.current_page() == 2);
+    v.navigate(1);
+    v.place_page_x(1, -80);
+    CHECK(v.page_rect(1).x == Approx(-80));
+    v.place_page_x(1, 50);   // past the pan's end: clamped
+    CHECK(v.page_rect(1).x == Approx(0).margin(1e-9));
+    v.place_page_x(9, -300);   // no such page: nothing moves
+    CHECK(v.page_rect(1).x == Approx(0).margin(1e-9));
+}
+
+TEST_CASE("StripColumns: place_page_x brings a page the clamp leaves off screen back",
+          "[ui][strip]") {
+    StripViewport v = make2({{100, 400}, {100, 400}, {2000, 400}}, 1000, 400);
+    v.navigate(1);
+    v.place_page_x(1, -500);
+    const auto r = v.page_rect(1);
+    CHECK(r.x >= 0);
+    CHECK(r.x + r.w <= 1000);
+    CHECK(v.pinned());
+}
+
+TEST_CASE("StripViewport: place_page_x in one column", "[ui][strip]") {
+    StripViewport wide;
+    wide.set_viewport(1000, 400);
+    wide.build({{1500, 400}}, 1.0, 1);
+    wide.navigate(0);
+    wide.place_page_x(0, -200);
+    CHECK(wide.page_rect(0).x == Approx(-200));
+
+    // Page 0 fits, so it is centred whatever the pan: the pan is dropped, not left
+    // to shift the wider neighbour.
+    StripViewport mixed;
+    mixed.set_viewport(1000, 400);
+    mixed.build({{300, 150}, {1500, 150}}, 1.0, 1);
+    mixed.navigate(0);
+    mixed.set_desired_pan_x(-100);
+    REQUIRE(mixed.pan_x_eff() == Approx(-100));
+    mixed.place_page_x(0, 40);
+    CHECK(mixed.pan_x_eff() == 0);
+}

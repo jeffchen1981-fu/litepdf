@@ -323,3 +323,143 @@ TEST_CASE("PdfCanvas two-column: an off-screen column takes no L1 entry", "[ui][
     // leave none.
     CHECK(Access::strip_slot_kind(c, 43) != litepdf::ui::PageStateKind::None);
 }
+
+// ---- PR 4: the strip-to-strip switch (spec 4.8).
+
+namespace {
+
+// MainWindow's Two-Page toggle inside the strip: the flag, the switch, the kick.
+void to_columns(Rig& rig, int columns) {
+    rig.view().set_dual_page(columns == 2);
+    rig.canvas().switch_layout(LayoutKind::Strip, columns, true);
+    rig.strip_kick(KickReason::Spread);
+}
+
+void vscroll(Rig& rig, WORD code) {
+    SendMessageW(rig.canvas().hwnd(), WM_VSCROLL, MAKEWPARAM(code, 0), 0);
+}
+
+}  // namespace
+
+TEST_CASE("PdfCanvas strip to strip: a right page and its offset survive a round trip",
+          "[ui][canvas][strip]") {
+    Rig rig;
+    rig.enter_strip();
+    PdfCanvas& c = rig.canvas();
+    Access::strip_scroll_to(c, {2, 300.0});
+    const double z1 = rig.view().zoom_pct();
+
+    to_columns(rig, 2);
+    const double z2 = rig.view().zoom_pct();
+    REQUIRE(z2 < z1);
+    CHECK(c.strip_columns() == 2);
+    CHECK(Access::strip_position(c).page == 2);
+    CHECK(Access::strip_position(c).offset_dip == Approx(300.0 * z2 / z1));
+    CHECK(Access::strip_pinned(c));
+    CHECK(rig.view().current_page() == 2);
+
+    to_columns(rig, 1);
+    CHECK(c.strip_columns() == 1);
+    CHECK(Access::strip_position(c).page == 2);
+    CHECK(Access::strip_position(c).offset_dip == Approx(300.0).margin(0.01));
+    CHECK(rig.view().current_page() == 2);
+}
+
+TEST_CASE("PdfCanvas strip to strip: the page keeps its screen x at a custom zoom",
+          "[ui][canvas][strip]") {
+    Rig rig;
+    rig.view().set_zoom_pct(3.0f);   // a page is 1260 DIP wide, wider than the viewport
+    rig.enter_strip();
+    PdfCanvas& c = rig.canvas();
+    c.strip_navigate(2);
+    Access::pan_by(c, -200.0f, 0.0f);
+    REQUIRE(Access::strip_page_rect(c, 2).x == Approx(-200));
+
+    to_columns(rig, 2);
+    CHECK(Access::strip_page_rect(c, 2).x == Approx(-200));
+    to_columns(rig, 1);
+    CHECK(Access::strip_page_rect(c, 2).x == Approx(-200));
+}
+
+TEST_CASE("PdfCanvas two-column: leaving for a single page keeps the page's x",
+          "[ui][canvas][strip]") {
+    Rig rig;
+    rig.view().set_zoom_pct(3.0f);
+    rig.enter_two_column_strip();
+    PdfCanvas& c = rig.canvas();
+    c.strip_navigate(2);
+    REQUIRE(Access::strip_page_rect(c, 2).x == Approx(0).margin(1e-3));
+    Access::pan_by(c, -100.0f, 0.0f);
+    REQUIRE(Access::strip_page_rect(c, 2).x == Approx(-100));
+
+    rig.view().set_dual_page(false);
+    rig.view().set_continuous(false);
+    c.switch_layout(LayoutKind::PagedSingle, 1, true);
+    // The strip's own pan places the spine; as a page pan it would clamp to -260.
+    CHECK(rig.pan_x() == Approx(-100));
+}
+
+TEST_CASE("PdfCanvas strip to strip: a live thumb drag is ignored until it ends",
+          "[ui][canvas][strip]") {
+    Rig rig;
+    rig.enter_strip();
+    PdfCanvas& c = rig.canvas();
+    c.strip_navigate(2);
+    REQUIRE(Access::strip_pinned(c));
+    vscroll(rig, SB_THUMBTRACK);
+    REQUIRE_FALSE(Access::strip_pinned(c));   // a live drag is an input
+    REQUIRE(Access::thumb_drag_live(c));
+    REQUIRE_FALSE(Access::thumb_drag_dead(c));
+
+    to_columns(rig, 2);
+    CHECK(Access::thumb_drag_live(c));
+    CHECK(Access::thumb_drag_dead(c));
+    REQUIRE(Access::strip_pinned(c));
+    vscroll(rig, SB_THUMBTRACK);
+    CHECK(Access::strip_pinned(c));   // ignored: its track belongs to the old layout
+
+    vscroll(rig, SB_ENDSCROLL);
+    CHECK_FALSE(Access::thumb_drag_live(c));
+    CHECK_FALSE(Access::thumb_drag_dead(c));
+    vscroll(rig, SB_THUMBTRACK);
+    CHECK_FALSE(Access::strip_pinned(c));
+}
+
+TEST_CASE("PdfCanvas strip to strip: a tab switch keeps a dead thumb drag dead",
+          "[ui][canvas][strip]") {
+    Rig rig;
+    rig.enter_strip();
+    PdfCanvas& c = rig.canvas();
+    vscroll(rig, SB_THUMBTRACK);
+    DocumentView& second = rig.second_view(kPairs);
+    second.set_dual_page(true);
+    second.set_continuous(true);
+    c.set_view(&second);
+    REQUIRE(Access::thumb_drag_dead(c));
+
+    c.switch_layout(LayoutKind::Strip, 2, false);
+    c.apply_viewport();
+    c.strip_kick(litepdf::ui::strip_kick_actions(KickReason::TabSwitch), nullptr);
+    CHECK(Access::thumb_drag_dead(c));
+    REQUIRE(Access::strip_pinned(c));
+    vscroll(rig, SB_THUMBTRACK);
+    CHECK(Access::strip_pinned(c));
+}
+
+TEST_CASE("PdfCanvas: entering the strip from a paged layout clears a dead thumb drag",
+          "[ui][canvas][strip]") {
+    Rig rig;
+    rig.enter_strip();
+    PdfCanvas& c = rig.canvas();
+    vscroll(rig, SB_THUMBTRACK);
+    rig.view().set_continuous(false);
+    rig.view().set_dual_page(true);
+    c.switch_layout(LayoutKind::PagedSpread, 1, true);
+    REQUIRE(Access::thumb_drag_dead(c));
+
+    rig.view().set_dual_page(false);
+    rig.view().set_continuous(true);
+    c.switch_layout(LayoutKind::Strip, 1, true);
+    CHECK_FALSE(Access::thumb_drag_live(c));
+    CHECK_FALSE(Access::thumb_drag_dead(c));
+}

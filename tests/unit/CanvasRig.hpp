@@ -129,6 +129,9 @@ struct PdfCanvasTestAccess {
     static void set_now_ms(PdfCanvas& c, std::uint64_t ms) { c.impl_->now_ms = [ms] { return ms; }; }
     static void auto_scroll_step(PdfCanvas& c) { c.auto_scroll_step(); }
     static bool auto_scroll_running(const PdfCanvas& c) { return c.impl_->auto_scroll.running(); }
+    // (#167 PR 4) The scroll bar's thumb drag: live, and ended by a re-layout.
+    static bool thumb_drag_live(const PdfCanvas& c) { return c.impl_->thumb_drag_live; }
+    static bool thumb_drag_dead(const PdfCanvas& c) { return c.impl_->thumb_drag_dead; }
     static bool strip_pinned(const PdfCanvas& c) { return c.impl_->strip_view.pinned(); }
     static int  strip_extent_page_at(const PdfCanvas& c, double y) {
         return c.impl_->strip_view.extent_page_at(y).value_or(-1);
