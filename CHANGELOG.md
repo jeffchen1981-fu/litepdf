@@ -9,39 +9,44 @@ release has a matching `vX.Y.Z` git tag. Releases before 1.0.0 were tagged
 
 ## [Unreleased]
 
+## [1.12.0] — 2026-12-30 — Two-page continuous scroll, documents open at 100%, and whole-document Select All in continuous scroll
+
 ### Added
 
+- Continuous scroll now works in two-page view. With Two-Page Spread on
+  (Ctrl+Shift+D), choose View > Continuous Scroll to scroll the pages as two
+  columns, the cover on its own row and then the pairs side by side. Text
+  selection, Select All and search highlights work as they do in one column. The
+  choice is remembered apart from the one for single pages and starts off, so
+  two-page view opens as before. Two columns take more memory than one: about
+  1 GiB more at 800% with both columns on screen, in one measurement on a 200%
+  display. A tab in this layout also keeps up to 10 rendered pages in memory
+  instead of 5, within the same 1 GiB limit (#167).
 - Type a zoom percentage into the zoom box in the status bar and press Enter to
   go to it, from 25% to 800% (a number outside that range goes to the nearest
   end). Esc, or leaving the box, puts back the current zoom (#261).
-- Continuous scroll now works in two-page view. With Two-Page Spread on (Ctrl+Shift+D), choose
-  View > Continuous Scroll to scroll the pages as two columns, the cover on its own row and then
-  the pairs side by side. Text selection, Select All and search highlights work as they do in one
-  column. The choice is remembered apart from the one for single pages and starts off, so
-  two-page view opens as before (#167).
 
 ### Changed
 
-- Documents now open at 100%, including the tabs restored from your last
-  session, instead of fitting the page width. View > Fit Width (Ctrl+0) still
-  fits the width (#261).
+- Documents now open at 100% instead of fitting the page width. Tabs restored
+  from your last session open at 100% too, instead of at the zoom they were left
+  at. View > Fit Width (Ctrl+0) still fits the width (#261).
 - In continuous scroll, Edit > Select All (Ctrl+A) now selects the whole
   document, not just the current page, and Edit > Copy copies all of it. A long
   document's text is gathered in the background; if Copy has to wait for it, a
   progress window with Cancel appears (#258).
+- In two-page view, View > Continuous Scroll no longer turns Two-Page Spread
+  off. Its check mark now shows the choice for the view the tab is in, single
+  pages or two-page (#167).
 - The password prompt and litepdf's own print dialogs (scale and progress) now
   open centred on the litepdf window instead of in the middle of the screen
   (#268).
-- In two-page view, View > Continuous Scroll no longer turns Two-Page Spread off. Its check mark
-  now shows the choice for the view the tab is in, single pages or two-page (#167).
-- A background tab in the new two-column layout keeps up to 10 rendered pages in memory instead of
-  5, within the same 1 GiB limit (#167).
 
 ### Fixed
 
 - Minimizing and restoring the window at Fit Width or Fit Page keeps your place
   in the document. It used to jump to another position, such as the top of a
-  short document.
+  short document (#267).
 
 ## [1.11.0] — 2026-12-12 — Full screen, Fit Page, and text selection across pages in continuous scroll
 
@@ -1022,7 +1027,7 @@ and Phase 12 (release hardening: crash-safe session restore).
 
 [Compare initial commit…0.0.1-phase0](https://github.com/jeffchen1981-fu/litepdf/compare/v0.0.1-phase0)
 
-[Unreleased]: https://github.com/jeffchen1981-fu/litepdf/compare/v1.11.0...HEAD
+[Unreleased]: https://github.com/jeffchen1981-fu/litepdf/compare/v1.12.0...HEAD
 [0.0.12-phase10]: https://github.com/jeffchen1981-fu/litepdf/releases/tag/v0.0.12-phase10
 [0.0.11-phase9]: https://github.com/jeffchen1981-fu/litepdf/releases/tag/v0.0.11-phase9
 [0.0.10-phase8.5]: https://github.com/jeffchen1981-fu/litepdf/releases/tag/v0.0.10-phase8.5
