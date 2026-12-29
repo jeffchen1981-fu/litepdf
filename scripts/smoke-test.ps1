@@ -91,57 +91,65 @@ function Write-NewCrashDumps {
     foreach ($name in $Names) { Write-Host "  $name" }
 }
 
-# #55: HKCU\SOFTWARE\LitePDF\Settings\ContinuousScroll picks the layout every launch
-# opens in (spec 7.2). It is the user's own setting, so capture it before the first
-# launch; the run puts it back at the end and on failure.
+# HKCU\SOFTWARE\LitePDF\Settings holds the two layout preferences: ContinuousScroll
+# picks the layout every launch opens in (#55 spec 7.2), TwoPageContinuous the one a
+# tab gets when Two-Page Spread is turned on (#167). They are the user's own settings,
+# so capture both before the first launch; the run puts them back at the end and on
+# failure. Unexpanded, so a value of another type goes back as it was.
 $stripKey = "HKCU:\SOFTWARE\LitePDF\Settings"
+$stripPrefNames = @("ContinuousScroll", "TwoPageContinuous")
 $stripHadKey = Test-Path $stripKey
-$stripHadValue = $false
-$stripPriorValue = $null
-$stripPriorKind = $null
+$stripPrior = @{}
 if ($stripHadKey) {
     $stripKeyItem = Get-Item $stripKey
-    if ($stripKeyItem.GetValueNames() -contains "ContinuousScroll") {
-        $stripHadValue = $true
-        $stripPriorValue = $stripKeyItem.GetValue("ContinuousScroll")
-        $stripPriorKind = $stripKeyItem.GetValueKind("ContinuousScroll")
+    foreach ($prefName in $stripPrefNames) {
+        if ($stripKeyItem.GetValueNames() -contains $prefName) {
+            $stripPrior[$prefName] = @{
+                Value = $stripKeyItem.GetValue($prefName, $null, "DoNotExpandEnvironmentNames")
+                Kind  = $stripKeyItem.GetValueKind($prefName).ToString()
+            }
+        }
     }
 }
 
-# The ContinuousScroll value in the registry, as the menu item's write oracle; $null
-# when the value is absent.
+# A preference's value in the registry, as the menu item's write oracle; $null when
+# the value is absent.
 function Get-ContinuousPref {
-    $v = Get-ItemProperty -Path $stripKey -Name ContinuousScroll -ErrorAction SilentlyContinue
+    param([string]$Name = "ContinuousScroll")
+    $v = Get-ItemProperty -Path $stripKey -Name $Name -ErrorAction SilentlyContinue
     if ($null -eq $v) { return $null }
-    return $v.ContinuousScroll
+    return $v.$Name
 }
 
-# Removes the value, so the next launch opens in the default layout. Does nothing
-# when the key does not exist (a CI runner has none) or once the user's value has
+# Removes both values, so the next launch opens in the default layout. Does nothing
+# when the key does not exist (a CI runner has none) or once the user's values have
 # been put back: Windows PowerShell runs a finally before the script's trap, and
 # the latch keeps the result the same in either order.
 $prefRestored = $false
 function Set-SmokeDefaultPref {
     if ($script:prefRestored -or -not (Test-Path $stripKey)) { return }
-    Remove-ItemProperty -Path $stripKey -Name ContinuousScroll -ErrorAction SilentlyContinue
+    foreach ($prefName in $stripPrefNames) {
+        Remove-ItemProperty -Path $stripKey -Name $prefName -ErrorAction SilentlyContinue
+    }
 }
 
-# Puts the user's value back as it was before the run (or removes it), and removes
-# the key if the run created it and it is empty. A second call does nothing.
+# Puts the user's values back as they were before the run (or removes them), and
+# removes the key if the run created it and it is empty. A second call does nothing.
 function Restore-ContinuousPref {
     if ($script:prefRestored) { return }
-    if ($stripHadValue) {
-        if (-not (Test-Path $stripKey)) { New-Item -Path $stripKey -Force | Out-Null }
-        $stripRestoreKind = "DWord"
-        if ($null -ne $stripPriorKind) { $stripRestoreKind = $stripPriorKind.ToString() }
-        Set-ItemProperty -Path $stripKey -Name ContinuousScroll -Value $stripPriorValue -Type $stripRestoreKind
-    } elseif (Test-Path $stripKey) {
-        Remove-ItemProperty -Path $stripKey -Name ContinuousScroll -ErrorAction SilentlyContinue
-        if (-not $stripHadKey) {
-            $stripKeyItem = Get-Item $stripKey
-            if ($stripKeyItem.ValueCount -eq 0 -and $stripKeyItem.SubKeyCount -eq 0) {
-                Remove-Item -Path $stripKey -Force
-            }
+    foreach ($prefName in $stripPrefNames) {
+        if ($stripPrior.ContainsKey($prefName)) {
+            if (-not (Test-Path $stripKey)) { New-Item -Path $stripKey -Force | Out-Null }
+            $prior = $stripPrior[$prefName]
+            Set-ItemProperty -Path $stripKey -Name $prefName -Value $prior.Value -Type $prior.Kind
+        } elseif (Test-Path $stripKey) {
+            Remove-ItemProperty -Path $stripKey -Name $prefName -ErrorAction SilentlyContinue
+        }
+    }
+    if (-not $stripHadKey -and (Test-Path $stripKey)) {
+        $stripKeyItem = Get-Item $stripKey
+        if ($stripKeyItem.ValueCount -eq 0 -and $stripKeyItem.SubKeyCount -eq 0) {
+            Remove-Item -Path $stripKey -Force
         }
     }
     $script:prefRestored = $true
@@ -149,7 +157,7 @@ function Restore-ContinuousPref {
 
 # A failing step throws, which skips the check at the end of the script, so list
 # new dumps here too: a crash is often why the step failed. break rethrows the
-# step's error. The ContinuousScroll value is put back first.
+# step's error. The layout preferences are put back first.
 trap {
     try { Restore-ContinuousPref } catch { }
     if (($null -ne $crashBaseline) -and -not $crashDumpsChecked) {
@@ -162,7 +170,7 @@ trap {
 }
 
 # The rest of the script runs inside one try, whose finally puts the user's
-# ContinuousScroll value back. The trap restores too, but a stopped pipeline
+# layout preferences back. The trap restores too, but a stopped pipeline
 # (Ctrl+C) runs finally blocks and cuts off the trap's calls. The body is not
 # indented, to keep the rows where they were.
 try {
@@ -818,13 +826,14 @@ function Start-StripLaunch {
 function Wait-ContinuousPref {
     param(
         [int]$Expected,
-        [int]$TimeoutSeconds = 5
+        [int]$TimeoutSeconds = 5,
+        [string]$Name = "ContinuousScroll"
     )
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-    $v = Get-ContinuousPref
+    $v = Get-ContinuousPref -Name $Name
     while ((Get-Date) -lt $deadline -and $v -ne $Expected) {
         Start-Sleep -Milliseconds 100
-        $v = Get-ContinuousPref
+        $v = Get-ContinuousPref -Name $Name
     }
     return $v
 }
@@ -858,6 +867,12 @@ function Send-ForwardedFile {
 function Get-StripExpectedHeight {
     param([double]$Zoom)
     return 8.0 + 500.0 * (792.0 * $Zoom + 8.0)
+}
+
+# The same document in two columns (#167): 251 rows, the cover and then 250 pairs.
+function Get-TwoColumnExpectedHeight {
+    param([double]$Zoom)
+    return 8.0 + 251.0 * (792.0 * $Zoom + 8.0)
 }
 
 # core/detail/ZoomMath.hpp's kZoomPresets: Zoom In goes to the first one above
@@ -1918,26 +1933,157 @@ try {
     if ($pref -ne 1) { throw "Continuous Scroll on: the registry value is '$pref', expected 1" }
     Write-Host "[OK] continuous strip: the menu item off, then on, from mid-page: registry 0 then 1, page box 30, pos $menuPos -> $($st.cs.pos)"
 
-    # Row 22: from a two-page tab (Review Focus 2). Two-page on leaves the strip (the
-    # spread wins over the preference); the item then turns the spread off and keeps
-    # the preference on, so the strip returns, the preference stays 1, and the item
-    # reads checked while Two-Page Spread reads unchecked.
-    & $uxProbe send-cmd 40062 | Out-Null
-    $st = Wait-StripState -Until { param($cs, $pb) -not $cs.vscroll }
-    if ($null -eq $st.cs -or $st.cs.vscroll) { throw "precondition: two-page on did not leave the strip: $(Format-StripState $st)" }
-    & $uxProbe send-cmd 40066 | Out-Null
-    $st = Wait-StripState -Until { param($cs, $pb) $cs.vscroll -and $pb.text -eq "30" }
-    if ($null -eq $st.cs -or -not $st.cs.vscroll -or $st.pb.text -ne "30") {
-        throw "Continuous Scroll from a two-page tab: expected the strip and page box 30: $(Format-StripState $st)"
+    # Row 22: continuous scroll in two-page view (#167). Two-Page Spread (40062) and
+    # Continuous Scroll (40066) are independent, each view with its own preference. The
+    # scroll bar's range tells one column from two; its presence alone does not. A
+    # second tab is a copy of large.pdf, a distinct file, so plainly another tab.
+
+    # Polls until the canvas shows what is asked (-Max -1: no scroll bar; -Pos -1: any)
+    # and throws with the last reading if it never does.
+    function Assert-LayoutState {
+        param([string]$What, [double]$Max, [string]$Page, [double]$Pos = -1)
+        $ok = {
+            param($cs, $pb)
+            if ($pb.text -ne $Page) { return $false }
+            if ($Max -lt 0) { return (-not $cs.vscroll) }
+            return ($cs.vscroll -and [Math]::Abs(($cs.max + 1) - $Max) -le 2 -and
+                    ($Pos -lt 0 -or [Math]::Abs($cs.pos - $Pos) -le 1))
+        }
+        $st = Wait-StripState -Until $ok
+        if ($null -eq $st.cs -or $null -eq $st.pb -or -not (& $ok $st.cs $st.pb)) {
+            throw "row 22 ${What}: expected max + 1 = $Max (+/- 2; -1 is no scroll bar), page box $Page, pos $Pos (+/- 1; -1 is any): $(Format-StripState $st)"
+        }
     }
-    $pref = Get-ContinuousPref
-    if ($pref -ne 1) { throw "Continuous Scroll from a two-page tab: the registry value is '$pref', expected 1 (the item must not turn the preference off)" }
-    $ms = Read-MenuState -Ids @("40062", "40066")
-    if ($null -eq $ms -or -not $ms.items.'40062'.found -or $ms.items.'40062'.checked -or
-        -not $ms.items.'40066'.found -or -not $ms.items.'40066'.checked) {
-        throw "Continuous Scroll from a two-page tab: expected Two-Page Spread unchecked and Continuous Scroll checked: $($ms | ConvertTo-Json -Compress -Depth 5)"
+    function Assert-LayoutChecks {
+        param([string]$What, [bool]$TwoPage, [bool]$Continuous)
+        $ms = Read-MenuState -Ids @("40062", "40066")
+        if ($null -eq $ms -or -not $ms.items.'40062'.found -or -not $ms.items.'40066'.found -or
+            $ms.items.'40066'.grayed -or [bool]$ms.items.'40062'.checked -ne $TwoPage -or
+            [bool]$ms.items.'40066'.checked -ne $Continuous) {
+            throw "row 22 ${What}: expected Two-Page Spread checked=$TwoPage and Continuous Scroll enabled, checked=${Continuous}: $($ms | ConvertTo-Json -Compress -Depth 5)"
+        }
     }
-    Write-Host "[OK] continuous strip: the item from a two-page tab: the strip, page box 30, preference still 1, Two-Page unchecked, item checked"
+    function Assert-LayoutPref {
+        param([string]$What, [string]$Name, [int]$Expected)
+        $pref = Wait-ContinuousPref -Name $Name -Expected $Expected
+        if ($pref -ne $Expected) { throw "row 22 ${What}: the registry's $Name is '$pref', expected $Expected" }
+    }
+    function Assert-ActiveTab {
+        param([string]$What, [int]$Count, [int]$Active)
+        $raw = Wait-UxProbeState -Probe tab-enum -Until { param($s) $s.count -eq $Count -and $s.active -eq $Active }
+        $t = $null
+        try { $t = $raw | ConvertFrom-Json -ErrorAction Stop } catch { }
+        if ($null -eq $t -or $t.count -ne $Count -or $t.active -ne $Active) {
+            throw "row 22 ${What}: expected $Count tab(s), index $Active active: $raw"
+        }
+    }
+
+    $oneMax = Get-StripExpectedHeight -Zoom $zMenu
+    $twoMax = Get-TwoColumnExpectedHeight -Zoom $zMenu
+    $rowStep = 792.0 * $zMenu + 8.0
+    # Page 31 is the right page of row 15, and the 31st row of one column.
+    $twoPos = [Math]::Round(15 * $rowStep)
+    $onePos = [Math]::Round(30 * $rowStep)
+    $copyOneMax = Get-StripExpectedHeight -Zoom 1.0
+    $copyTwoMax = Get-TwoColumnExpectedHeight -Zoom 1.0
+    $colDir = Join-Path ([System.IO.Path]::GetTempPath()) "litepdf-smoke-columns-$([Guid]::NewGuid().ToString('N'))"
+    $colCopy = Join-Path $colDir "large-columns.pdf"
+    New-Item -ItemType Directory -Path $colDir | Out-Null
+    try {
+        # a. The two-page preference starts off, so the paged spread shows.
+        & $uxProbe send-cmd 40062 | Out-Null
+        Assert-LayoutState -What "a, two-page on" -Max -1 -Page "30"
+        Assert-LayoutChecks -What "a, two-page on" -TwoPage $true -Continuous $false
+
+        # b. The item turns on two columns, and only the two-page preference.
+        & $uxProbe send-cmd 40066 | Out-Null
+        Assert-LayoutState -What "b, continuous on in two-page view" -Max $twoMax -Page "30"
+        Assert-LayoutPref -What "b" -Name TwoPageContinuous -Expected 1
+        Assert-LayoutPref -What "b" -Name ContinuousScroll -Expected 1
+        Assert-LayoutChecks -What "b, continuous on in two-page view" -TwoPage $true -Continuous $true
+
+        # c. A right page is kept through one column and back.
+        & $uxProbe page-box-go 31 | Out-Null
+        Assert-LayoutState -What "c, go to page 31" -Max $twoMax -Page "31" -Pos $twoPos
+        & $uxProbe send-cmd 40062 | Out-Null
+        Assert-LayoutState -What "c, two columns to one" -Max $oneMax -Page "31" -Pos $onePos
+        Assert-LayoutChecks -What "c, two columns to one" -TwoPage $false -Continuous $true
+        & $uxProbe send-cmd 40062 | Out-Null
+        Assert-LayoutState -What "c, one column to two" -Max $twoMax -Page "31" -Pos $twoPos
+
+        # d. Tabs keep their own layout and place.
+        Copy-Item -LiteralPath $largeFixture -Destination $colCopy
+        Send-ForwardedFile -Path $colCopy
+        Assert-ActiveTab -What "d, forward a second file" -Count 2 -Active 1
+        Assert-LayoutState -What "d, second tab" -Max $copyOneMax -Page "1"
+        Assert-LayoutChecks -What "d, second tab" -TwoPage $false -Continuous $true
+        & $uxProbe send-cmd 40033 | Out-Null   # IDM_TAB_GOTO_1
+        Assert-ActiveTab -What "d, back to tab 1" -Count 2 -Active 0
+        Assert-LayoutState -What "d, back to tab 1" -Max $twoMax -Page "31" -Pos $twoPos
+
+        # e. Ten toggles posted at once. The Status Bar toggle posted after them changes
+        # the canvas height, so once it shows all ten have run.
+        $cs = Read-UxProbeJson -Probe canvas-scroll
+        if ($null -eq $cs) { throw "row 22 e: precondition: canvas-scroll probe failed" }
+        $barrierH = $cs.client_h
+        & $uxProbe send-cmd 40062 10 | Out-Null
+        & $uxProbe send-cmd 40064 | Out-Null
+        $st = Wait-StripState -TimeoutSeconds 15 -Until { param($c, $pb) $c.client_h -ne $barrierH }
+        if ($null -eq $st.cs -or $st.cs.client_h -eq $barrierH) {
+            throw "row 22 e: the canvas height did not change after ten toggles and Status Bar: $(Format-StripState $st)"
+        }
+        & $uxProbe send-cmd 40064 | Out-Null
+        $st = Wait-StripState -Until { param($c, $pb) $c.client_h -eq $barrierH }
+        if ($null -eq $st.cs -or $st.cs.client_h -ne $barrierH) {
+            throw "row 22 e: the status bar did not come back: $(Format-StripState $st)"
+        }
+        for ($i = 0; $i -lt 5; $i++) {
+            Start-Sleep -Milliseconds 100
+            $cs = Read-UxProbeJson -Probe canvas-scroll
+            $pb = Read-UxProbeJson -Probe page-box
+            if ($null -eq $cs -or $null -eq $pb -or -not $cs.vscroll -or $pb.text -ne "31" -or
+                [Math]::Abs(($cs.max + 1) - $twoMax) -gt 2 -or [Math]::Abs($cs.pos - $twoPos) -gt 1) {
+                throw "row 22 e, ten toggles, reading ${i}: expected max + 1 = $twoMax (+/- 2), page box 31, pos $twoPos (+/- 1): $(Format-StripState ([pscustomobject]@{ cs = $cs; pb = $pb }))"
+            }
+        }
+        $procStrip.Refresh()
+        if ($procStrip.HasExited) { throw "row 22 e: litepdf.exe exited during ten toggles (exit code $($procStrip.ExitCode))" }
+
+        # f. The preference is shared: tab 2 goes straight to two columns, and turning it
+        # off there leaves tab 1 in the paged spread, on the pair's left page.
+        & $uxProbe send-cmd 40034 | Out-Null   # IDM_TAB_GOTO_2
+        Assert-ActiveTab -What "f, tab 2" -Count 2 -Active 1
+        & $uxProbe send-cmd 40062 | Out-Null
+        Assert-LayoutState -What "f, two-page on in tab 2" -Max $copyTwoMax -Page "1"
+        Assert-LayoutChecks -What "f, two-page on in tab 2" -TwoPage $true -Continuous $true
+        & $uxProbe send-cmd 40066 | Out-Null
+        Assert-LayoutState -What "f, continuous off in two-page view" -Max -1 -Page "1"
+        Assert-LayoutPref -What "f" -Name TwoPageContinuous -Expected 0
+        Assert-LayoutChecks -What "f, continuous off in two-page view" -TwoPage $true -Continuous $false
+        & $uxProbe send-cmd 40033 | Out-Null
+        Assert-ActiveTab -What "f, tab 1" -Count 2 -Active 0
+        Assert-LayoutState -What "f, tab 1 after tab 2 turned it off" -Max -1 -Page "30"
+
+        # g. Tab 2 back in one column, the other preference untouched; then close it.
+        & $uxProbe send-cmd 40034 | Out-Null
+        Assert-ActiveTab -What "g, tab 2" -Count 2 -Active 1
+        & $uxProbe send-cmd 40062 | Out-Null
+        Assert-LayoutState -What "g, two-page off in tab 2" -Max $copyOneMax -Page "1"
+        Assert-LayoutPref -What "g" -Name ContinuousScroll -Expected 1
+        & $uxProbe send-cmd 40030 | Out-Null   # IDM_TAB_CLOSE
+        Assert-ActiveTab -What "g, close tab 2" -Count 1 -Active 0
+    } catch {
+        # The process holds the copy open; end it so the finally can delete the copy.
+        if (-not $procStrip.HasExited) {
+            Stop-Process -Id $procStrip.Id -Force -ErrorAction SilentlyContinue
+            [void]$procStrip.WaitForExit(5000)
+        }
+        throw
+    } finally {
+        Remove-Item -LiteralPath $colCopy -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $colDir -Force -ErrorAction SilentlyContinue
+    }
+    Write-Host "[OK] continuous strip: two-page view scrolls in two columns with its own preference; page 31 is kept through one column and back, ten toggles and a tab switch"
 
     # Row 23: no document greys the item and the handler refuses (the one enable
     # predicate). The format half of the predicate has no fixture and is covered by
