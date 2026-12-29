@@ -145,31 +145,20 @@ TEST_CASE("StripOverlay: a drag past the start page clamps to that page") {
 }
 
 TEST_CASE("EffectiveLayout: continuous menu state") {
-    auto s = continuous_menu_state(false, true, true);
-    CHECK_FALSE(s.enabled);
-    CHECK(s.checked);
-    s = continuous_menu_state(true, false, false);
-    CHECK_FALSE(s.enabled);
-    CHECK_FALSE(s.checked);
-    s = continuous_menu_state(true, true, true);
-    CHECK(s.enabled);
-    CHECK(s.checked);
-    s = continuous_menu_state(true, true, false);
-    CHECK(s.enabled);
-    CHECK_FALSE(s.checked);
-}
-
-TEST_CASE("EffectiveLayout: continuous toggle") {
-    auto t = continuous_toggle(false, false);
-    CHECK(t.pref_on);
-    CHECK_FALSE(t.spread_on);
-    t = continuous_toggle(true, false);
-    CHECK_FALSE(t.pref_on);
-    CHECK_FALSE(t.spread_on);
-    t = continuous_toggle(true, true);
-    CHECK(t.pref_on);
-    CHECK_FALSE(t.spread_on);
-    t = continuous_toggle(false, true);
-    CHECK(t.pref_on);
-    CHECK_FALSE(t.spread_on);
+    // Enabled: a view and a format that passed, whatever is checked.
+    for (bool spread : {false, true}) {
+        for (bool on : {false, true}) {
+            CHECK(continuous_menu_state(true, true, spread, on, on).enabled);
+            CHECK_FALSE(continuous_menu_state(true, false, spread, on, on).enabled);
+            CHECK_FALSE(continuous_menu_state(false, true, spread, on, on).enabled);
+            CHECK(continuous_menu_state(true, true, spread, on, on).checked == on);
+            // Checked although greyed: the preference, not what shows.
+            CHECK(continuous_menu_state(true, false, spread, on, on).checked == on);
+        }
+    }
+    // Checked: the preference of the view the tab is in (#167 spec 4.1).
+    CHECK(continuous_menu_state(true, true, false, true, false).checked);
+    CHECK_FALSE(continuous_menu_state(true, true, false, false, true).checked);
+    CHECK_FALSE(continuous_menu_state(true, true, true, true, false).checked);
+    CHECK(continuous_menu_state(true, true, true, false, true).checked);
 }

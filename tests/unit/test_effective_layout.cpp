@@ -26,24 +26,40 @@ bool matches(const Expect& e) {
 
 }  // namespace
 
-TEST_CASE("EffectiveLayout: spread wins over the preference",
-          "[effective_layout]") {
-    CHECK(effective_layout(true, true, true, true) == LayoutKind::PagedSpread);
-    CHECK(effective_layout(true, true, false, false) ==
-          LayoutKind::PagedSpread);
-}
-
-TEST_CASE("EffectiveLayout: the strip needs the preference and a format that passed",
-          "[effective_layout]") {
-    CHECK(effective_layout(true, false, true, true) == LayoutKind::Strip);
-    CHECK(effective_layout(true, false, true, false) == LayoutKind::PagedSingle);
-    CHECK(effective_layout(true, false, false, true) == LayoutKind::PagedSingle);
-    CHECK(effective_layout(true, false, false, false) ==
-          LayoutKind::PagedSingle);
-    CHECK(effective_layout(false, false, true, true) == LayoutKind::PagedSingle);
-    CHECK(effective_layout(false, true, true, true) == LayoutKind::PagedSingle);
-    CHECK(effective_layout(false, false, false, false) ==
-          LayoutKind::PagedSingle);
+// #167 spec 4.1's table, every input: with a view, in the order spread, continuous
+// preference, two-page preference, format.
+TEST_CASE("EffectiveLayout: the layout table", "[effective_layout]") {
+    constexpr EffectiveLayout single{LayoutKind::PagedSingle, 1};
+    constexpr EffectiveLayout spread{LayoutKind::PagedSpread, 1};
+    constexpr EffectiveLayout one{LayoutKind::Strip, 1};
+    constexpr EffectiveLayout two{LayoutKind::Strip, 2};
+    struct Row { bool spread, pref, pref2, format_ok; EffectiveLayout want; };
+    const Row rows[] = {
+        {false, false, false, false, single},
+        {false, false, false, true,  single},
+        {false, false, true,  false, single},
+        {false, false, true,  true,  single},
+        {false, true,  false, false, single},
+        {false, true,  false, true,  one},
+        {false, true,  true,  false, single},
+        {false, true,  true,  true,  one},
+        {true,  false, false, false, spread},
+        {true,  false, false, true,  spread},
+        {true,  false, true,  false, spread},
+        {true,  false, true,  true,  two},
+        {true,  true,  false, false, spread},
+        {true,  true,  false, true,  spread},
+        {true,  true,  true,  false, spread},
+        {true,  true,  true,  true,  two},
+    };
+    for (const Row& r : rows) {
+        INFO("spread " << r.spread << " pref " << r.pref << " pref2 " << r.pref2
+                       << " format " << r.format_ok);
+        CHECK(effective_layout(true, r.spread, r.pref, r.pref2, r.format_ok) == r.want);
+        CHECK(effective_layout(false, r.spread, r.pref, r.pref2, r.format_ok) == single);
+    }
+    CHECK(one != two);
+    CHECK(single != spread);
 }
 
 TEST_CASE("EffectiveLayout: kick reasons map to the spec table",

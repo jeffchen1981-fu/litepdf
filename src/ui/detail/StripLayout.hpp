@@ -34,6 +34,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <functional>
 #include <utility>
 #include <vector>
 
@@ -47,6 +48,23 @@ struct StripPageSize {
     double w_pt = 0;
     double h_pt = 0;
 };
+
+// #167 spec 4.2: two columns only. A page with no size of its own (a stand-in in
+// `sizes`) takes its row partner's when the partner has one, as the fit does, so
+// the row is no wider than the fit made it. With neither, both keep the stand-in.
+inline void use_partner_sizes(std::vector<StripPageSize>& sizes,
+                              const std::function<bool(int)>& has_own_size) {
+    const int n = static_cast<int>(sizes.size());
+    for (int left = 1; left + 1 < n; left += 2) {
+        const int right = left + 1;
+        const bool left_own = has_own_size(left);
+        if (left_own == has_own_size(right)) continue;
+        const auto l = static_cast<std::size_t>(left);
+        const auto r = static_cast<std::size_t>(right);
+        if (left_own) sizes[r] = sizes[l];
+        else          sizes[l] = sizes[r];
+    }
+}
 
 // An inclusive page range. The default is the canonical empty range.
 struct StripRange {

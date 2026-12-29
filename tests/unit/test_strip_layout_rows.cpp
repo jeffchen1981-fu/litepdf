@@ -278,3 +278,31 @@ TEST_CASE("StripLayout rows: a zero-height row", "[ui][strip]") {
     CHECK(v1.first == 1);
     CHECK(v1.last == 1);
 }
+
+// #167 PR 4 (spec 4.2): in two columns a page with no size of its own is laid out
+// at its row partner's.
+TEST_CASE("StripLayout: an unsized page takes its row partner's size", "[ui][strip]") {
+    // damaged-pages.pdf's shape: 0, 1, 4 and 7 read; 2, 3, 5 and 6 do not.
+    std::vector<StripPageSize> sizes;
+    for (int i = 0; i < 8; ++i) sizes.push_back({100.0 + i, 200.0 + i});
+    const std::vector<StripPageSize> before = sizes;
+    const auto own = [](int p) { return p == 0 || p == 1 || p == 4 || p == 7; };
+    litepdf::ui::use_partner_sizes(sizes, own);
+    const auto same = [&](int page, int source) {
+        const auto& a = sizes[static_cast<std::size_t>(page)];
+        const auto& b = before[static_cast<std::size_t>(source)];
+        return a.w_pt == b.w_pt && a.h_pt == b.h_pt;
+    };
+    CHECK(same(2, 1));
+    CHECK(same(3, 4));
+    for (int p : {0, 1, 4, 5, 6, 7}) {
+        INFO("page " << p);
+        CHECK(same(p, p));
+    }
+
+    // An odd tail has no partner: page 5 of 6 stays as it is.
+    std::vector<StripPageSize> tail(before.begin(), before.begin() + 6);
+    litepdf::ui::use_partner_sizes(tail, [](int p) { return p != 5; });
+    CHECK(tail[5].w_pt == before[5].w_pt);
+    CHECK(tail[5].h_pt == before[5].h_pt);
+}

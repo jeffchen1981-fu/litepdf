@@ -129,6 +129,9 @@ struct PdfCanvasTestAccess {
     static void set_now_ms(PdfCanvas& c, std::uint64_t ms) { c.impl_->now_ms = [ms] { return ms; }; }
     static void auto_scroll_step(PdfCanvas& c) { c.auto_scroll_step(); }
     static bool auto_scroll_running(const PdfCanvas& c) { return c.impl_->auto_scroll.running(); }
+    // (#167 PR 4) The scroll bar's thumb drag: live, and ended by a re-layout.
+    static bool thumb_drag_live(const PdfCanvas& c) { return c.impl_->thumb_drag_live; }
+    static bool thumb_drag_dead(const PdfCanvas& c) { return c.impl_->thumb_drag_dead; }
     static bool strip_pinned(const PdfCanvas& c) { return c.impl_->strip_view.pinned(); }
     static int  strip_extent_page_at(const PdfCanvas& c, double y) {
         return c.impl_->strip_view.extent_page_at(y).value_or(-1);
@@ -433,8 +436,8 @@ public:
     }
 
     // (#167) Two-page and continuous both on: the two-column strip, with its L1
-    // cap, then the kick. No MainWindow wiring yet (PR 4), so the view's
-    // dual_page stays on.
+    // cap, then the kick. What ApplyLayout.hpp does, set out by hand
+    // (test_apply_layout.cpp runs the real one).
     void enter_two_column_strip() {
         view_.set_dual_page(true);
         view_.set_continuous(true);

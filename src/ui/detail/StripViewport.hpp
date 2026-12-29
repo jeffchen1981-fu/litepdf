@@ -476,6 +476,21 @@ public:
     // pan, so only pan_x_eff clamps it. Not an input: the pin is kept.
     void set_desired_pan_x(double x) noexcept { desired_pan_x_ = x; }
 
+    // #167 spec 4.8: pan so `page`'s left edge sits at viewport x, as far as the
+    // clamp allows. In one column a page that fits is centred whatever the pan, so
+    // the pan becomes 0. In two columns a pinned page the clamp leaves off screen
+    // is panned back on (spec 4.7). Not an input: the pin is kept.
+    void place_page_x(int page, double x) {
+        if (!has_layout() || page < 0 || page >= layout_.page_count()) return;
+        if (columns_ != 2 && layout_.width(page) <= vp_w_ + kStripFitTolDip) {
+            desired_pan_x_ = 0.0;
+            return;
+        }
+        desired_pan_x_ = effective_pan_x(pan_x_eff() + x - page_rect(page).x,
+                                         content_width(), vp_w_);
+        keep_pin_on_screen();
+    }
+
     // spec 7.4.
     StripTabState save() const {
         StripTabState s;

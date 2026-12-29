@@ -151,6 +151,11 @@ public:
     // the view frame: it follows rotation() as page_sizes() does. UI thread only.
     std::optional<PageSize> known_page_size(int page) noexcept;
 
+    // (#167) Whether `page` has a usable size of its own in the size cache, rather
+    // than a stand-in in page_sizes(). Reads the cache only, never the document, so
+    // call page_sizes() first. UI thread only.
+    bool has_own_size(int page) const noexcept;
+
     // (#53) The view rotation, clockwise in quarter turns. Per tab; default
     // {0}. A turn only records the new value: it cancels no render and touches
     // no size cache. The turned page_sizes() list is rebuilt lazily by the

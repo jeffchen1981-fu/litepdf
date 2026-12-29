@@ -21,9 +21,13 @@ Build: `cmake --build build --target litepdf --config Release` → `build\Releas
 - [ ] Wheel, PgDn/PgUp, Home/End and the arrow keys scroll; the page box follows the page in view
 - [ ] Drag the scroll bar thumb from top to bottom of `tests\fixtures\strip-1000.pdf` with the thumbnails pane (F4) open: the last page shows within 5 s and the window stays responsive
 - [ ] Ctrl+wheel zoom keeps the top of the window on the same place in the document
-- [ ] Ctrl+Shift+D in a strip tab shows the paged spread; pressing it again returns to the strip at the same page
+- [ ] Ctrl+Shift+D in a strip tab shows the paged spread while Continuous Scroll is off for two-page view; pressing it again returns to the strip at the same page
+- [ ] Two-Page Spread on, then View → Continuous Scroll on: two columns, the cover alone on the left (#167)
+- [ ] In two columns, drag a selection from a left page to the right page of the next row, Ctrl+C: the text of every page in between is copied (#167)
+- [ ] In two columns, Two-Page Spread off and on again keeps the page (#167)
+- [ ] Relaunch: Two-Page Spread is off, and turning it on goes straight to two columns (#167)
 - [ ] Find highlights the hits on every page on screen; F3 moves through hits on later pages
-- [ ] A drag selection that runs into the next page stops at the end of the page it started on; Ctrl+C copies it
+- [ ] A drag selection that runs into the next page selects across both; Ctrl+C copies them in page order (#168)
 - [ ] Thumbnail and outline clicks jump to the top of the page
 - [ ] Two strip tabs keep their own positions across tab switches
 - [ ] `tests\fixtures\xps-sizing.xps` opens in continuous scroll; the scroll bar reaches its last page (#227)

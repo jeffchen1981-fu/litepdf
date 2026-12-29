@@ -20,7 +20,7 @@ Decisions taken with the user (U1-U5 were also checked by the design review, §1
 |---|---|
 | U1 | Continuous scroll is a **toggle**, and it is **on by default**. Paged mode stays available. |
 | U2 | The default flips to on only in the **last PR** of the phase. Before that, continuous mode is reachable only through the registry value (§7.2); the menu item lands in PR 3, together with the overlays, so no build from `main` offers a user a continuous mode without search navigation, highlighting and selection. |
-| U3 | Continuous mode and two-page spread are **mutually exclusive** this phase. Turning spread on in a tab shows the paged spread. The two-column strip is #167. |
+| U3 | Continuous mode and two-page spread are **mutually exclusive** this phase. Turning spread on in a tab shows the paged spread. The two-column strip is #167. **Amended by #167:** no longer exclusive; two-page view has its own continuous preference (2026-12-12-two-column-strip-167-design.md §4.1, §8). |
 | U4 | Continuous mode gets a **vertical scrollbar only**. Horizontal panning keeps today's Shift+wheel, tilt wheel and drag. Paged mode gets no scrollbar. |
 | U5 | Text selection stays **single-page**: bound to the page under the cursor at button-down. Cross-page selection is #168. |
 | U6 | Approach A: one canvas with a strip layout beside the paged one. **Paged behaviour and the existing tests do not change.** Shared entry points (§3.4) do change: each gains a strip branch, and its paged branch keeps today's behaviour. |
@@ -588,6 +588,8 @@ in reading order.
   older build drop the whole session.
 
 ### 7.3 Mode
+
+**Amended by #167:** the mode table, the menu item's check mark and what it toggles are now those of `2026-12-12-two-column-strip-167-design.md` §4.1 and §8.
 
 - **Menu item (PR 3).** View menu: `&Continuous Scroll` below `&Two-Page Spread`, checked when the
   preference is on, with no accelerator. It is greyed when no document is open, or when the

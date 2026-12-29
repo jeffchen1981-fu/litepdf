@@ -14,6 +14,11 @@ release has a matching `vX.Y.Z` git tag. Releases before 1.0.0 were tagged
 - Type a zoom percentage into the zoom box in the status bar and press Enter to
   go to it, from 25% to 800% (a number outside that range goes to the nearest
   end). Esc, or leaving the box, puts back the current zoom (#261).
+- Continuous scroll now works in two-page view. With Two-Page Spread on (Ctrl+Shift+D), choose
+  View > Continuous Scroll to scroll the pages as two columns, the cover on its own row and then
+  the pairs side by side. Text selection, Select All and search highlights work as they do in one
+  column. The choice is remembered apart from the one for single pages and starts off, so
+  two-page view opens as before (#167).
 
 ### Changed
 
@@ -27,6 +32,10 @@ release has a matching `vX.Y.Z` git tag. Releases before 1.0.0 were tagged
 - The password prompt and litepdf's own print dialogs (scale and progress) now
   open centred on the litepdf window instead of in the middle of the screen
   (#268).
+- In two-page view, View > Continuous Scroll no longer turns Two-Page Spread off. Its check mark
+  now shows the choice for the view the tab is in, single pages or two-page (#167).
+- A background tab in the new two-column layout keeps up to 10 rendered pages in memory instead of
+  5, within the same 1 GiB limit (#167).
 
 ### Fixed
 

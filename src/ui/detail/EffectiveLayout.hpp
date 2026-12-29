@@ -13,10 +13,16 @@ namespace litepdf::ui {
 enum class LayoutKind { PagedSingle, PagedSpread, Strip };
 
 // (#167) A layout and its column count: only the strip has two columns.
-// effective_layout returns the kind alone until the two-column mode ships.
 struct EffectiveLayout {
     LayoutKind kind;
     int columns;
+
+    friend constexpr bool operator==(const EffectiveLayout& a, const EffectiveLayout& b) noexcept {
+        return a.kind == b.kind && a.columns == b.columns;
+    }
+    friend constexpr bool operator!=(const EffectiveLayout& a, const EffectiveLayout& b) noexcept {
+        return !(a == b);
+    }
 };
 
 // (#167, spec 4.5 D5) The L1 entry cap per layout: a two-column strip shows
@@ -31,42 +37,35 @@ inline std::size_t l1_capacity_for(const EffectiveLayout& e) noexcept {
                                                           : kOneColumnL1Capacity;
 }
 
-// Spread wins over the continuous-scroll preference; the strip needs the
-// preference and a document format that passed the sizing gate (spec 4.4).
-// No view (no document, or a tab that failed to open) is always paged.
-inline LayoutKind effective_layout(bool has_view, bool spread,
-                                   bool pref_continuous,
-                                   bool format_ok) noexcept {
-    if (!has_view) return LayoutKind::PagedSingle;
-    if (spread) return LayoutKind::PagedSpread;
-    if (pref_continuous && format_ok) return LayoutKind::Strip;
-    return LayoutKind::PagedSingle;
+// (#167 spec 4.1) Two-page view and continuous scroll are independent: a spread
+// tab reads its own preference, and the strip then has two columns. Either strip
+// needs a document format that passed the sizing gate (spec 4.4). No view (no
+// document, or a tab that failed to open) is always paged.
+inline EffectiveLayout effective_layout(bool has_view, bool spread, bool pref_continuous,
+                                        bool pref_two_page_continuous,
+                                        bool format_ok) noexcept {
+    if (!has_view) return {LayoutKind::PagedSingle, 1};
+    if (spread) {
+        if (pref_two_page_continuous && format_ok) return {LayoutKind::Strip, 2};
+        return {LayoutKind::PagedSpread, 1};
+    }
+    if (pref_continuous && format_ok) return {LayoutKind::Strip, 1};
+    return {LayoutKind::PagedSingle, 1};
 }
 
 // spec 7.3: the View > Continuous scroll menu item. Enabled when the tab has a
-// view and its format passed the sizing gate; checked from the preference alone,
-// so it stays checked (and greyed) in a tab that cannot show the strip.
+// view and its format passed the sizing gate; checked from the preference of the
+// view the tab is in, two-page or single (#167 spec 4.1), so it stays checked (and
+// greyed) in a tab that cannot show the strip.
 struct ContinuousMenuState {
     bool enabled = false;
     bool checked = false;
 };
 
 inline ContinuousMenuState continuous_menu_state(bool has_view, bool format_ok,
-                                                 bool pref_on) noexcept {
-    return {has_view && format_ok, pref_on};
-}
-
-// spec 7.3: the preference and the tab's spread flag after choosing the menu item.
-// In a spread tab it turns the preference on and the spread off; otherwise it
-// flips the preference.
-struct ContinuousToggle {
-    bool pref_on = false;
-    bool spread_on = false;
-};
-
-inline ContinuousToggle continuous_toggle(bool pref_on, bool spread_on) noexcept {
-    if (spread_on) return {true, false};
-    return {!pref_on, false};
+                                                 bool spread, bool pref_continuous,
+                                                 bool pref_two_page_continuous) noexcept {
+    return {has_view && format_ok, spread ? pref_two_page_continuous : pref_continuous};
 }
 
 // True when `ext` (a path's extension().native(), dot included) equals `want`
@@ -166,9 +165,9 @@ inline StripKickActions strip_kick_actions(KickReason r) noexcept {
             a.restyle = true;
             break;
         case KickReason::Spread:
-            // A within-tab layout switch, entering the strip: spread turned off,
-            // or the Continuous Scroll menu item turned on (it can also leave the
-            // strip, which is the paged branch). apply_effective_layout has
+            // A within-tab layout switch by the Two-Page or Continuous Scroll menu
+            // item, into the strip or between its one and two columns (either can
+            // also leave the strip, which is the paged branch). apply_effective_layout has
             // already applied the 7.3 carry; restoring the tab's stored position
             // would overwrite it.
             a.refit = true;
