@@ -38,7 +38,7 @@ Open and read PDFs, ePub, CBZ, and XPS via MuPDF. Multi-tab interface, per-tab i
 - **Thumbnails** — lazy-rendered side pane (F4)
 - **Invert colors** — per-tab dark-mode toggle (Ctrl+Shift+I, Phase 8)
 - **Two-page spread** — book-style side-by-side layout with cover-page rule (Ctrl+Shift+D, Phase 8); search hits are highlighted on both pages (v1.8.0)
-- **Continuous scroll** — pages in one vertical strip with a scroll bar, on by default (v1.6.0; CBZ joined the strip in v1.7.0, FB2 in v1.9.0, XPS in v1.10.0, OpenXPS (.oxps) in v1.11.0); View → Continuous Scroll switches back to one page at a time and is remembered. Two-page spread still shows two pages at a time.
+- **Continuous scroll** — pages in one vertical strip with a scroll bar, on by default (v1.6.0; CBZ joined the strip in v1.7.0, FB2 in v1.9.0, XPS in v1.10.0, OpenXPS (.oxps) in v1.11.0); View → Continuous Scroll switches back to one page at a time and is remembered. With two-page spread on, the same menu item scrolls the pages in two columns, remembered separately and off by default (Unreleased).
 - **Print** — standard `PrintDlgEx` with page range, copies, scale modes (fit / actual / custom %), auto-rotate, and mid-job cancel (Ctrl+P, Phase 8.5)
 - **CJK rendering** — Chinese / Japanese / Korean text renders from your installed Windows fonts (no bundled CJK font), keeping `litepdf.exe` ~7 MB (v1.2.0)
 - **Zoom** — Zoom In / Out and Fit Width actually change what you see, at the right resolution on high-DPI displays (Ctrl+= / Ctrl+- / Ctrl+0, v1.3.0). View → Fit Page (Ctrl+\\) and a check mark on the fit mode in use came in v1.11.0, when Reset Zoom became Fit Width. Documents open at 100%, and you can type a percentage into the status bar's zoom box (Unreleased)
