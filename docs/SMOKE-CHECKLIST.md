@@ -27,7 +27,7 @@ Build: `cmake --build build --target litepdf --config Release` → `build\Releas
 - [ ] In two columns, Two-Page Spread off and on again keeps the page (#167)
 - [ ] Relaunch: Two-Page Spread is off, and turning it on goes straight to two columns (#167)
 - [ ] Find highlights the hits on every page on screen; F3 moves through hits on later pages
-- [ ] A drag selection that runs into the next page stops at the end of the page it started on; Ctrl+C copies it
+- [ ] A drag selection that runs into the next page selects across both; Ctrl+C copies them in page order (#168)
 - [ ] Thumbnail and outline clicks jump to the top of the page
 - [ ] Two strip tabs keep their own positions across tab switches
 - [ ] `tests\fixtures\xps-sizing.xps` opens in continuous scroll; the scroll bar reaches its last page (#227)

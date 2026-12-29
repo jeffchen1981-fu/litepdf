@@ -2056,6 +2056,36 @@ try {
         & $uxProbe send-cmd 40062 | Out-Null
         Assert-LayoutState -What "f, two-page on in tab 2" -Max $copyTwoMax -Page "1"
         Assert-LayoutChecks -What "f, two-page on in tab 2" -TwoPage $true -Continuous $true
+
+        # Going to the tab already shown keeps the fit. A fit in two columns is half the
+        # canvas wide; a re-seed at the full width would redraw the pages at twice their
+        # layout size. Invert Colors is the FIFO barrier here: Status Bar would resize the
+        # canvas, whose refit hides the fault.
+        & $uxProbe send-cmd 40012 | Out-Null   # IDM_ZOOM_FIT_WIDTH
+        $fitRaw = Wait-UxProbeState -Probe zoom-readout -Until { param($s) $s.present -and $s.text -ne "100%" }
+        $fitText = $null
+        try { $fitText = ($fitRaw | ConvertFrom-Json -ErrorAction Stop).text } catch { }
+        if (-not $fitText -or $fitText -eq "100%") { throw "row 22 f: Fit Width in two columns left the zoom at 100%: $fitRaw" }
+        & $uxProbe send-cmd 40034 | Out-Null   # the tab already shown
+        foreach ($invertOn in @($true, $false)) {
+            & $uxProbe send-cmd 40061 | Out-Null   # IDM_VIEW_INVERT
+            $deadline = (Get-Date).AddSeconds(5)
+            do {
+                Start-Sleep -Milliseconds 100
+                $ms = Read-MenuState -Ids @("40061")
+                $invertSeen = $null -ne $ms -and [bool]$ms.items.'40061'.checked -eq $invertOn
+            } while (-not $invertSeen -and (Get-Date) -lt $deadline)
+            if (-not $invertSeen) { throw "row 22 f: Invert Colors did not become checked=${invertOn}: $($ms | ConvertTo-Json -Compress -Depth 5)" }
+        }
+        for ($i = 0; $i -lt 10; $i++) {
+            Start-Sleep -Milliseconds 100
+            $zr = Read-UxProbeJson -Probe zoom-readout
+            if ($null -eq $zr -or $zr.text -ne $fitText) {
+                throw "row 22 f: going to the tab already shown changed the Fit Width zoom from $fitText, reading ${i}: $($zr | ConvertTo-Json -Compress)"
+            }
+        }
+        & $uxProbe zoom-box-set 100 | Out-Null
+        Assert-LayoutState -What "f, back to 100%" -Max $copyTwoMax -Page "1"
         & $uxProbe send-cmd 40066 | Out-Null
         Assert-LayoutState -What "f, continuous off in two-page view" -Max -1 -Page "1"
         Assert-LayoutPref -What "f" -Name TwoPageContinuous -Expected 0

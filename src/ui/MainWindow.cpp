@@ -208,7 +208,7 @@ MainWindow::MainWindow()
     : search_dispatcher_(
           std::make_unique<litepdf::app::ThreadPoolDispatcher>(2)) {
     mru_.load();
-    view_prefs_.load();   // #55: ContinuousScroll; missing or invalid -> on
+    view_prefs_.load();   // #55, #167: both layout preferences
     // Phase 12: resolve %LOCALAPPDATA%\LitePDF (creates it + crashes\).
     // Empty on failure => session persistence silently disabled everywhere.
     app_data_dir_ = litepdf::app::app_data_dir();
@@ -1080,13 +1080,10 @@ void MainWindow::on_tab_switch(int new_index, int old_index) {
     update_window_title();
 
     if (incoming && canvas_) {
-        // Re-seed zoom for the current viewport then kick render.
-        RECT rc; GetClientRect(canvas_->hwnd(), &rc);
-        const UINT dpi = GetDpiForWindow(hwnd_);
-        incoming->view->set_viewport(
-            static_cast<float>(rc.right - rc.left),
-            static_cast<float>(rc.bottom - rc.top),
-            static_cast<float>(dpi));
+        // The kick refits for the current viewport, through the canvas, which
+        // knows the slot a page fits. Not here (#167): the tab already shown gets
+        // a kick that keeps the strip's layout, and a full-width fit under it
+        // would draw two-column pages at twice their layout size.
         kick_render(incoming->view->current_page(), litepdf::ui::tab_switch_reason(new_index, old_index));
     } else if (canvas_) {
         InvalidateRect(canvas_->hwnd(), nullptr, FALSE);
