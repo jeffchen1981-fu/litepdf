@@ -23,8 +23,9 @@ release has a matching `vX.Y.Z` git tag. Releases before 1.0.0 were tagged
   display. A tab in this layout also keeps up to 10 rendered pages in memory
   instead of 5, within the same 1 GiB limit (#167).
 - Type a zoom percentage into the zoom box in the status bar and press Enter to
-  go to it, from 25% to 800% (a number outside that range goes to the nearest
-  end). Esc, or leaving the box, puts back the current zoom (#261).
+  go to it, from 25% to 800% (a lower or higher percentage goes to the nearest
+  end). Esc, leaving the box, or Enter on 0 or on text that is not a percentage
+  puts back the current zoom (#261).
 
 ### Changed
 
@@ -35,6 +36,9 @@ release has a matching `vX.Y.Z` git tag. Releases before 1.0.0 were tagged
   document, not just the current page, and Edit > Copy copies all of it. A long
   document's text is gathered in the background; if Copy has to wait for it, a
   progress window with Cancel appears (#258).
+- When the text cannot be put on the clipboard, for example because another
+  program is using it, Edit > Copy now tries again a few times and then shows a
+  message. It used to do nothing (#258).
 - In two-page view, View > Continuous Scroll no longer turns Two-Page Spread
   off. Its check mark now shows the choice for the view the tab is in, single
   pages or two-page (#167).
