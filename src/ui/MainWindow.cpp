@@ -18,6 +18,7 @@
 #include "ui/password_retry.hpp"  // Phase 8 Task 1
 #include "printing/PrintJob.hpp"  // Phase 8.5 Task 10
 #include "ui/ThumbnailPane.hpp"  // Phase 7 Task 8: F4 toggle uses ThumbnailPane methods.
+#include "ui/detail/ApplyLayout.hpp"  // #167: the layout switch and the two-page kick
 #include "ui/detail/ExtractionDrain.hpp"  // #258: the completion step and begin_copy
 #include "ui/detail/FullScreenMath.hpp"  // #54: session placement in full screen
 #include "ui/detail/MakeDocumentView.hpp"  // #229: one render worker for FB2
@@ -1107,23 +1108,11 @@ void MainWindow::on_tab_switch(int new_index, int old_index) {
 void MainWindow::apply_effective_layout(litepdf::core::Tab* tab, bool carry_position) {
     if (!canvas_) return;
     auto* v = tab ? tab->view.get() : nullptr;
-    const litepdf::ui::LayoutKind target =
-        v ? litepdf::ui::effective_layout(
-                true, v->dual_page(), view_prefs_.continuous_scroll(),
-                litepdf::ui::strip_format_ok(v->source_path(), v->page_count()))
-          : litepdf::ui::LayoutKind::PagedSingle;
-    // On every call, a strip-to-strip tab switch included: the canvas layout
-    // does not change, but the incoming view still needs the flag (spec 4.3).
-    if (v) v->set_continuous(target == litepdf::ui::LayoutKind::Strip);
-    const litepdf::ui::LayoutKind current = canvas_->layout();
-    const bool strip_involved = target == litepdf::ui::LayoutKind::Strip ||
-                                current == litepdf::ui::LayoutKind::Strip;
-    if (strip_involved && target != current) {
-        canvas_->switch_layout(target, 1, carry_position);  // #167 PR 4 wires 2
-    } else {
-        // Paged single <-> spread: today's path (spec deviation 2).
-        canvas_->set_dual_page(target == litepdf::ui::LayoutKind::PagedSpread);
-    }
+    const auto target = litepdf::ui::effective_layout(
+        v != nullptr, v && v->dual_page(), view_prefs_.continuous_scroll(),
+        view_prefs_.two_page_continuous(),
+        v && litepdf::ui::strip_format_ok(v->source_path(), v->page_count()));
+    litepdf::ui::apply_layout(*canvas_, v, target, carry_position);
 }
 
 litepdf::ui::ContinuousMenuState MainWindow::continuous_item_state() {
@@ -1132,7 +1121,8 @@ litepdf::ui::ContinuousMenuState MainWindow::continuous_item_state() {
     return litepdf::ui::continuous_menu_state(
         v != nullptr,
         v && litepdf::ui::strip_format_ok(v->source_path(), v->page_count()),
-        view_prefs_.continuous_scroll());
+        v && v->dual_page(), view_prefs_.continuous_scroll(),
+        view_prefs_.two_page_continuous());
 }
 
 void MainWindow::on_tab_close_request(int index) {
@@ -1914,7 +1904,8 @@ LRESULT MainWindow::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                                MF_BYCOMMAND
                                | (can_goto ? MF_ENABLED : MF_GRAYED));
                 // #55: Continuous Scroll is greyed when the tab cannot show the
-                // strip, and checked from the preference alone. The same
+                // strip, and checked from the preference of the view
+                // it is in, two-page or single (#167). The same
                 // continuous_item_state() the command handler reads.
                 const auto cont = continuous_item_state();
                 EnableMenuItem(popup, IDM_VIEW_CONTINUOUS,
@@ -2084,32 +2075,27 @@ LRESULT MainWindow::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                     return 0;
                 }
                 case IDM_VIEW_DUAL_PAGE: {
-                    // Phase 8 D10: per-tab Two-Page Spread toggle. Snap
-                    // current_page to the LEFT page of the pair on
-                    // toggle so the next paint lands cleanly. The
-                    // canvas drops both bitmaps in set_dual_page.
+                    // Phase 8 D10: per-tab Two-Page Spread toggle. The canvas
+                    // drops both bitmaps in set_dual_page.
                     auto* v = active_view();
-                    if (!v) return 0;
+                    if (!v || !canvas_) return 0;
                     v->set_dual_page(!v->dual_page());
-                    // #55: through the layout owner, so turning spread off
-                    // with the continuous preference on enters the strip, and
-                    // turning it on leaves it (spec 3.4).
+                    // #55, #167: through the layout owner. Each of the two views
+                    // has its own continuous preference, so this can enter or
+                    // leave the strip, or change its column count (spec 4.1).
                     apply_effective_layout(tabs_ ? tabs_->active_tab() : nullptr, true);
-                    int p = v->current_page();
-                    if (v->dual_page()) {
-                        p = litepdf::ui::dual_page_compute_left(
-                                p, v->page_count());
-                        if (canvas_) canvas_->change_current_page(p);   // snap: no anchor
-                    }
-                    kick_render(p, litepdf::ui::KickReason::Spread);
+                    // The paged spread snaps to the pair's left page, so the next
+                    // paint lands cleanly; a strip keeps the page it is on.
+                    kick_render(litepdf::ui::two_page_kick_page(*canvas_, *v),
+                                litepdf::ui::KickReason::Spread);
                     return 0;
                 }
                 case IDM_VIEW_ROTATE_CW:
                 case IDM_VIEW_ROTATE_CCW: {
                     // #53, spec 3.6: the canvas turns the view and lands the
                     // turned page first; a kick before it would lay out the old
-                    // sizes. In a spread the kick takes the pair's left page,
-                    // as IDM_VIEW_DUAL_PAGE's does.
+                    // sizes. In a paged spread the kick takes the pair's left
+                    // page; a strip kick does not read it.
                     auto* v = active_view();
                     if (!v || !canvas_) return 0;
                     canvas_->rotate(id == IDM_VIEW_ROTATE_CW);
@@ -2127,15 +2113,16 @@ LRESULT MainWindow::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                     if (!continuous_item_state().enabled) return 0;
                     auto* v = active_view();
                     if (!v) return 0;
-                    const auto t = litepdf::ui::continuous_toggle(
-                        view_prefs_.continuous_scroll(), v->dual_page());
-                    view_prefs_.set_continuous_scroll(t.pref_on);
+                    // #167 spec 4.1: flips the preference the check mark reads. The
+                    // two-page flag is not touched.
+                    if (v->dual_page()) {
+                        view_prefs_.set_two_page_continuous(!view_prefs_.two_page_continuous());
+                    } else {
+                        view_prefs_.set_continuous_scroll(!view_prefs_.continuous_scroll());
+                    }
                     // A failed write keeps the in-memory value for this session
                     // (spec 7.2); the next start reads whatever the registry holds.
                     view_prefs_.save();
-                    // The view's flag first, as IDM_VIEW_DUAL_PAGE does: the canvas
-                    // still reports the old layout when the carry captures.
-                    if (v->dual_page() != t.spread_on) v->set_dual_page(t.spread_on);
                     apply_effective_layout(tabs_ ? tabs_->active_tab() : nullptr, true);
                     // Spread: a within-tab layout switch apply_effective_layout has
                     // applied (refit, readout, relayout; no tab-position restore).

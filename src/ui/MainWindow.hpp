@@ -159,10 +159,11 @@ private:
 
     // #55, spec 3.4 / 7.3: the only owner of layout switches. Computes the
     // layout `tab` should show (PagedSingle for a null tab or view -- the last
-    // tab closed), sets the view's continuous flag to match, and, for a switch
-    // into or out of the strip, runs the canvas's layout-switch reset; a paged
-    // single <-> spread switch keeps set_dual_page (spec deviation 2). The caller
-    // kicks the render. `carry_position` carries the reader's position across a
+    // tab closed) from its two-page flag and that view's preference, and applies
+    // it (ApplyLayout.hpp): the view's continuous flag and L1 cap, then, for a
+    // switch into or out of the strip or between its one and two columns, the
+    // canvas's layout-switch reset; a paged single <-> spread switch keeps
+    // set_dual_page (spec deviation 2). The caller kicks the render. `carry_position` carries the reader's position across a
     // switch within one tab (spec 7.3).
     void apply_effective_layout(litepdf::core::Tab* tab, bool carry_position);
 

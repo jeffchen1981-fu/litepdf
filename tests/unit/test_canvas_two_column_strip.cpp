@@ -1,5 +1,4 @@
-// #167 PR 2: the two-column strip on a real PdfCanvas, driven through the rig
-// (no MainWindow wiring yet). kPairs: cover 420 x 595 pt, then (1) 420 x 400,
+// #167 PR 2: the two-column strip on a real PdfCanvas, driven through the rig. kPairs: cover 420 x 595 pt, then (1) 420 x 400,
 // (2) 420 x 1600, (3) 420 x 1600, (4) 420 x 400.
 
 #include <catch2/catch_approx.hpp>

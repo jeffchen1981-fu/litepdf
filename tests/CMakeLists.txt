@@ -141,6 +141,7 @@ target_sources(litepdf_unit_tests PRIVATE
     unit/test_canvas_cross_page_selection.cpp   # #168
     unit/test_canvas_two_column_strip.cpp  # #167 PR 2
     unit/test_canvas_two_column_text.cpp   # #167 PR 3
+    unit/test_apply_layout.cpp             # #167 PR 4
     unit/test_canvas_zero_size.cpp     # minimise and restore
     unit/test_canvas_whole_select_all.cpp       # #258 PR 2
     unit/test_view_rotation.cpp        # #53 Task 2

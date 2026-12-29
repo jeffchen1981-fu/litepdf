@@ -436,8 +436,8 @@ public:
     }
 
     // (#167) Two-page and continuous both on: the two-column strip, with its L1
-    // cap, then the kick. No MainWindow wiring yet (PR 4), so the view's
-    // dual_page stays on.
+    // cap, then the kick. What ApplyLayout.hpp does, set out by hand
+    // (test_apply_layout.cpp runs the real one).
     void enter_two_column_strip() {
         view_.set_dual_page(true);
         view_.set_continuous(true);
