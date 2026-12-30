@@ -44,8 +44,7 @@ release has a matching `vX.Y.Z` git tag. Releases before 1.0.0 were tagged
   short document.
 - In two-page view without continuous scroll, a page shown on its own (the cover, a last page with
   no partner, or a left page whose right page cannot be read) is no longer cut off at the middle of
-  the window when it is wider than half of it. The part cut off could not be scrolled to if the page
-  was narrower than the whole window.
+  the window when it is wider than half of it. The part cut off could not be scrolled to.
 
 ## [1.11.0] — 2026-12-12 — Full screen, Fit Page, and text selection across pages in continuous scroll
 

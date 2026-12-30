@@ -560,7 +560,7 @@ private:
 
     // True when the left page on screen has the spread to itself: it has no right
     // page (the cover, or an odd last page), or its right page failed. False while
-    // a right page is due or shown.
+    // a right page is shown, or due in the batch that brought this left page.
     bool right_slot_free() const;
 
     // True when the newest batch failed outright, so no pixmap is due: its single

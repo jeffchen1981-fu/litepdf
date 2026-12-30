@@ -2052,12 +2052,15 @@ bool PdfCanvas::pending_page_size(int page, float rt_dpi, float& w, float& h) co
 
 bool PdfCanvas::right_slot_free() const {
     if (!impl_ || !impl_->view || !impl_->current_bitmap || impl_->right_bitmap) return false;
-    // The partner of the page SHOWN, not of the view's page: after a page turn the
-    // outgoing page stays on screen until the next render lands, and it must not
-    // change its shape meanwhile.
+    // Asked of the page SHOWN, not of the view's page: after a page turn or a zoom
+    // the old render stays on screen until the next one lands, and keeps its shape
+    // meanwhile. Another tab's page says nothing about this document.
     if (impl_->bitmap_epoch != impl_->view_epoch) return false;
     if (dual_page_compute_right(impl_->bitmap_page, impl_->view->page_count()) < 0) return true;
-    return own_bitmap() && impl_->right_failed_seq == impl_->next_seq;
+    // The right page failed in the batch that brought this bitmap, or in a newer one
+    // whose left half is still due.
+    return impl_->right_failed_seq == impl_->bitmap_seq
+        || (own_bitmap() && impl_->right_failed_seq == impl_->next_seq);
 }
 
 LRESULT PdfCanvas::pan_by(float dx, float dy) {
@@ -2642,10 +2645,10 @@ void PdfCanvas::on_paint() {
             ? dual_page_compute_left(impl_->view->current_page(), total_pages) : 0;
         const int   right_page  = dual_page_compute_right(left_page, total_pages);
 
-        // With nothing in the right slot, or still to come, the left page may use
-        // the whole canvas. Kept to its own band, a page wider than its slot but
-        // not than the canvas would lose its right side for good: content_extent
-        // finds that it fits, so there is no pan to reach the rest with.
+        // A left page with no page beside it may use the whole canvas. Kept to its
+        // own band, a page wider than its slot would lose its right side for good:
+        // content_extent measures it against the canvas, not the slot, so the pan
+        // stops short of the rest, or there is none.
         const bool right_free = right_slot_free();
 
         auto draw_slot = [&](ID2D1Bitmap* bm, float x0, float band_w,
@@ -2709,8 +2712,11 @@ void PdfCanvas::on_paint() {
         // Empty-right placeholder when there is no right page (cover or
         // odd-tail). Without it the user's first Ctrl+Shift+D press on
         // page 0 looks suspiciously like "nothing happened" — see plan
-        // R15 for the rationale. Left out when the left page runs into it.
-        if (!impl_->right_bitmap && !(right_free && le.w > slot_w)) {
+        // R15 for the rationale. Left out when the left page runs into it: past
+        // the outline, not just past the slot, because a page fitted to the slot is
+        // rounded up to a whole pixel and may pass its edge by a fraction.
+        const bool covered = right_free && left_x0 + le.x + le.w > right_x0 + 4.0f;
+        if (!impl_->right_bitmap && !covered) {
             const D2D1_RECT_F r = D2D1::RectF(
                 right_x0 + 4.0f, 4.0f,
                 right_x0 + slot_w - 4.0f, slot_h - 4.0f);
