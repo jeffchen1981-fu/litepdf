@@ -2050,6 +2050,16 @@ bool PdfCanvas::pending_page_size(int page, float rt_dpi, float& w, float& h) co
     return true;
 }
 
+bool PdfCanvas::right_slot_free() const {
+    if (!impl_ || !impl_->view || !impl_->current_bitmap || impl_->right_bitmap) return false;
+    // The partner of the page SHOWN, not of the view's page: after a page turn the
+    // outgoing page stays on screen until the next render lands, and it must not
+    // change its shape meanwhile.
+    if (impl_->bitmap_epoch != impl_->view_epoch) return false;
+    if (dual_page_compute_right(impl_->bitmap_page, impl_->view->page_count()) < 0) return true;
+    return own_bitmap() && impl_->right_failed_seq == impl_->next_seq;
+}
+
 LRESULT PdfCanvas::pan_by(float dx, float dy) {
     // #55, spec 6.1: a drag scrolls the strip; bitmap_is_stale() describes the
     // paged bitmap and is not consulted there.
@@ -2632,7 +2642,14 @@ void PdfCanvas::on_paint() {
             ? dual_page_compute_left(impl_->view->current_page(), total_pages) : 0;
         const int   right_page  = dual_page_compute_right(left_page, total_pages);
 
-        auto draw_slot = [&](ID2D1Bitmap* bm, float x0, const Placement& pl, int page) {
+        // With nothing in the right slot, or still to come, the left page may use
+        // the whole canvas. Kept to its own band, a page wider than its slot but
+        // not than the canvas would lose its right side for good: content_extent
+        // finds that it fits, so there is no pan to reach the rest with.
+        const bool right_free = right_slot_free();
+
+        auto draw_slot = [&](ID2D1Bitmap* bm, float x0, float band_w,
+                             const Placement& pl, int page) {
             if (!bm) return;
             // The drawn rect, in the view frame (#53): the placement's turned
             // extent at the slot's panned origin.
@@ -2663,7 +2680,7 @@ void PdfCanvas::on_paint() {
             // page's turn: pushed under the turn, D2D would clip to the turned
             // band's bounding box instead, off the slot.
             impl_->rt->PushAxisAlignedClip(
-                D2D1::RectF(x0, 0.0f, x0 + slot_w, slot_h),
+                D2D1::RectF(x0, 0.0f, x0 + band_w, slot_h),
                 D2D1_ANTIALIAS_MODE_ALIASED);
             // The page and its overlays in the page's local frame, turned onto
             // the drawn rect `dst` (a pure translation at rotation 0).
@@ -2685,14 +2702,15 @@ void PdfCanvas::on_paint() {
             impl_->rt->SetTransform(D2D1::Matrix3x2F::Identity());
             impl_->rt->PopAxisAlignedClip();
         };
-        draw_slot(impl_->current_bitmap.Get(), left_x0,  le, left_page);
-        draw_slot(impl_->right_bitmap.Get(),   right_x0, re, right_page);
+        draw_slot(impl_->current_bitmap.Get(), left_x0, right_free ? vp.width : slot_w,
+                  le, left_page);
+        draw_slot(impl_->right_bitmap.Get(), right_x0, slot_w, re, right_page);
 
         // Empty-right placeholder when there is no right page (cover or
         // odd-tail). Without it the user's first Ctrl+Shift+D press on
         // page 0 looks suspiciously like "nothing happened" — see plan
-        // R15 for the rationale.
-        if (!impl_->right_bitmap) {
+        // R15 for the rationale. Left out when the left page runs into it.
+        if (!impl_->right_bitmap && !(right_free && le.w > slot_w)) {
             const D2D1_RECT_F r = D2D1::RectF(
                 right_x0 + 4.0f, 4.0f,
                 right_x0 + slot_w - 4.0f, slot_h - 4.0f);

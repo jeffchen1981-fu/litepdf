@@ -558,6 +558,11 @@ private:
     // landing.
     bool right_half_answered() const;
 
+    // True when the left page on screen has the spread to itself: it has no right
+    // page (the cover, or an odd last page), or its right page failed. False while
+    // a right page is due or shown.
+    bool right_slot_free() const;
+
     // True when the newest batch failed outright, so no pixmap is due: its single
     // page, or both halves of its pair, or the left half of a pair with no right
     // page. False while a half is still landing. Ask only once content_extent()
