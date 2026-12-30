@@ -2058,9 +2058,8 @@ bool PdfCanvas::right_slot_free() const {
     if (impl_->bitmap_epoch != impl_->view_epoch) return false;
     if (dual_page_compute_right(impl_->bitmap_page, impl_->view->page_count()) < 0) return true;
     // The right page failed in the batch that brought this bitmap, or in a newer one
-    // whose left half is still due.
-    return impl_->right_failed_seq == impl_->bitmap_seq
-        || (own_bitmap() && impl_->right_failed_seq == impl_->next_seq);
+    // whose left half is still due or failed too.
+    return impl_->right_failed_seq >= impl_->bitmap_seq;
 }
 
 LRESULT PdfCanvas::pan_by(float dx, float dy) {

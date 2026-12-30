@@ -1605,6 +1605,20 @@ TEST_CASE("PdfCanvas spread: a left page beside a failed right one is drawn past
         rig.kick(1, Fail::Right);
         CHECK(Access::painted_pixel(rig.canvas(), 590, kHeight / 2) == kWhite);
     }
+    SECTION("and stays so through a retry that fails on both sides") {
+        // The kept left bitmap is now older than the right page's last failure.
+        const HWND target = rig.canvas().hwnd();
+        const std::uint64_t epoch = rig.canvas().render_epoch();
+        const std::uint64_t seq   = rig.canvas().next_render_seq();
+        PdfCanvas::post_render_done(target, nullptr, nullptr, epoch, 1, seq);
+        PdfCanvas::post_render_done_right(target, nullptr, nullptr, epoch, 2, seq);
+        rig.land_left_failure();
+        rig.land_right_failure();
+        CHECK(Access::painted_pixel(rig.canvas(), 590, kHeight / 2) == kWhite);
+
+        rig.kick(1, Fail::Right);
+        CHECK(Access::painted_pixel(rig.canvas(), 590, kHeight / 2) == kWhite);
+    }
 }
 
 TEST_CASE("PdfCanvas spread: a right page that failed first leaves the left page the canvas",
