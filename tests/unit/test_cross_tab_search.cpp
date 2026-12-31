@@ -19,6 +19,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <string>
 
 using namespace litepdf::app;
 using namespace litepdf::core;
@@ -59,6 +60,17 @@ TEST_CASE("CrossTabSearch aggregates hits from 2 views", "[crosstab]") {
     }
     REQUIRE(from_v1 == 15);
     REQUIRE(from_v2 == 15);
+
+    // #272: one hit at a time, the same as the snapshot's, page text included.
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        const auto one = xts.hit_at(i);
+        REQUIRE(one.has_value());
+        CHECK(one->view_at_submit == all[i].view_at_submit);
+        CHECK(one->page == all[i].page);
+        CHECK(one->geom.snippet_utf8 == all[i].geom.snippet_utf8);
+        CHECK(one->geom.snippet_utf8.size() > std::string("Lorem").size());
+    }
+    CHECK_FALSE(xts.hit_at(all.size()).has_value());
 }
 
 TEST_CASE("CrossTabSearch weak-ref protects against view destruction",

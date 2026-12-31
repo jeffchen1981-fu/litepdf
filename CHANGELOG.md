@@ -9,6 +9,13 @@ release has a matching `vX.Y.Z` git tag. Releases before 1.0.0 were tagged
 
 ## [Unreleased]
 
+### Changed
+
+- Each row in the search results panel (Ctrl+Shift+F) now shows the matched text
+  with about 15 characters of the page's text on each side, instead of repeating
+  what you typed, so matches on the same page can be told apart. For a regular
+  expression the row shows the text it matched (#272).
+
 ## [1.12.0] — 2026-12-31 — Two-page continuous scroll, documents open at 100%, and whole-document Select All in continuous scroll
 
 ### Added

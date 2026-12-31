@@ -3065,9 +3065,9 @@ void MainWindow::on_results_query(const std::wstring& q, bool mc, bool ww,
 void MainWindow::on_results_row_click(std::size_t idx) {
     if (!cross_tab_ || !tabs_ || !canvas_) return;
 
-    const auto all_hits = cross_tab_->hits();  // snapshot copy
-    if (idx >= all_hits.size()) return;
-    const auto& h = all_hits[idx];
+    const auto hit = cross_tab_->hit_at(idx);
+    if (!hit) return;
+    const auto& h = *hit;
 
     // Liveness check: sentinel expires on clear() or the next dispatch().
     // If expired, the owning tab may also be gone; bail without navigation

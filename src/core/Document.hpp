@@ -147,9 +147,9 @@ public:
         float ur_x = 0, ur_y = 0;  // upper-right
         float ll_x = 0, ll_y = 0;  // lower-left
         float lr_x = 0, lr_y = 0;  // lower-right
-        // Snippet string for the cross-tab results panel. v1 returns just
-        // the needle itself; a centered 30-char snippet is a Phase 6.2
-        // upgrade once stext-backed matching lands.
+        // The matched page text with some text around it, on one line, for the
+        // results panel (#272; detail/HitSnippet.hpp has the rules). A match that
+        // wraps gives one hit per line, and each carries the whole match.
         std::string snippet_utf8;
     };
 

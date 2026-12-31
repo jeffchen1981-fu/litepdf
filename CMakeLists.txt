@@ -59,6 +59,7 @@ add_custom_target(litepdf_build_id
 # --- core library ---------------------------------------------------------
 add_library(litepdf_core STATIC
     src/core/Document.cpp
+    src/core/HitSnippet.cpp        # #272
     src/core/PriorityGate.cpp      # #229
     src/core/CbzPageSizer.cpp      # #176
     src/core/ZipReadAhead.cpp      # #176

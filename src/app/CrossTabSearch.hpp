@@ -26,6 +26,7 @@
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -82,6 +83,9 @@ public:
     // Snapshot copy. Cheap for the Phase 6.2 target of <1000 hits.
     std::vector<Hit> hits() const;
     std::size_t      hit_count() const;
+    // A copy of one hit, or nullopt past the end. The list view asks for one
+    // cell at a time, and hits() would copy every hit for each (#272).
+    std::optional<Hit> hit_at(std::size_t index) const;
 
 private:
     struct Impl;
