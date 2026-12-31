@@ -106,7 +106,7 @@ The produced `build/Release/litepdf.exe` is a single self-contained binary.
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-1336 tests at `v1.12.0`. The CI workflow (`.github/workflows/ci.yml`) runs configure + build + version-sync gate + ctest on `windows-2022` (pinned for the VS 2022 / v143 toolset) for every push and pull request.
+1345 tests at `v1.12.0`. The CI workflow (`.github/workflows/ci.yml`) runs configure + build + version-sync gate + ctest on `windows-2022` (pinned for the VS 2022 / v143 toolset) for every push and pull request.
 
 The PowerShell smoke harness exercises the full app via launch-and-poll:
 

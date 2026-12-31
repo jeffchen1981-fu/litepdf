@@ -9,7 +9,7 @@ release has a matching `vX.Y.Z` git tag. Releases before 1.0.0 were tagged
 
 ## [Unreleased]
 
-## [1.12.0] — 2026-12-30 — Two-page continuous scroll, documents open at 100%, and whole-document Select All in continuous scroll
+## [1.12.0] — 2026-12-31 — Two-page continuous scroll, documents open at 100%, and whole-document Select All in continuous scroll
 
 ### Added
 
@@ -52,6 +52,10 @@ release has a matching `vX.Y.Z` git tag. Releases before 1.0.0 were tagged
 - Minimizing and restoring the window at Fit Width or Fit Page keeps your place
   in the document. It used to jump to another position, such as the top of a
   short document (#267).
+- In two-page view without continuous scroll, a page shown on its own (the
+  cover, a last page with no partner, or a left page whose right page cannot be
+  read) is no longer cut off at the middle of the window when it is wider than
+  half of it. The part cut off could not be scrolled to (#278).
 
 ## [1.11.0] — 2026-12-12 — Full screen, Fit Page, and text selection across pages in continuous scroll
 

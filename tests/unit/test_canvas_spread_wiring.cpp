@@ -16,6 +16,7 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "CanvasRig.hpp"
 
@@ -1520,6 +1521,158 @@ TEST_CASE("PdfCanvas spread: each slot's hits sit on that slot's own zoom",
     CHECK(overlay_paints(canvas, left_x + quad_mid_x(new_pct), quad_mid_y(new_pct), hits));
     CHECK_FALSE(overlay_paints(canvas, left_x + quad_mid_x(old_pct), quad_mid_y(old_pct), hits));
     hits(false);
+}
+
+// --- A page beside an empty right slot, wider than its own slot ---
+//
+// rotation-marker.pdf at 100%: four pages of 595 x 842 DIPs, blank but for a square
+// and a line of text at the top of page 0. In a 1000 wide canvas the slot is 496
+// DIPs, so the page fits the canvas but not its slot, and there is nothing to pan.
+
+TEST_CASE("PdfCanvas spread: a page with no partner is drawn past its slot",
+          "[ui][canvas][spread]") {
+    // Page 0 is the cover, page 3 the odd one out at the end.
+    const int page = GENERATE(0, 3);
+    CAPTURE(page);
+    Rig rig(kWidth, kHeight, Layout::Spread, kMarker);
+    rig.view().set_zoom_pct(1.0f);
+    rig.kick(page);
+    rig.land_left();
+
+    CHECK(Access::painted_pixel(rig.canvas(), 480, kHeight / 2) == kWhite);
+    // Where the empty slot's outline would run.
+    CHECK(Access::painted_pixel(rig.canvas(), 507, kHeight / 2) == kWhite);
+    CHECK(Access::painted_pixel(rig.canvas(), 508, kHeight / 2) == kWhite);
+    CHECK(Access::painted_pixel(rig.canvas(), 590, kHeight / 2) == kWhite);
+    CHECK(Access::painted_pixel(rig.canvas(), 600, kHeight / 2) == kChrome);
+}
+
+TEST_CASE("PdfCanvas spread: a cover wider than the canvas pans to its right edge",
+          "[ui][canvas][spread]") {
+    Rig rig(400, kHeight, Layout::Spread, kMarker);
+    rig.view().set_zoom_pct(1.0f);
+    rig.kick(0);
+    rig.land_left();
+
+    Access::pan_by(rig.canvas(), -1000.0f, 0.0f);
+    CHECK(rig.pan_x() == Approx(400.0f - Access::content_extent(rig.canvas()).w));
+    CHECK(Access::painted_pixel(rig.canvas(), 390, kHeight / 2) == kWhite);
+}
+
+TEST_CASE("PdfCanvas spread: a cover that fits its slot keeps the empty slot's outline",
+          "[ui][canvas][spread]") {
+    Rig rig(kWidth, kHeight, Layout::Spread, kMarker);
+    rig.view().set_zoom_pct(0.5f);
+    rig.kick(0);
+    rig.land_left();
+
+    CHECK(Access::painted_pixel(rig.canvas(), 508, kHeight / 2) != kChrome);
+    // Centred in its slot: 298 of 496 DIPs from x = 99.
+    CHECK(Access::painted_pixel(rig.canvas(), 90, kHeight / 2) == kChrome);
+    CHECK(Access::painted_pixel(rig.canvas(), 390, kHeight / 2) == kWhite);
+    CHECK(Access::painted_pixel(rig.canvas(), 405, kHeight / 2) == kChrome);
+}
+
+TEST_CASE("PdfCanvas spread: a cover fitted to a half-pixel slot keeps the outline",
+          "[ui][canvas][spread]") {
+    // The slot is 496.5 DIPs and the fitted bitmap, rounded up, 497.
+    Rig rig(1001, kHeight, Layout::Spread, kMarker);
+    rig.view().set_zoom_mode_fit_width();
+    rig.kick(0);
+    rig.land_left();
+    REQUIRE(Access::content_extent(rig.canvas()).w == Approx(497.0f));
+
+    CHECK(Access::painted_pixel(rig.canvas(), 508, kHeight / 2) != kChrome);
+}
+
+TEST_CASE("PdfCanvas spread: a left page beside a failed right one is drawn past its slot",
+          "[ui][canvas][spread]") {
+    Rig rig(kWidth, kHeight, Layout::Spread, kMarker);
+    rig.view().set_zoom_pct(1.0f);
+    rig.kick(1, Fail::Right);
+    rig.land_left();
+    // The right page is still due: its slot stays free for it.
+    CHECK(Access::painted_pixel(rig.canvas(), 590, kHeight / 2) == kChrome);
+
+    rig.land_right_failure();
+    CHECK(Access::painted_pixel(rig.canvas(), 590, kHeight / 2) == kWhite);
+
+    SECTION("and stays so while the next pair lands") {
+        rig.kick(3);
+        CHECK(Access::painted_pixel(rig.canvas(), 590, kHeight / 2) == kWhite);
+    }
+    SECTION("and stays so until its own re-render lands") {
+        rig.kick(1, Fail::Right);
+        CHECK(Access::painted_pixel(rig.canvas(), 590, kHeight / 2) == kWhite);
+    }
+    SECTION("and stays so through a retry that fails on both sides") {
+        // The kept left bitmap is now older than the right page's last failure.
+        const HWND target = rig.canvas().hwnd();
+        const std::uint64_t epoch = rig.canvas().render_epoch();
+        const std::uint64_t seq   = rig.canvas().next_render_seq();
+        PdfCanvas::post_render_done(target, nullptr, nullptr, epoch, 1, seq);
+        PdfCanvas::post_render_done_right(target, nullptr, nullptr, epoch, 2, seq);
+        rig.land_left_failure();
+        rig.land_right_failure();
+        CHECK(Access::painted_pixel(rig.canvas(), 590, kHeight / 2) == kWhite);
+
+        rig.kick(1, Fail::Right);
+        CHECK(Access::painted_pixel(rig.canvas(), 590, kHeight / 2) == kWhite);
+    }
+}
+
+TEST_CASE("PdfCanvas spread: a right page that failed first leaves the left page the canvas",
+          "[ui][canvas][spread]") {
+    Rig rig(kWidth, kHeight, Layout::Spread, kMarker);
+    rig.view().set_zoom_pct(1.0f);
+    rig.kick(1, Fail::Right);
+    rig.land_right_failure();
+    rig.land_left();
+    CHECK(Access::painted_pixel(rig.canvas(), 590, kHeight / 2) == kWhite);
+}
+
+TEST_CASE("PdfCanvas spread: another tab's cover keeps to the slot until this tab's page lands",
+          "[ui][canvas][spread]") {
+    Rig rig(kWidth, kHeight, Layout::Spread, kMarker);
+    rig.view().set_zoom_pct(1.0f);
+    rig.kick(0);
+    rig.land_left();
+    REQUIRE(Access::painted_pixel(rig.canvas(), 590, kHeight / 2) == kWhite);
+
+    // The old page's number says nothing about a partner in this tab's document.
+    rig.reenter(0.0f);
+    CHECK(Access::painted_pixel(rig.canvas(), 590, kHeight / 2) == kChrome);
+}
+
+TEST_CASE("PdfCanvas spread: a left page keeps to its slot beside a right page",
+          "[ui][canvas][spread]") {
+    Rig rig(kWidth, kHeight, Layout::Spread, kMarker);
+    rig.view().set_zoom_pct(1.0f);
+    rig.kick(1);
+    rig.land_both();
+    // The gutter, between the slots.
+    CHECK(Access::painted_pixel(rig.canvas(), 500, kHeight / 2) == kChrome);
+
+    SECTION("still on screen while the last page lands") {
+        rig.kick(3);
+        CHECK(Access::painted_pixel(rig.canvas(), 500, kHeight / 2) == kChrome);
+        rig.land_left();
+        CHECK(Access::painted_pixel(rig.canvas(), 500, kHeight / 2) == kWhite);
+    }
+}
+
+TEST_CASE("PdfCanvas spread: a cover stays whole on screen while the next pair lands",
+          "[ui][canvas][spread]") {
+    Rig rig(kWidth, kHeight, Layout::Spread, kMarker);
+    rig.view().set_zoom_pct(1.0f);
+    rig.kick(0);
+    rig.land_left();
+
+    rig.kick(1);
+    CHECK(Access::painted_pixel(rig.canvas(), 590, kHeight / 2) == kWhite);
+    rig.land_left();
+    CHECK(Access::painted_pixel(rig.canvas(), 590, kHeight / 2) == kChrome);
+    rig.land_right();
 }
 
 // --- apply_viewport and the carry ---
