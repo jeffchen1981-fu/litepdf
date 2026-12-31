@@ -25,7 +25,7 @@
 #   ux-probe.ps1 find-text <query>                        - Set the find bar's query text (no Enter); the bar arms its own debounce
 #   ux-probe.ps1 send-chord <vk_hex> [vk_hex...]          - Real key-downs in order, key-ups in reverse (SendInput); exit 2 unless litepdf is the foreground window
 #   ux-probe.ps1 copy-dialog-state                        - JSON: present/title/owner_enabled of the copy progress window (#258)
-#   ux-probe.ps1 copy-dialog-esc                          - Post WM_KEYDOWN/UP VK_ESCAPE to the copy progress window; exit 2 if none, 3 if a post fails
+#   ux-probe.ps1 copy-dialog-esc                          - Post WM_KEYDOWN/UP VK_ESCAPE to the copy progress window; exit 2 if none, 3 if a post fails (a key-up to an already closed window is not a failure)
 #
 #   ux-probe.ps1 window-state                             - JSON: present/has_caption/has_menu/show/window/normal/monitor/client/canvas/status_bar_visible/tab_strip_visible/outline_visible/thumbs_visible
 #   ux-probe.ps1 maximize                                 - ShowWindow(main, SW_MAXIMIZE)
@@ -1094,7 +1094,10 @@ public static INPUT[] Chord(ushort[] vks) {
     $down = [W.CopyDlg]::PostMessageW($dlg, $WM_KEYDOWN, [IntPtr]$VK_ESCAPE, [IntPtr]1)
     if (-not $down) { Write-Error "PostMessageW(WM_KEYDOWN VK_ESCAPE) failed: $([System.Runtime.InteropServices.Marshal]::GetLastWin32Error())"; exit 3 }
     $up = [W.CopyDlg]::PostMessageW($dlg, $WM_KEYUP, [IntPtr]$VK_ESCAPE, [IntPtr]([int64]3221225473))  # 0xC0000001
-    if (-not $up) { Write-Error "PostMessageW(WM_KEYUP VK_ESCAPE) failed: $([System.Runtime.InteropServices.Marshal]::GetLastWin32Error())"; exit 3 }
+    $upErr = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
+    # The key-down alone ends the copy, so the window can be gone before the key-up is
+    # posted. Only that error (1400, ERROR_INVALID_WINDOW_HANDLE) passes: the Esc arrived.
+    if (-not $up -and $upErr -ne 1400) { Write-Error "PostMessageW(WM_KEYUP VK_ESCAPE) failed: $upErr"; exit 3 }
     Write-Host "Posted VK_ESCAPE to copy dialog HWND 0x$($dlg.ToInt64().ToString('X8'))"
     exit 0   # set $LASTEXITCODE: an in-process caller must not read an earlier command's code
   }
