@@ -1086,7 +1086,8 @@ public static INPUT[] Chord(ushort[] vks) {
     # the copy even when the dialog is not the foreground window (probed 2026-12-21:
     # another window held the foreground, and the copy ended 0.3 s after the post).
     # Unlike send-cmd and Post-Key, both PostMessageW results are checked: a lost Esc
-    # must not read as a surviving mutant. Exit 2: no dialog; exit 3: a post failed.
+    # must not read as a surviving mutant. Exit 2: no dialog; exit 3: a post failed
+    # (except a key-up to a closed window, below).
     $h = Get-LitePdfHwnd
     $dlg = Find-CopyDialog $h
     if ($dlg -eq [IntPtr]::Zero) { Write-Error "no copy progress window found"; exit 2 }
@@ -1096,7 +1097,8 @@ public static INPUT[] Chord(ushort[] vks) {
     $up = [W.CopyDlg]::PostMessageW($dlg, $WM_KEYUP, [IntPtr]$VK_ESCAPE, [IntPtr]([int64]3221225473))  # 0xC0000001
     $upErr = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
     # The key-down alone ends the copy, so the window can be gone before the key-up is
-    # posted. Only that error (1400, ERROR_INVALID_WINDOW_HANDLE) passes: the Esc arrived.
+    # posted. Only that error (1400, ERROR_INVALID_WINDOW_HANDLE) passes: the key-down was
+    # already queued, and the caller checks that the copy ended.
     if (-not $up -and $upErr -ne 1400) { Write-Error "PostMessageW(WM_KEYUP VK_ESCAPE) failed: $upErr"; exit 3 }
     Write-Host "Posted VK_ESCAPE to copy dialog HWND 0x$($dlg.ToInt64().ToString('X8'))"
     exit 0   # set $LASTEXITCODE: an in-process caller must not read an earlier command's code
