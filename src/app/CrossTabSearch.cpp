@@ -228,4 +228,10 @@ std::size_t CrossTabSearch::hit_count() const {
     return impl_->hits.size();
 }
 
+std::optional<CrossTabSearch::Hit> CrossTabSearch::hit_at(std::size_t index) const {
+    std::lock_guard<std::mutex> g(impl_->m);
+    if (index >= impl_->hits.size()) return std::nullopt;
+    return impl_->hits[index];
+}
+
 }  // namespace litepdf::app

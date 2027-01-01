@@ -178,8 +178,8 @@ int dp(int dip, UINT dpi) {
     return MulDiv(dip, static_cast<int>(dpi), 96);
 }
 
-// Convert UTF-8 → UTF-16 for ListView display. Snippet lengths in v1 are
-// bounded by the needle itself (≤ a few hundred chars), so a single
+// Convert UTF-8 → UTF-16 for ListView display. A snippet is at most a couple of
+// hundred characters (core/detail/HitSnippet.hpp), so a single
 // MultiByteToWideChar round-trip is fine with no streaming.
 std::wstring utf8_to_wide(const std::string& s) {
     if (s.empty()) return {};
@@ -705,8 +705,8 @@ LRESULT CALLBACK results_panel_wndproc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) 
             if (!nmh || nmh->hwndFrom != impl->listview) break;
 
             // Virtual-listview pull: Windows asks us to fill in text/image
-            // for one (item, subItem) at a time. We consult xts.hits()
-            // once per call; hit_count() is cheap (returns vector::size).
+            // for one (item, subItem) at a time. We copy that one hit per
+            // call; hit_count() is cheap (returns vector::size).
             if (nmh->code == LVN_GETDISPINFOW) {
                 auto* disp = reinterpret_cast<NMLVDISPINFOW*>(nmh);
                 const int idx = disp->item.iItem;
@@ -716,9 +716,9 @@ LRESULT CALLBACK results_panel_wndproc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) 
                     break;
 
                 if (disp->item.mask & LVIF_TEXT) {
-                    auto hits = impl->xts->hits();
-                    if (static_cast<std::size_t>(idx) >= hits.size()) break;
-                    const auto& h = hits[static_cast<std::size_t>(idx)];
+                    const auto hit = impl->xts->hit_at(static_cast<std::size_t>(idx));
+                    if (!hit) break;
+                    const auto& h = *hit;
 
                     switch (col) {
                         case 0:  // File
