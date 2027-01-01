@@ -6,9 +6,9 @@
 //
 // Snapshot semantics (design §D9): the tab list at dispatch time is
 // frozen. Tabs opened later are NOT joined to the running scan.
-// Tabs closed during scan have their weak_ptr expire; their already-
-// accumulated hits remain in the result list but row-click resolves
-// to "result is no longer available".
+// Closing a tab ends the scan: every searched view is held by raw pointer
+// until clear(), so MainWindow calls clear() before it destroys any tab,
+// which empties the result list and expires every hit's weak_ptr.
 //
 // Observer chaining: each SearchSession supports ONE on_update observer.
 // MainWindow's find-bar installs one to refresh counters. dispatch()
@@ -37,7 +37,7 @@ namespace litepdf::app {
 class CrossTabSearch {
 public:
     struct TabRef {
-        litepdf::core::DocumentView* view;    // non-owning; must outlive submit()
+        litepdf::core::DocumentView* view;    // non-owning; must live until clear()
         std::wstring                 label;   // for display (e.g. file basename)
     };
 

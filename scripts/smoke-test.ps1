@@ -541,10 +541,10 @@ Start-Sleep -Milliseconds 500
 # paths because single-instance IPC dedups by path if we passed the same
 # file twice). Post WM_COMMAND IDM_CROSS_TAB_FIND (40045) and confirm a
 # LitePDFResultsPanel child becomes visible. As with the find-bar smoke
-# above, this is liveness-only: no crash + correct child-window class is
-# evidence that WM_CREATE wiring + accelerator + on_cross_tab_find reach
-# the panel. Row-click navigation and per-hit highlighting are manual-QA
-# territory until ux-probe grows ListView row enumeration.
+# above, no crash + correct child-window class is evidence that WM_CREATE
+# wiring + accelerator + on_cross_tab_find reach the panel. The step then
+# searches and checks the row count around a tab close with the panel hidden.
+# Row-click navigation and per-hit highlighting are manual-QA territory.
 
 Write-Host "Launching first instance for cross-tab find: $exe $searchFixture"
 $proc5 = Start-Process -FilePath $exe `
@@ -568,8 +568,22 @@ if ($hwnd5 -eq [IntPtr]::Zero) {
     Stop-Process -Id $proc5.Id -Force -ErrorAction SilentlyContinue
     throw "litepdf.exe did not create a main window for cross-tab smoke"
 }
-# Let the first tab finish opening before we forward the second.
-Start-Sleep -Seconds 1
+# Files open asynchronously and a tab is added when its open completes, so wait
+# for the first tab before forwarding the second: the order matters below.
+function Wait-CrossTabLabels {
+    param([string]$Labels)
+    $raw = Wait-UxProbeState -Probe tab-enum -Until { param($s) ($s.labels -join "|") -eq $Labels }
+    if ($proc5.HasExited) {
+        throw "litepdf.exe exited while opening tabs for the cross-tab search (exit code $($proc5.ExitCode))"
+    }
+    $s = $null
+    try { $s = $raw | ConvertFrom-Json -ErrorAction Stop } catch { }
+    if ($null -eq $s -or ($s.labels -join "|") -ne $Labels -or $s.active -ne $s.count - 1) {
+        Stop-Process -Id $proc5.Id -Force -ErrorAction SilentlyContinue
+        throw "expected tabs $Labels with the last one active before the cross-tab search: $raw"
+    }
+}
+Wait-CrossTabLabels "search.pdf"
 
 # Forward bookmarks.pdf to the first instance so the tab count is 2.
 Write-Host "Forwarding second fixture: $exe $bookmarksFixture"
@@ -580,7 +594,9 @@ if ($fwd5.ExitCode -ne 0) {
     Stop-Process -Id $proc5.Id -Force -ErrorAction SilentlyContinue
     throw "cross-tab forwarder exited with code $($fwd5.ExitCode), expected 0"
 }
-Start-Sleep -Seconds 1
+# The tab close below must close bookmarks.pdf, the active tab: search.pdf has the
+# matches for the second search.
+Wait-CrossTabLabels "search.pdf|bookmarks.pdf"
 
 # Post IDM_CROSS_TAB_FIND (40045) via ux-probe.
 & $uxProbe send-cmd 40045 | Out-Null
@@ -605,6 +621,28 @@ if (-not $rp.visible) {
     throw "results panel present but not visible after Ctrl+Shift+F"
 }
 Write-Host "[OK] results panel visible after Ctrl+Shift+F"
+
+# Returns the results list's row count once $Until accepts the panel state, or
+# throws with $What when it does not within 5 s. Checks the process first: a
+# gone window reads rows = $null, which must not pass for 0.
+function Wait-ResultsRows {
+    param([scriptblock]$Until, [string]$What)
+    $raw = Wait-UxProbeState -Probe results-panel-state -Until $Until
+    if ($proc5.HasExited) {
+        throw "litepdf.exe exited while waiting for $What (exit code $($proc5.ExitCode))"
+    }
+    $s = $null
+    try { $s = $raw | ConvertFrom-Json -ErrorAction Stop } catch { }
+    if ($null -eq $s -or -not $s.present -or -not (& $Until $s)) {
+        Stop-Process -Id $proc5.Id -Force -ErrorAction SilentlyContinue
+        throw "$What not seen within 5 s: $raw"
+    }
+    return [int]$s.rows
+}
+
+& $uxProbe results-query Lorem | Out-Null
+$rows = Wait-ResultsRows -Until { param($s) $s.rows -gt 0 } -What "rows for 'Lorem'"
+Write-Host "[OK] results panel lists $rows rows for 'Lorem'"
 
 # F6 toggles the panel off. on_toggle_results only hides the panel, so it must
 # still be present: a gone main window also reads {"present":false,"visible":false},
@@ -631,6 +669,21 @@ if ($rp2.visible) {
     throw "results panel still visible after F6 toggle"
 }
 Write-Host "[OK] results panel hidden after F6"
+
+# Closing a searched tab with the panel hidden must drop the cross-tab results:
+# they hold the closed tab's DocumentView by raw pointer, and the next search
+# would write to it. Rows still listed here mean the pointer is still held.
+& $uxProbe send-cmd 40030 | Out-Null
+$null = Wait-ResultsRows -Until { param($s) $s.rows -eq 0 } `
+    -What "an empty results list after closing a tab with the panel hidden"
+Write-Host "[OK] closing a tab with the results panel hidden cleared its rows"
+
+# The next search runs on the tab that is left.
+& $uxProbe send-cmd 40046 | Out-Null
+$null = Wait-ResultsRows -Until { param($s) $s.visible } -What "the results panel after a second F6"
+& $uxProbe results-query Lorem | Out-Null
+$rows = Wait-ResultsRows -Until { param($s) $s.rows -gt 0 } -What "rows for 'Lorem' after the tab close"
+Write-Host "[OK] results panel lists $rows rows after the tab close"
 
 Stop-LitePDF -Process $proc5 -Step "cross-tab find"
 Start-Sleep -Milliseconds 500

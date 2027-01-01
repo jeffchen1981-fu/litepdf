@@ -31,6 +31,10 @@ release has a matching `vX.Y.Z` git tag. Releases before 1.0.0 were tagged
   pattern has to match a very long run of text, such as `"[^"]*"` with a quote
   that is never closed. The search of that page stops there and keeps the matches
   it already found (#273).
+- Closing a tab after hiding the search results panel with F6 no longer risks a
+  crash at the next search across tabs or when the panel is closed. The results
+  are now cleared when a tab is closed, as they already were with the panel
+  showing.
 
 ## [1.12.0] — 2026-12-31 — Two-page continuous scroll, documents open at 100%, and whole-document Select All in continuous scroll
 
