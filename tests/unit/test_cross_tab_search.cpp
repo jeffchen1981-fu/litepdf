@@ -237,22 +237,34 @@ TEST_CASE("CrossTabSearch: rows stay in tab and page order when pages finish out
 
 TEST_CASE("CrossTabSearch: two workers finishing one tab's pages at once lose no row",
           "[crosstab][threads]") {
-    for (int iter = 0; iter < 30; ++iter) {
-        RacingDispatcher d;
-        auto v1 = std::make_unique<DocumentView>(open_search_fixture(), d);
-        auto v2 = std::make_unique<DocumentView>(open_search_fixture(), d);
+    RacingDispatcher d;
+    auto view = std::make_unique<DocumentView>(open_search_fixture(), d);
+    const auto pages = static_cast<std::size_t>(view->page_count());
+    REQUIRE(pages % 2 == 1);
 
-        CrossTabSearch xts;
-        xts.dispatch(L"m", SearchSession::Flags{}, {{v1.get(), L"a"}, {v2.get(), L"b"}});
-        d.run_all(4);
+    // The tab's own observer runs first, so it can hold each worker until
+    // another one has landed a page too: both then add their pages at once. The
+    // last page has no partner and does not wait.
+    std::atomic<std::size_t> arrived{0};
+    view->search().set_on_update([&] {
+        const std::size_t me   = arrived.fetch_add(1);
+        const std::size_t pair = (me / 2 + 1) * 2;
+        while (me + 1 < pages && arrived.load() < pair) std::this_thread::yield();
+    });
 
-        const auto want = expected_rows({{v1.get(), L"a"}, {v2.get(), L"b"}});
+    CrossTabSearch xts;
+    for (int iter = 0; iter < 200; ++iter) {
+        arrived = 0;
+        xts.dispatch(L"m", SearchSession::Flags{}, {{view.get(), L"a"}});
+        d.run_all(2);
+
+        const auto want = expected_rows({{view.get(), L"a"}});
         const auto got  = rows(xts);
-        REQUIRE(want.size() > 14);
-        REQUIRE(got.size() == want.size());
+        REQUIRE(want.size() > pages);
+        REQUIRE(xts.hit_count() == want.size());
         REQUIRE(got == want);
-        xts.clear();
     }
+    xts.clear();
 }
 
 TEST_CASE("CrossTabSearch: a tab's own new query replaces that tab's rows",
