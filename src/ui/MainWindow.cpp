@@ -1093,11 +1093,15 @@ void MainWindow::on_tab_switch(int new_index, int old_index) {
     // Phase 6 Task 10: refresh canvas hits-source + counter for the new
     // active view. The HitsFn callback itself just closes over `this`
     // and looks up active_view() each paint, so the binding is stable
-    // across tab switches — but we still need to clear the
-    // current-hit highlight carried over from the outgoing tab, and
-    // refresh the find bar counter.
+    // across tab switches — but we still need to replace the
+    // current-hit highlight carried over from the outgoing tab with the
+    // incoming tab's own, which the counter shows (#274), and refresh the
+    // find bar counter.
     update_canvas_hits_source();
-    if (canvas_) canvas_->set_current_hit(std::nullopt);
+    if (canvas_) {
+        const auto* v = active_view();
+        canvas_->set_current_hit(v ? v->search().current() : std::nullopt);
+    }
     update_find_counter();
 
     schedule_session_save();  // Phase 12: active tab / open set changed

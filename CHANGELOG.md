@@ -15,7 +15,8 @@ release has a matching `vX.Y.Z` git tag. Releases before 1.0.0 were tagged
   example `3 / 57`. It follows Next, Previous and a click on a row in the search
   results panel, and Next now continues from the row you clicked. Before you have
   gone to a match it shows the total, and while the document is still being
-  searched a `…` follows the numbers (#274).
+  searched a `…` follows the numbers. Going back to a tab marks its current match
+  on the page again (#274).
 
 ### Changed
 
