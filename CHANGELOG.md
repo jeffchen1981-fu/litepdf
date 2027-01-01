@@ -16,6 +16,17 @@ release has a matching `vX.Y.Z` git tag. Releases before 1.0.0 were tagged
   what you typed, so matches on the same page can be told apart. For a regular
   expression the row shows the text it matched (#272).
 
+### Fixed
+
+- Search now finds every match on a page. It used to stop after 256 on each page
+  without saying so, so a short query on a dense page gave a total that was too
+  low, left the later matches unhighlighted, and skipped them in Next and
+  Previous (#273).
+- A regular expression search no longer closes the app on a page where the
+  pattern has to match a very long run of text, such as `"[^"]*"` with a quote
+  that is never closed. The search of that page stops there and keeps the matches
+  it already found (#273).
+
 ## [1.12.0] — 2026-12-31 — Two-page continuous scroll, documents open at 100%, and whole-document Select All in continuous scroll
 
 ### Added

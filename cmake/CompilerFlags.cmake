@@ -37,6 +37,12 @@ function(litepdf_apply_flags target)
         # No-op on litepdf_core (link options are ignored for static libs).
         target_link_options(${target} PRIVATE
             $<$<CONFIG:Release>:/DEBUG /OPT:REF /OPT:ICF>)
+
+        # 4 MB of stack (the default is 1 MB), for the main thread and for each
+        # std::thread. MuPDF's regex matcher recurses up to 4,096 levels before it
+        # gives up, and that overflows 1 MB (#273). Only address space is
+        # reserved; pages are committed as they are used.
+        target_link_options(${target} PRIVATE /STACK:4194304)
     else()
         message(FATAL_ERROR
             "LitePDF is Windows/MSVC-only for v1. "

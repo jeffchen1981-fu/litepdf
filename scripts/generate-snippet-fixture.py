@@ -13,6 +13,11 @@ Page index -> what it pins:
   4  The word "needle" twice, in different text.
   5  An ellipsis character (U+2026). MuPDF searches it as three dots, so "."
      matches three times on one character.
+  6  360 numbered words, "hit000" to "hit359", 12 on a line: more matches than
+     the 256 a page used to keep (#273).
+  7  300 quoted letters, then a quote that never closes and 6,000 more
+     characters: a regex for quoted text finds 300 matches and then recurses
+     past MuPDF's depth limit (#273). In small type, to fit the page.
 
 Byte-reproducible: rl_config.invariant pins the timestamp and document ID, and
 pageCompression=0 leaves no zlib stream whose bytes would depend on the
@@ -59,19 +64,24 @@ PAGES = [
     ("Helvetica", ["You will find a red needle under the bed.",
                    "There is also a blue needle in the box."]),
     ("Helvetica", ["Wait\u2026 done"]),
+    ("Helvetica", [" ".join("hit%03d" % n for n in range(i, i + 12))
+                   for i in range(0, 360, 12)]),
+    ("Helvetica", [" ".join(['"x"'] * 50)] * 6
+                  + ['"open'] + ["filler text " * 15] * 34),
 ]
+FONT_SIZES = {7: 6}  # page index -> points; 12 for the rest
 
 
 def build():
     pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=(PAGE_W, PAGE_H), pageCompression=0)
-    for font, lines in PAGES:
+    for page, (font, lines) in enumerate(PAGES):
         # Explicit white page fill; see generate-search-fixture.py for why.
         c.setFillColor(white)
         c.rect(0, 0, PAGE_W, PAGE_H, fill=1, stroke=0)
         c.setFillColor(black)
-        c.setFont(font, 12)
+        c.setFont(font, FONT_SIZES.get(page, 12))
         for i, line in enumerate(lines):
             c.drawString(36, 720 - 14 * i, line)
         c.showPage()

@@ -47,7 +47,9 @@ inline bool abort_requested(fz_cookie& c) noexcept {
 // The text build runs with `cookie` (null for none), so an abort set from another
 // thread stops it at MuPDF's next poll; the match loop then checks the same
 // abort and returns whatever hits it already collected. Empty on a null `ctx` or
-// `doc`, an empty needle, an invalid regex, or a MuPDF failure, which is logged.
+// `doc`, an empty needle, an invalid regex, or a page that fails to load. A
+// MuPDF failure is logged, and one during the search keeps the hits found before
+// it (#273).
 std::vector<Document::PageHit> page_hits_on(
     fz_context* ctx, fz_document* doc, const ChapterPages* chapters, std::size_t page,
     std::string_view needle_utf8, Document::SearchFlags flags, fz_cookie* cookie);
