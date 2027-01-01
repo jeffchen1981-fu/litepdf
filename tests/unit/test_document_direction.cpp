@@ -23,6 +23,7 @@
 #include <future>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -256,10 +257,11 @@ TEST_CASE("Document direction: the render and search copies see the repaired pag
     view->set_zoom_pct(1.0f);
     view->set_viewport(1000.0f, 800.0f, 96.0f);
 
-    std::promise<int> width;
-    auto got = width.get_future();
-    view->request_render(0, [&width](fz_pixmap* p, fz_context* ctx) {
-        width.set_value(p ? fz_pixmap_width(ctx, p) : -1);
+    // Shared, so a render that lands after the wait below gave up still has it.
+    auto width = std::make_shared<std::promise<int>>();
+    auto got = width->get_future();
+    view->request_render(0, [width](fz_pixmap* p, fz_context* ctx) {
+        width->set_value(p ? fz_pixmap_width(ctx, p) : -1);
         fz_drop_pixmap(ctx, p);
     });
     REQUIRE(got.wait_for(std::chrono::seconds(20)) == std::future_status::ready);

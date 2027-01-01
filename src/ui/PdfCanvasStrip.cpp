@@ -228,7 +228,9 @@ void PdfCanvas::switch_layout(LayoutKind next, int columns, bool carry_position)
         } else if (!was_strip && !impl_->dual_page && next == LayoutKind::Strip
                    && columns == 2 && impl_->view->right_to_left()) {
             // (#276) The pan of a page shown alone is measured from its left edge,
-            // that of mirrored columns from the right one.
+            // that of mirrored columns from the right one. A page that fits has pan 0,
+            // as left to right: the columns then start at the edge reading starts from,
+            // or at the page's own edge where that leaves it off screen.
             page_x = impl_->pan_x;
         }
         if (next == LayoutKind::Strip && impl_->anchor.kind() == PageAnchor::Kind::Hit
