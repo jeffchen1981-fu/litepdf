@@ -78,6 +78,28 @@ TEST_CASE("CrossTabSearch aggregates hits from 2 views", "[crosstab]") {
     CHECK_FALSE(xts.hit_at(all.size()).has_value());
 }
 
+// #274: a row click moves its tab's cursor to the row's hit, as MainWindow does.
+TEST_CASE("CrossTabSearch: a row selects its own hit in its tab", "[crosstab]") {
+    InlineDispatcher dispatcher;
+    auto v1 = std::make_unique<DocumentView>(open_search_fixture(), dispatcher);
+    auto v2 = std::make_unique<DocumentView>(open_search_fixture(), dispatcher);
+
+    CrossTabSearch xts;
+    xts.dispatch(L"Lorem", SearchSession::Flags{},
+                 {{v1.get(), L"search1.pdf"}, {v2.get(), L"search2.pdf"}});
+    const auto all = xts.hits();
+    REQUIRE(all.size() == 30);
+
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        const auto row = xts.hit_at(i);
+        REQUIRE(row.has_value());
+        CHECK(row->index_on_page == all[i].index_on_page);
+        auto& session = row->view_at_submit->search();
+        CHECK(session.select_hit({row->page, row->geom}, row->index_on_page));
+        CHECK(session.progress().current == i % 15);
+    }
+}
+
 TEST_CASE("CrossTabSearch weak-ref protects against view destruction",
           "[crosstab]") {
     InlineDispatcher dispatcher;

@@ -9,11 +9,12 @@
 #   ux-probe.ps1 mru-clear                                - Delete the MRU registry key
 #   ux-probe.ps1 file-menu                                - Trigger WM_INITMENUPOPUP, enumerate File submenu items
 #   ux-probe.ps1 tab-enum                                 - JSON dump of tab control state (count/active/labels)
-#   ux-probe.ps1 find-bar-state                           - JSON dump of find-bar child state (present/visible/rect)
+#   ux-probe.ps1 find-bar-state                           - JSON dump of find-bar child state (present/visible/counter/rect)
 #   ux-probe.ps1 find-open                                - Post WM_COMMAND IDM_FIND (40042) — convenience wrapper
 #   ux-probe.ps1 cross-tab-find                           - Post WM_COMMAND IDM_CROSS_TAB_FIND (40045) — show ResultsPanel
 #   ux-probe.ps1 results-panel-state                      - JSON dump of ResultsPanel child state (present/visible/rows/rect)
 #   ux-probe.ps1 results-query <text>                     - Type <text> into the results panel's query box and post VK_RETURN to it
+#   ux-probe.ps1 results-click <row>                     - Click row <row> (0-based, scrolled into view) of the results list
 #   ux-probe.ps1 send-cmd <id> [count]                    - Post WM_COMMAND <id> to the main window <count> times (default 1), back to back
 #   ux-probe.ps1 canvas-scroll                            - JSON dump of the canvas scrollbar: present/vscroll/min/max/page/pos/client_w/client_h/dpi/wheel_lines
 #   ux-probe.ps1 page-box                                 - JSON dump of the status-bar page box: present/text
@@ -471,7 +472,7 @@ function Canvas-Scroll([IntPtr]$main) {
   Write-Output ($obj | ConvertTo-Json -Compress)
 }
 
-function Read-PageBoxText([IntPtr]$edit) {
+function Read-ControlText([IntPtr]$edit) {
   # WM_GETTEXT is one of the few messages Windows marshals across processes; the buffer is
   # a StringBuilder on this side, never a raw pointer into litepdf (#155).
   $WM_GETTEXT = 0x000D
@@ -702,7 +703,7 @@ switch ($Action) {
     $gti.cbSize = [System.Runtime.InteropServices.Marshal]::SizeOf([type][W.U32+GUITHREADINFO])
     $focused = $false
     if ([W.U32]::GetGUIThreadInfo($uiThread, [ref]$gti)) { $focused = ($gti.hwndFocus -eq $edit) }
-    $obj = [ordered]@{ present = $true; text = (Read-PageBoxText $edit); focused = [bool]$focused }
+    $obj = [ordered]@{ present = $true; text = (Read-ControlText $edit); focused = [bool]$focused }
     Write-Output ($obj | ConvertTo-Json -Compress)
   }
   'zoom-readout' {
@@ -716,8 +717,8 @@ switch ($Action) {
       Write-Output '{"present":false,"text":""}'
       exit 0
     }
-    # Read-PageBoxText is plain WM_GETTEXT into a StringBuilder: no pointer into litepdf.
-    $obj = [ordered]@{ present = $true; text = (Read-PageBoxText $zoom) }
+    # Read-ControlText is plain WM_GETTEXT into a StringBuilder: no pointer into litepdf.
+    $obj = [ordered]@{ present = $true; text = (Read-ControlText $zoom) }
     Write-Output ($obj | ConvertTo-Json -Compress)
   }
   'window-state' {
@@ -969,12 +970,8 @@ public static INPUT[] Chord(ushort[] vks) {
     # Locate a LitePDFFindBar child of the main window, report its
     # presence / visibility / rect as one line of JSON on stdout. Missing
     # window reports present=false rather than a non-zero exit, so
-    # callers can poll without try/catch noise.
-    #
-    # TODO(phase-6.x): also report counter text (Static child of the
-    # find bar) so the smoke test can assert "N hits" after a query.
-    # Requires a second FindWindowEx for the Static with counter style,
-    # plus careful buffer handling similar to Tab-Enum above.
+    # callers can poll without try/catch noise. counter is the text of the bar's
+    # one Static child, "3 / 57" (#274); it is kept up to date while the bar is hidden.
     $h = Get-LitePdfHwnd
     if ($h -eq [IntPtr]::Zero) {
       Write-Output '{"present":false,"visible":false}'
@@ -988,9 +985,11 @@ public static INPUT[] Chord(ushort[] vks) {
     $vis = [W.U32]::IsWindowVisible($fb)
     $r = New-Object W.U32+RECT
     [void][W.U32]::GetWindowRect($fb, [ref]$r)
+    $counter = Find-ChildByClass $fb 'Static'
     $obj = [ordered]@{
       present = $true
       visible = [bool]$vis
+      counter = $(if ($counter -ne [IntPtr]::Zero) { Read-ControlText $counter } else { $null })
       rect    = @{ left = $r.Left; top = $r.Top; right = $r.Right; bottom = $r.Bottom }
     }
     $obj | ConvertTo-Json -Compress
@@ -1063,6 +1062,34 @@ public static INPUT[] Chord(ushort[] vks) {
     [void][W.U32]::SendMessage($edit, $WM_SETTEXT, [IntPtr]::Zero, [string]$Arg1)
     Post-Key $edit 0x0D
     Write-Host "Posted results-query '$Arg1' to HWND 0x$($edit.ToInt64().ToString('X8'))"
+  }
+  'results-click' {
+    # Click row <n> (0-based) of the results list; the row must be scrolled into view. Its
+    # place comes from the header's height and the row height, which
+    # LVM_APPROXIMATEVIEWRECT gives without a pointer into litepdf (LVM_GETITEMRECT needs one).
+    if (-not $Arg1) { Write-Error "Usage: results-click <row>"; exit 1 }
+    $h = Get-LitePdfHwnd
+    if ($h -eq [IntPtr]::Zero) { Write-Error "litepdf window not found"; exit 1 }
+    $rp = Find-ChildByClass $h 'LitePDFResultsPanel'
+    if ($rp -eq [IntPtr]::Zero) { Write-Error "results panel not found"; exit 1 }
+    $list = Find-ChildByClass $rp 'SysListView32'
+    if ($list -eq [IntPtr]::Zero) { Write-Error "results list not found"; exit 1 }
+    $LVM_APPROXIMATEVIEWRECT = 0x1040
+    $h1, $h2 = 1, 2 | ForEach-Object {
+      ([W.U32]::SendMessage($list, $LVM_APPROXIMATEVIEWRECT, [IntPtr]$_, [IntPtr](-1)).ToInt64() -shr 16) -band 0xFFFF
+    }
+    $rowH = $h2 - $h1
+    $top = 0
+    $header = Find-ChildByClass $list 'SysHeader32'
+    if ($header -ne [IntPtr]::Zero) {
+      $r = New-Object W.U32+RECT
+      [void][W.U32]::GetWindowRect($header, [ref]$r)
+      $top = $r.Bottom - $r.Top
+    }
+    $y = [int]($top + $rowH * ([int]$Arg1 + 0.5))
+    [void][W.U32]::PostMessage($list, 0x0201, [IntPtr]1, (Pack-Lparam 20 $y))   # WM_LBUTTONDOWN
+    [void][W.U32]::PostMessage($list, 0x0202, [IntPtr]0, (Pack-Lparam 20 $y))   # WM_LBUTTONUP
+    Write-Host "Clicked results row $Arg1 at y $y (header $top, row $rowH)"
   }
   'tab-enum' {
     # Unlike sibling actions (capture, sendkey, ...), this action must

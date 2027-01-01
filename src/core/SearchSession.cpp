@@ -100,8 +100,8 @@ struct SearchSession::Impl {
         // This generation's (reduced) start page; the first next()/prev()
         // places the cursor relative to it (#140).
         std::size_t              origin_page = 0;
-        // False until the cursor is placed on a hit (by next(), prev() or
-        // set_reference_page()); while false, current() is empty and a
+        // False until the cursor is placed on a hit (by next(), prev(),
+        // select_hit() or set_reference_page()); while false, current() is empty and a
         // page landing in `hits` has no cursor to keep in place.
         bool                     anchored = false;
         std::size_t              pages_remaining = 0;
@@ -941,6 +941,11 @@ std::size_t first_hit_at_or_after(const std::vector<SearchSession::Hit>& hits,
     return static_cast<std::size_t>(it - hits.begin());
 }
 
+bool same_rect(const Document::PageHit& a, const Document::PageHit& b) {
+    return a.ul_x == b.ul_x && a.ul_y == b.ul_y && a.ur_x == b.ur_x && a.ur_y == b.ur_y &&
+           a.ll_x == b.ll_x && a.ll_y == b.ll_y && a.lr_x == b.lr_x && a.lr_y == b.lr_y;
+}
+
 }  // namespace
 
 void SearchSession::set_reference_page(std::size_t page) {
@@ -996,6 +1001,26 @@ SearchSession::prev(std::optional<std::size_t> from_page) {
         st.cursor = (st.cursor + n - 1) % n;
     }
     return st.hits[st.cursor];
+}
+
+bool SearchSession::select_hit(const Hit& h, std::size_t index_on_page) {
+    auto& st = *impl_->state;
+    std::lock_guard<std::mutex> g(st.m);
+    const std::size_t i = first_hit_at_or_after(st.hits, h.page) + index_on_page;
+    st.anchored = i < st.hits.size() && st.hits[i].page == h.page &&
+                  same_rect(st.hits[i].geom, h.geom);
+    st.cursor = st.anchored ? i : 0;
+    return st.anchored;
+}
+
+SearchSession::Progress SearchSession::progress() const {
+    const auto& st = *impl_->state;
+    std::lock_guard<std::mutex> g(st.m);
+    Progress p;
+    if (st.anchored) p.current = st.cursor;
+    p.total    = st.hits.size();
+    p.complete = st.pages_remaining == 0;
+    return p;
 }
 
 std::size_t SearchSession::hit_count() const {
