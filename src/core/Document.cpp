@@ -898,6 +898,13 @@ fz_stext_position* flatten_page(fz_context* ctx, fz_stext_page* stext, int* len)
     return map;
 }
 
+// One quad of a match, and where the match's snippet lies in the text buffer.
+struct FoundQuad {
+    fz_quad     quad;
+    std::size_t text_begin;
+    std::size_t text_end;
+};
+
 }  // namespace
 
 std::vector<Document::PageHit> detail::page_hits_on(
@@ -918,25 +925,21 @@ std::vector<Document::PageHit> detail::page_hits_on(
     fz_page* fzpage = nullptr;
     fz_stext_page* stext = nullptr;
     fz_search* search = nullptr;
-    constexpr int kMaxQuads = 256;
-    fz_quad quads[kMaxQuads] = {};
-    int n = 0;
+    // Every quad of every match (#273). There is no cap: MuPDF skips empty
+    // matches and never goes back, so the page's own text bounds the count.
+    FoundQuad* quads = nullptr;
+    std::size_t n = 0;
+    std::size_t capacity = 0;
     bool fed = false;
-    // The snippets (#272), one per match, one after another in `text`. Match m's
-    // runs from text_end[m - 1] (0 for the first) to text_end[m], and quad_match
-    // names each quad's match. A match has at least one quad, so kMaxQuads
-    // bounds the matches too.
+    // The snippets (#272), one per match, one after another.
     fz_buffer* text = nullptr;
     fz_stext_position* map = nullptr;
     int map_len = 0;
     int map_at = 0;
-    int matches = 0;
-    std::size_t text_end[kMaxQuads] = {};
-    int quad_match[kMaxQuads] = {};
     // Each of these is modified inside fz_try; fz_var them so their values are
     // well-defined on the (setjmp/longjmp) exception path that fz_always and
-    // fz_catch read them on (context.h).
-    fz_var(fzpage); fz_var(stext); fz_var(search); fz_var(n); fz_var(fed);
+    // the code after fz_catch read them on (context.h).
+    fz_var(fzpage); fz_var(stext); fz_var(search); fz_var(quads); fz_var(n);
     fz_var(text); fz_var(map);
 
     fz_try(ctx) {
@@ -968,6 +971,7 @@ std::vector<Document::PageHit> detail::page_hits_on(
                 // starts at the last match's first character, not past its end:
                 // two matches can share one character (an ellipsis character is
                 // searched as three dots).
+                const std::size_t text_begin = fz_buffer_storage(ctx, text, nullptr);
                 int begin_at = map_at;
                 while (begin_at < map_len && map[begin_at].ch != d->begin.ch) ++begin_at;
                 int end_at = begin_at;
@@ -979,13 +983,16 @@ std::vector<Document::PageHit> detail::page_hits_on(
                     append_hit_snippet(ctx, text, map, map_len, begin_at, end_at);
                     map_at = begin_at;
                 }
-                text_end[matches] = fz_buffer_storage(ctx, text, nullptr);
-                for (int i = 0; i < d->num_quads && n < kMaxQuads; ++i) {
-                    quad_match[n] = matches;
-                    quads[n++] = d->quads[i].quad;
+                const std::size_t text_end = fz_buffer_storage(ctx, text, nullptr);
+                for (int i = 0; i < d->num_quads; ++i) {
+                    if (n == capacity) {
+                        // A throw leaves `quads` as it was.
+                        const std::size_t grown = capacity ? capacity * 2 : 64;
+                        quads = fz_realloc_array(ctx, quads, grown, FoundQuad);
+                        capacity = grown;
+                    }
+                    quads[n++] = FoundQuad{d->quads[i].quad, text_begin, text_end};
                 }
-                ++matches;
-                if (n >= kMaxQuads) break;
             } else {  // FZ_SEARCH_COMPLETE
                 break;
             }
@@ -998,7 +1005,6 @@ std::vector<Document::PageHit> detail::page_hits_on(
         if (fzpage) fz_drop_page(ctx, fzpage);
     }
     fz_catch(ctx) {
-        fz_drop_buffer(ctx, text);
         // fz_convert_error, not fz_caught_message: it also marks the error
         // handled, so a later throw on this context, or its drop, does not
         // report it again as an "UNHANDLED EXCEPTION!" (#146). A cookie abort
@@ -1006,40 +1012,32 @@ std::vector<Document::PageHit> detail::page_hits_on(
         // fz_run_page_contents swallows an FZ_ERROR_ABORT itself.
         std::fprintf(stderr, "litepdf: page_hits failed on page %zu: %s\n",
                      page, fz_convert_error(ctx, nullptr));
-        return out;   // invalid regex / load failure → empty (UI gates via query_compiles)
-    }
-
-    // D15: log when the per-page hit cap is reached so ops can see truncation.
-    // Placed before the extraction loop so the log fires even if reserve() or
-    // push_back() throws. TODO(phase-6.x): surface hit_limit_reached flag to
-    // SearchSession per design D15 (may require changing return type to
-    // include metadata).
-    if (n == kMaxQuads) {
-        std::fprintf(stderr,
-            "litepdf: page_hits: hit cap %d reached on page %zu — tail dropped\n",
-            kMaxQuads, page);
+        // Not a return: a regex can fail late on a page (MuPDF limits its depth
+        // and its steps), and the matches before that are kept (#273). After an
+        // invalid regex or a failed load there are none.
     }
 
     // Copied out after the fz_try, as in page_text: the copies can throw
     // std::bad_alloc, which must not leave a fz_try.
-    struct TextOwner {
+    struct Owner {
         fz_context* ctx;
-        fz_buffer*  buf;
-        ~TextOwner() { fz_drop_buffer(ctx, buf); }
-    } owner{ctx, text};
+        fz_buffer*  text;
+        FoundQuad*  quads;
+        ~Owner() { fz_drop_buffer(ctx, text); fz_free(ctx, quads); }
+    } owner{ctx, text, quads};
     unsigned char* bytes = nullptr;
     if (text) fz_buffer_storage(ctx, text, &bytes);
 
-    out.reserve(static_cast<std::size_t>(n));
-    for (int i = 0; i < n; ++i) {
+    out.reserve(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        const FoundQuad& f = quads[i];
         Document::PageHit h{};
-        h.ul_x = quads[i].ul.x; h.ul_y = quads[i].ul.y;
-        h.ur_x = quads[i].ur.x; h.ur_y = quads[i].ur.y;
-        h.ll_x = quads[i].ll.x; h.ll_y = quads[i].ll.y;
-        h.lr_x = quads[i].lr.x; h.lr_y = quads[i].lr.y;
-        const int m = quad_match[i];
-        const std::size_t from = m > 0 ? text_end[m - 1] : 0;
-        h.snippet_utf8.assign(reinterpret_cast<const char*>(bytes) + from, text_end[m] - from);
+        h.ul_x = f.quad.ul.x; h.ul_y = f.quad.ul.y;
+        h.ur_x = f.quad.ur.x; h.ur_y = f.quad.ur.y;
+        h.ll_x = f.quad.ll.x; h.ll_y = f.quad.ll.y;
+        h.lr_x = f.quad.lr.x; h.lr_y = f.quad.lr.y;
+        h.snippet_utf8.assign(reinterpret_cast<const char*>(bytes) + f.text_begin,
+                              f.text_end - f.text_begin);
         out.push_back(std::move(h));
     }
     return out;

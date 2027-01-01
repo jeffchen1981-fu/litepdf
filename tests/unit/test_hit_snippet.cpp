@@ -9,6 +9,7 @@
 
 #include <cstddef>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace litepdf::core;
@@ -33,6 +34,12 @@ using Strings = std::vector<std::string>;
 std::string utf8(char32_t c) {
     char buf[8];
     return std::string(buf, static_cast<std::size_t>(fz_runetochar(buf, static_cast<int>(c))));
+}
+
+// Word `i` of fixture page 6: "hit000", "hit001" and so on.
+std::string numbered_hit(int i) {
+    std::string digits = std::to_string(i);
+    return "hit" + std::string(3 - digits.size(), '0') + digits;
 }
 
 // The snippet of text[begin..end] (inclusive). A 0 in `text` stands for a map
@@ -123,6 +130,55 @@ TEST_CASE("HitSnippet: matches that share one character all carry their text",
           "[document][search][snippet]") {
     const std::string want = "Wait" ELLIPSIS " done";
     CHECK(snippets(5, ".") == Strings{want, want, want});
+}
+
+// #273: a page used to keep its first 256 rows and drop the rest.
+TEST_CASE("HitSnippet: a page with more than 256 matches gives every match",
+          "[document][search][snippet]") {
+    const Strings got = snippets(6, "hit");
+    REQUIRE(got.size() == 360);
+    for (int i = 0; i < 360; ++i) {
+        CAPTURE(i);
+        const std::string& row = got[static_cast<std::size_t>(i)];
+        if (i < 3 || i > 357) {   // near a page end less text is cut
+            CHECK(row.find(numbered_hit(i)) != std::string::npos);
+            continue;
+        }
+        CHECK(row == ELLIPSIS + numbered_hit(i - 2) + " " + numbered_hit(i - 1) + " "
+                         + numbered_hit(i) + " " + numbered_hit(i + 1) + " "
+                         + numbered_hit(i + 2).substr(0, 4) + ELLIPSIS);
+    }
+}
+
+// A digit, then the next word: 359 matches, and the 29 that wrap have two rows.
+TEST_CASE("HitSnippet: wrapped matches past 256 rows keep both rows",
+          "[document][search][snippet]") {
+    const Strings got = snippets(6, "[0-9] hit", {false, false, true});
+    REQUIRE(got.size() == 359 + 29);
+    std::size_t row = 0;
+    for (int i = 0; i < 359; ++i) {
+        CAPTURE(i);
+        const std::string want = numbered_hit(i) + " " + numbered_hit(i + 1);
+        const int rows = i % 12 == 11 ? 2 : 1;
+        for (int r = 0; r < rows; ++r) {
+            CHECK(got[row++].find(want) != std::string::npos);
+        }
+    }
+}
+
+// The regex recurses once per character after the open quote. MuPDF gives up at
+// its depth limit, which the thread's stack must be large enough to reach, and
+// the matches found before that are kept.
+TEST_CASE("HitSnippet: a regex that fails late on a page keeps its matches",
+          "[document][search][snippet]") {
+    std::size_t rows = 0;
+    std::thread worker([&] {   // as in the app: a search runs on a worker
+        Document doc;
+        if (doc.open(kFixture).has_value()) return;
+        rows = doc.page_hits(7, "\"[^\"]*\"", {false, false, true}).size();
+    });
+    worker.join();
+    CHECK(rows == 300);
 }
 
 TEST_CASE("HitSnippet: characters outside the BMP stay whole", "[search][snippet]") {
