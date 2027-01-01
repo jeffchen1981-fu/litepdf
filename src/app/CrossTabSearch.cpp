@@ -3,7 +3,6 @@
 #include "core/DocumentView.hpp"
 #include "ui/PdfCanvasLayout.hpp"
 
-#include <algorithm>
 #include <mutex>
 #include <utility>
 
@@ -34,7 +33,6 @@ namespace litepdf::app {
 // ---------------------------------------------------------------------------
 struct CrossTabSearch::Impl {
     mutable std::mutex                  m;
-    std::vector<Hit>                    hits;
     OnUpdate                            on_update;
 
     // Bumped by dispatch() and clear() to invalidate in-flight
@@ -50,8 +48,26 @@ struct CrossTabSearch::Impl {
         litepdf::core::DocumentView*         view;
         std::wstring                         label;
         litepdf::core::SearchSession::OnUpdate prev_observer;
+
+        // This tab's rows, by page: pages[p] is page p's hits, empty until it
+        // lands. A page that lands touches its own slot only, whatever order
+        // pages finish in. `taken` is how much of the session's landing list
+        // is in here, and of which query.
+        std::vector<std::vector<litepdf::core::SearchSession::Hit>> pages;
+        std::size_t                                hit_count = 0;
+        litepdf::core::SearchSession::LandedCursor taken;
     };
+    // In dispatch order, which is the order of the rows.
     std::vector<TabRec>                 tabs;
+
+    Hit make_hit(const TabRec& tab, const litepdf::core::SearchSession::Hit& h) const {
+        return Hit{tab.label, h.page, h.geom, sentinel, tab.view};
+    }
+    std::size_t total() const {
+        std::size_t n = 0;
+        for (const auto& tab : tabs) n += tab.hit_count;
+        return n;
+    }
 };
 
 // ---------------------------------------------------------------------------
@@ -76,9 +92,9 @@ void CrossTabSearch::dispatch(std::wstring                        query,
 
     // Phase 1: drop old state under lock. Dropping the old sentinel
     // here expires every Hit from the previous dispatch, even ones
-    // still in `impl_->hits` we're about to clear. This is the epoch
-    // bump — in-flight aggregation lambdas from the prior generation
-    // look up a weak_ptr to this sentinel and bail when it's expired.
+    // a caller still holds a copy of. This is the epoch bump — in-flight
+    // aggregation lambdas from the prior generation look up a weak_ptr to
+    // this sentinel and bail when it's expired.
     std::shared_ptr<void> new_sentinel = std::make_shared<int>(0);
     std::weak_ptr<void>   weak_sentinel = new_sentinel;
 
@@ -94,30 +110,29 @@ void CrossTabSearch::dispatch(std::wstring                        query,
 
     {
         std::lock_guard<std::mutex> g(impl_->m);
-        impl_->hits.clear();
         impl_->sentinel = new_sentinel;
         impl_->tabs     = std::move(new_recs);
     }
 
     // Phase 2: install chained observer on each captured session and
     // kick off the search. We snapshot what we need by value into the
-    // lambda so nothing in the lambda body touches `impl_->tabs` (which
-    // could be mutated by a subsequent dispatch() / clear()).
+    // lambda; its body touches `impl_->tabs` (which a subsequent dispatch()
+    // / clear() replaces) only under the mutex, after the epoch check.
     std::vector<Impl::TabRec> snapshot_copy;
     {
         std::lock_guard<std::mutex> g(impl_->m);
         snapshot_copy = impl_->tabs;  // shallow copy: pointers + labels + prev cb
     }
 
-    for (const auto& rec : snapshot_copy) {
+    for (std::size_t t = 0; t < snapshot_copy.size(); ++t) {
+        const auto& rec = snapshot_copy[t];
         auto* view  = rec.view;
         auto* sess  = &view->search();
-        auto  label = rec.label;
         auto  prev  = rec.prev_observer;
 
         // Capture `this` + weak_sentinel so the aggregator can detect a
         // superseded dispatch and return without touching impl_.
-        sess->set_on_update([this, weak_sentinel, view, label, prev, sess]() {
+        sess->set_on_update([this, weak_sentinel, t, prev, sess]() {
             // Chain: let MainWindow's observer fire first so find-bar
             // counters keep refreshing.
             if (prev) prev();
@@ -128,45 +143,45 @@ void CrossTabSearch::dispatch(std::wstring                        query,
             auto live = weak_sentinel.lock();
             if (!live) return;
 
-            // Re-read this session's full hit list. Simpler than
-            // incremental merge; for <1000 hits across tabs this is
-            // fine. We collect per-page to amortize mutex acquisitions
-            // on the session side — one hits_for_page per page is O(N)
-            // in session hits anyway.
-            const std::size_t pages = view->page_count() > 0
-                ? static_cast<std::size_t>(view->page_count()) : 0;
-            std::vector<Hit> fresh;
-            for (std::size_t p = 0; p < pages; ++p) {
-                auto page_hits = sess->hits_for_page(p);
-                for (auto& h : page_hits) {
-                    Hit out;
-                    out.file_label     = label;
-                    out.page           = h.page;
-                    out.geom           = std::move(h.geom);
-                    out.session_state  = weak_sentinel;
-                    out.view_at_submit = view;
-                    fresh.push_back(std::move(out));
-                }
+            // Take the pages that landed since this tab's last update: usually
+            // the one that just did. The copy is made with our mutex free, so
+            // two workers can both copy a page here; each puts it in the same
+            // slot below. Never hold both mutexes.
+            litepdf::core::SearchSession::LandedCursor from;
+            {
+                std::lock_guard<std::mutex> g(impl_->m);
+                if (impl_->sentinel.get() != live.get()) return;
+                from = impl_->tabs[t].taken;
             }
+            auto landed = sess->landed_since(from);
 
             OnUpdate cb;
+            // Rows this update takes out; freed after the mutex is released.
+            decltype(Impl::TabRec::pages) dropped;
             {
                 std::lock_guard<std::mutex> g(impl_->m);
                 // Re-check epoch under lock; the sentinel might have
-                // been dropped between our weak_sentinel.lock() above
-                // and acquiring the mutex.
+                // been dropped since the check above.
                 if (impl_->sentinel.get() != live.get()) return;
 
-                // Clear this view's hits, re-add the freshly-read set.
-                // The session's hit list only grows within a generation,
-                // so re-adding yields no duplicates.
-                impl_->hits.erase(
-                    std::remove_if(impl_->hits.begin(), impl_->hits.end(),
-                        [view](const Hit& h) { return h.view_at_submit == view; }),
-                    impl_->hits.end());
-                impl_->hits.insert(impl_->hits.end(),
-                                   std::make_move_iterator(fresh.begin()),
-                                   std::make_move_iterator(fresh.end()));
+                auto&       tab  = impl_->tabs[t];
+                const auto& next = landed.next;
+                // Another worker got here first with a newer query's pages.
+                if (next.generation < tab.taken.generation) return;
+                if (next.generation > tab.taken.generation) {
+                    // The tab's own find bar searched: its rows follow it.
+                    dropped.swap(tab.pages);
+                    tab.hit_count = 0;
+                    tab.taken     = {next.generation, 0};
+                }
+                for (auto& hits : landed.pages) {
+                    const std::size_t p = hits.front().page;
+                    if (p >= tab.pages.size()) tab.pages.resize(p + 1);
+                    tab.hit_count += hits.size();
+                    tab.hit_count -= tab.pages[p].size();
+                    tab.pages[p].swap(hits);
+                }
+                if (next.pages > tab.taken.pages) tab.taken.pages = next.pages;
                 cb = impl_->on_update;
             }
             if (cb) cb();
@@ -186,9 +201,8 @@ void CrossTabSearch::clear() {
     std::vector<Impl::TabRec> to_detach;
     {
         std::lock_guard<std::mutex> g(impl_->m);
-        impl_->hits.clear();
         impl_->sentinel.reset();          // expire all outstanding weak_ptrs
-        to_detach = std::move(impl_->tabs);
+        to_detach = std::move(impl_->tabs);   // the rows go with them
         impl_->tabs.clear();
     }
 
@@ -220,18 +234,34 @@ void CrossTabSearch::set_on_update(OnUpdate cb) {
 
 std::vector<CrossTabSearch::Hit> CrossTabSearch::hits() const {
     std::lock_guard<std::mutex> g(impl_->m);
-    return impl_->hits;
+    std::vector<Hit> out;
+    out.reserve(impl_->total());
+    for (const auto& tab : impl_->tabs) {
+        for (const auto& page : tab.pages) {
+            for (const auto& h : page) out.push_back(impl_->make_hit(tab, h));
+        }
+    }
+    return out;
 }
 
 std::size_t CrossTabSearch::hit_count() const {
     std::lock_guard<std::mutex> g(impl_->m);
-    return impl_->hits.size();
+    return impl_->total();
 }
 
 std::optional<CrossTabSearch::Hit> CrossTabSearch::hit_at(std::size_t index) const {
     std::lock_guard<std::mutex> g(impl_->m);
-    if (index >= impl_->hits.size()) return std::nullopt;
-    return impl_->hits[index];
+    for (const auto& tab : impl_->tabs) {
+        if (index >= tab.hit_count) {
+            index -= tab.hit_count;
+            continue;
+        }
+        for (const auto& page : tab.pages) {
+            if (index < page.size()) return impl_->make_hit(tab, page[index]);
+            index -= page.size();
+        }
+    }
+    return std::nullopt;
 }
 
 }  // namespace litepdf::app

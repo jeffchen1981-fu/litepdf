@@ -80,7 +80,8 @@ public:
 
     void set_on_update(OnUpdate cb);
 
-    // Snapshot copy. Cheap for the Phase 6.2 target of <1000 hits.
+    // Rows are in tab order (dispatch's), then page order, at every moment of
+    // the scan. hits() copies all of them: use hit_at() for one.
     std::vector<Hit> hits() const;
     std::size_t      hit_count() const;
     // A copy of one hit, or nullopt past the end. The list view asks for one
