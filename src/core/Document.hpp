@@ -78,6 +78,11 @@ public:
     // instead of each opening a copy (ui::make_document_view).
     [[nodiscard]] bool is_fb2() const noexcept;
 
+    // (#276) True when the document is open and is a PDF that asks to be read
+    // right to left (/ViewerPreferences /Direction /R2L, read once at open). False
+    // for every other format.
+    [[nodiscard]] bool reads_right_to_left() const noexcept;
+
     // For encrypted documents. Returns true if password accepted. An accepted
     // document whose pages cannot be counted is closed rather than reported
     // as a wrong password, so check is_open() after a true return (#119).

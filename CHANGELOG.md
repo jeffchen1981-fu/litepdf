@@ -17,6 +17,14 @@ release has a matching `vX.Y.Z` git tag. Releases before 1.0.0 were tagged
   gone to a match it shows the total, and while the document is still being
   searched a `…` follows the numbers. Going back to a tab marks its current match
   on the page again (#274).
+- Two-page view can show its pages right to left, for books such as Japanese manga
+  or Arabic texts: the lower-numbered page of a pair is on the right, and a pair
+  wider than the window starts at its right edge. A PDF that asks for this reading
+  direction opens that way; for any other document, CBZ included, choose View >
+  Right to Left while Two-Page Spread is on. It works with and without Continuous
+  Scroll, applies to the current tab and is not remembered. The arrow keys still
+  move the view the way they point, and Page Down still goes to the next page
+  (#276).
 
 ### Changed
 

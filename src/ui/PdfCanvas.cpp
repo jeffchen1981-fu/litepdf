@@ -279,6 +279,14 @@ void PdfCanvas::set_view(litepdf::core::DocumentView* view) {
     // Choosing the tab already shown lands here too, and is no switch.
     if (view != impl_->view) impl_->held_page.reset();
     impl_->view = view;
+    // (#276) The outgoing tab's page stays on screen until the incoming one lands.
+    // In a spread whose direction differs it would jump to the other side first, so
+    // it goes now. The outgoing view may be destroyed: its direction is the copy.
+    const bool right_to_left = view && view->right_to_left();
+    if (impl_->dual_page && right_to_left != impl_->view_right_to_left) {
+        impl_->current_bitmap.Reset();
+    }
+    impl_->view_right_to_left = right_to_left;
     // Bump the render epoch on every view swap so any render still in
     // flight for the previous view is recognised as stale at completion
     // and dropped instead of painted over the new view (issue #35).
@@ -452,6 +460,23 @@ void PdfCanvas::rotate(bool cw) {
         set_pending_anchor(PageAnchor::top());
     }
     if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void PdfCanvas::set_right_to_left(bool on) {
+    if (!impl_ || !impl_->view || impl_->view->right_to_left() == on) return;
+    // A drag's placement belongs to the side its page was on.
+    cancel_gesture();
+    impl_->view->set_right_to_left(on);
+    impl_->view_right_to_left = on;
+    // Nothing is rendered again and no pan changes: both layouts measure it from
+    // where reading starts, so the same pages stay on screen, mirrored.
+    impl_->strip_view.set_right_to_left(on);
+    strip_after_change();   // a no-op outside the strip
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+bool PdfCanvas::spread_mirrored() const noexcept {
+    return impl_ && impl_->dual_page && impl_->view && impl_->view->right_to_left();
 }
 
 PdfCanvas::Pan PdfCanvas::pan() const {
@@ -2076,7 +2101,9 @@ LRESULT PdfCanvas::pan_by(float dx, float dy) {
     ContentBox box{};
     if (!content_extent(box)) return 0;
     const D2D1_SIZE_F vp = impl_->rt->GetSize();
-    impl_->pan_x = clamp_pan(impl_->pan_x + dx, box.w, vp.width);
+    // dx is measured on screen, the pan from where reading starts (#276).
+    const float pan_dx = spread_mirrored() ? -dx : dx;
+    impl_->pan_x = clamp_pan(impl_->pan_x + pan_dx, box.w, vp.width);
     reader_pan_y(clamp_pan(impl_->pan_y + dy, box.h, vp.height));
     InvalidateRect(hwnd_, nullptr, FALSE);
     return 0;
@@ -2244,8 +2271,10 @@ LRESULT PdfCanvas::on_hwheel_scroll(int raw_delta, HWheelSource src) {
     // and viewport are current -- right after a resize, before the replacement
     // render lands, that moves the reader vertically. The vertical wheel
     // likewise writes pan_y only. A rightward step reveals the content's right
-    // side, so pan_x decreases: the direction VK_RIGHT pans.
-    impl_->pan_x = clamp_pan(impl_->pan_x - step, box.w, vp.width);
+    // side, so pan_x decreases: the direction VK_RIGHT pans. In a mirrored spread
+    // (#276) the right side is where the pan is 0, so it increases.
+    const float pan_dx = spread_mirrored() ? step : -step;
+    impl_->pan_x = clamp_pan(impl_->pan_x + pan_dx, box.w, vp.width);
     InvalidateRect(hwnd_, nullptr, FALSE);
     return 0;
 }
@@ -2644,6 +2673,15 @@ void PdfCanvas::on_paint() {
             ? dual_page_compute_left(impl_->view->current_page(), total_pages) : 0;
         const int   right_page  = dual_page_compute_right(left_page, total_pages);
 
+        // (#276) Right to left: everything here and in content_extent is worked out
+        // left to right, then each rect is reflected about the canvas's centre as it
+        // is drawn, so "left" keeps meaning the lower-numbered page. The rects only,
+        // never the target's transform: that would mirror the page itself.
+        const bool mirrored = spread_mirrored();
+        auto drawn_x = [&](float x, float w) {
+            return mirrored ? vp.width - (x + w) : x;
+        };
+
         // A left page with no page beside it may use the whole canvas. Kept to its
         // own band, a page wider than its slot would lose its right side for good:
         // content_extent measures it against the canvas, not the slot, so the pan
@@ -2655,7 +2693,7 @@ void PdfCanvas::on_paint() {
             if (!bm) return;
             // The drawn rect, in the view frame (#53): the placement's turned
             // extent at the slot's panned origin.
-            const litepdf::core::ViewRect dst{x0 + pl.x + base_x + pan_x,
+            const litepdf::core::ViewRect dst{drawn_x(x0 + pl.x + base_x + pan_x, pl.w),
                                               pl.y + base_y + pan_y, pl.w, pl.h};
             // Confine each page to its own band. `place_bitmap` returns the
             // bitmap's FULL width (p.w == src_w) whatever the slot measures, so
@@ -2681,8 +2719,9 @@ void PdfCanvas::on_paint() {
             // (#53, spec 3.4) The clip is pushed under identity, before the
             // page's turn: pushed under the turn, D2D would clip to the turned
             // band's bounding box instead, off the slot.
+            const float band_x = drawn_x(x0, band_w);
             impl_->rt->PushAxisAlignedClip(
-                D2D1::RectF(x0, 0.0f, x0 + band_w, slot_h),
+                D2D1::RectF(band_x, 0.0f, band_x + band_w, slot_h),
                 D2D1_ANTIALIAS_MODE_ALIASED);
             // The page and its overlays in the page's local frame, turned onto
             // the drawn rect `dst` (a pure translation at rotation 0).
@@ -2716,9 +2755,10 @@ void PdfCanvas::on_paint() {
         // rounded up to a whole pixel and may pass its edge by a fraction.
         const bool covered = right_free && left_x0 + le.x + le.w > right_x0 + 4.0f;
         if (!impl_->right_bitmap && !covered) {
+            const float outline_w = slot_w - 8.0f;
+            const float outline_x = drawn_x(right_x0 + 4.0f, outline_w);
             const D2D1_RECT_F r = D2D1::RectF(
-                right_x0 + 4.0f, 4.0f,
-                right_x0 + slot_w - 4.0f, slot_h - 4.0f);
+                outline_x, 4.0f, outline_x + outline_w, slot_h - 4.0f);
             ComPtr<ID2D1SolidColorBrush> placeholder;
             const UINT32 ph_rgb = impl_->invert_chrome ? 0x404040u : 0xC0C0C0u;
             if (SUCCEEDED(impl_->rt->CreateSolidColorBrush(

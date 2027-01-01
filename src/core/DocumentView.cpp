@@ -115,6 +115,7 @@ struct DocumentView::Impl {
     // lazily by page_sizes() while the axes are swapped. rotate_* clears
     // `turned_valid` and builds nothing.
     Rotation               rotation;
+    bool                   right_to_left = false;  // #276
     std::vector<PageSize>  turned_sizes;
     bool                   turned_valid  = false;
 
@@ -295,6 +296,7 @@ DocumentView::DocumentView(Document doc,
                            DocumentShare share)
     : impl_(std::make_unique<Impl>()) {
     impl_->doc = std::move(doc);
+    impl_->right_to_left = impl_->doc.reads_right_to_left();   // #276
     impl_->l1_budget = l1_budget_bytes;
     impl_->l1_capacity = l1_capacity;
     impl_->text_wanted = std::make_shared<std::atomic<int>>(-1);   // #98
@@ -470,6 +472,9 @@ const std::vector<PageSize>& DocumentView::page_sizes() {
 }
 
 Rotation DocumentView::rotation() const noexcept { return impl_->rotation; }
+
+bool DocumentView::right_to_left() const noexcept { return impl_->right_to_left; }
+void DocumentView::set_right_to_left(bool on) noexcept { impl_->right_to_left = on; }
 
 void DocumentView::rotate_cw() noexcept {
     impl_->rotation     = impl_->rotation.cw();

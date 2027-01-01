@@ -37,7 +37,7 @@ Open and read PDFs, ePub, CBZ, and XPS via MuPDF. Multi-tab interface, per-tab i
 - **Outline / bookmarks** — click-to-navigate side pane (F5)
 - **Thumbnails** — lazy-rendered side pane (F4)
 - **Invert colors** — per-tab dark-mode toggle (Ctrl+Shift+I, Phase 8)
-- **Two-page spread** — book-style side-by-side layout with cover-page rule (Ctrl+Shift+D, Phase 8); search hits are highlighted on both pages (v1.8.0)
+- **Two-page spread** — book-style side-by-side layout with cover-page rule (Ctrl+Shift+D, Phase 8); search hits are highlighted on both pages (v1.8.0). View → Right to Left puts the lower-numbered page on the right (per tab); a PDF that asks for that reading direction opens with it on
 - **Continuous scroll** — pages in one vertical strip with a scroll bar, on by default (v1.6.0; CBZ joined the strip in v1.7.0, FB2 in v1.9.0, XPS in v1.10.0, OpenXPS (.oxps) in v1.11.0); View → Continuous Scroll switches back to one page at a time and is remembered for all tabs. With two-page spread on, the same menu item switches between one pair at a time and scrolling in two columns, remembered separately and off by default (v1.12.0).
 - **Print** — standard `PrintDlgEx` with page range, copies, scale modes (fit / actual / custom %), auto-rotate, and mid-job cancel (Ctrl+P, Phase 8.5)
 - **CJK rendering** — Chinese / Japanese / Korean text renders from your installed Windows fonts (no bundled CJK font), keeping `litepdf.exe` ~7 MB (v1.2.0)

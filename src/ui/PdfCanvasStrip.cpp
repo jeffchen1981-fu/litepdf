@@ -225,6 +225,11 @@ void PdfCanvas::switch_layout(LayoutKind next, int columns, bool carry_position)
         if (was_strip && impl_->strip_view.has_layout() &&
             (next == LayoutKind::Strip || impl_->strip_columns == 2)) {
             page_x = impl_->strip_view.page_rect(carried.page).x;
+        } else if (!was_strip && !impl_->dual_page && next == LayoutKind::Strip
+                   && columns == 2 && impl_->view->right_to_left()) {
+            // (#276) The pan of a page shown alone is measured from its left edge,
+            // that of mirrored columns from the right one.
+            page_x = impl_->pan_x;
         }
         if (next == LayoutKind::Strip && impl_->anchor.kind() == PageAnchor::Kind::Hit
             && landing_here(impl_->anchor, impl_->view->current_page(),
@@ -327,6 +332,7 @@ void PdfCanvas::strip_build_layout() {
         use_partner_sizes(strip_sizes,
                           [v = impl_->view](int page) { return v->has_own_size(page); });
     }
+    impl_->strip_view.set_right_to_left(impl_->view->right_to_left());   // #276
     impl_->strip_view.build(std::move(strip_sizes), impl_->view->zoom_pct(),
                             impl_->strip_columns);
 }

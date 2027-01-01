@@ -164,6 +164,14 @@ public:
     void rotate_cw() noexcept;
     void rotate_ccw() noexcept;
 
+    // (#276) Two-page view puts the lower-numbered page of a pair on the right.
+    // Per tab, not saved; starts as the document asks (Document::
+    // reads_right_to_left). A single page looks the same either way. Setting it
+    // only records the value: PdfCanvas::set_right_to_left is what the command
+    // calls. UI thread only.
+    [[nodiscard]] bool right_to_left() const noexcept;
+    void set_right_to_left(bool on) noexcept;
+
     // Test seam: the full sizing pass of page_sizes() has run.
     [[nodiscard]] bool strip_sized() const noexcept;
 
