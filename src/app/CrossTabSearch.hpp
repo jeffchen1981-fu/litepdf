@@ -44,6 +44,8 @@ public:
     struct Hit {
         std::wstring                     file_label;
         std::size_t                      page = 0;
+        // Which of the page's hits this is, from 0 (SearchSession::select_hit).
+        std::size_t                      index_on_page = 0;
         litepdf::core::Document::PageHit geom;
         // Liveness token: holds a weak reference to a per-dispatch sentinel
         // owned by CrossTabSearch. Expires when the owning dispatch is

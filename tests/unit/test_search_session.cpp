@@ -248,6 +248,107 @@ TEST_CASE("SearchSession: cursor stays on its hit when an earlier page lands",
     d.run_all();
 }
 
+// #274: the find bar's "m / n". Lorem is on page 0 (12 hits) and page 5 (3).
+TEST_CASE("SearchSession: progress follows next and prev and wraps",
+          "[search][session]") {
+    Fx f;
+    f.session->set_query(L"Lorem", SearchSession::Flags{});
+    auto p = f.session->progress();
+    CHECK_FALSE(p.current.has_value());     // nothing chosen yet
+    CHECK(p.total == 15);
+    CHECK(p.complete);
+
+    for (std::size_t i = 0; i < 15; ++i) {
+        f.session->next();
+        CHECK(f.session->progress().current == i);
+    }
+    f.session->next();                      // past the last: wraps
+    CHECK(f.session->progress().current == std::size_t{0});
+    f.session->prev();
+    CHECK(f.session->progress().current == std::size_t{14});
+
+    f.session->set_query(L"dolor", SearchSession::Flags{});
+    p = f.session->progress();
+    CHECK_FALSE(p.current.has_value());     // a new query chooses nothing
+    CHECK(p.total == 3);
+}
+
+// #274: the position moves with the hits that land before the current one, and
+// only the total with those that land after it.
+TEST_CASE("SearchSession: progress while pages land around the current hit",
+          "[search][session]") {
+    Document doc = open_search_fixture();
+    DeferredDispatcher d;
+    SearchSession s(doc, d);
+    s.set_query(L"o", SearchSession::Flags{}, 3);   // tasks: 3 4 5 6 0 1 2
+
+    d.run(0);                                       // page 3
+    const std::size_t on3 = s.hits_for_page(3).size();
+    CHECK(on3 >= 2);
+    s.next();
+    s.next();
+    auto p = s.progress();
+    CHECK(p.current == std::size_t{1});
+    CHECK(p.total == on3);
+    CHECK_FALSE(p.complete);
+
+    d.run(2);                                       // page 5, after it
+    const std::size_t on5 = s.hits_for_page(5).size();
+    CHECK(on5 > 0);
+    p = s.progress();
+    CHECK(p.current == std::size_t{1});
+    CHECK(p.total == on3 + on5);
+
+    d.run(4);                                       // page 0, before it
+    const std::size_t on0 = s.hits_for_page(0).size();
+    CHECK(on0 > 0);
+    p = s.progress();
+    CHECK(p.current == on0 + 1);
+    CHECK(p.total == on3 + on5 + on0);
+
+    d.run_all();
+    p = s.progress();
+    CHECK(p.complete);
+    CHECK(p.total == s.hit_count());
+}
+
+// #274: a click on a results-panel row.
+TEST_CASE("SearchSession: select_hit puts the cursor on that hit",
+          "[search][session]") {
+    Fx f;
+    f.session->set_query(L"Lorem", SearchSession::Flags{});
+    const auto on5 = f.session->hits_for_page(5);
+    REQUIRE(on5.size() == 3);
+
+    REQUIRE(f.session->select_hit(on5[1], 1));
+    CHECK(f.session->progress().current == std::size_t{13});
+    CHECK(f.session->current()->geom.ul_x == on5[1].geom.ul_x);
+    f.session->next();
+    CHECK(f.session->progress().current == std::size_t{14});
+}
+
+TEST_CASE("SearchSession: select_hit of a hit the session no longer has",
+          "[search][session]") {
+    Fx f;
+    f.session->set_query(L"Lorem", SearchSession::Flags{});
+    const auto on5 = f.session->hits_for_page(5);
+    REQUIRE(on5.size() == 3);
+
+    const auto refused = [&](const SearchSession::Hit& h, std::size_t index) {
+        REQUIRE(f.session->next().has_value());
+        CHECK_FALSE(f.session->select_hit(h, index));
+        CHECK_FALSE(f.session->progress().current.has_value());
+        CHECK_FALSE(f.session->current().has_value());
+    };
+    refused(on5[1], 2);                                  // another hit's rect
+    refused(on5[1], 3);                                  // past the page's last
+    refused(SearchSession::Hit{0, on5[0].geom}, 12);     // entry 12 is on page 5
+    f.session->set_query(L"dolor", SearchSession::Flags{});
+    refused(on5[0], 0);                                  // the page has no hit now
+    f.session->clear();
+    CHECK_FALSE(f.session->select_hit(on5[0], 0));       // no hits at all
+}
+
 // #140: Enter before the start page has finished does nothing and leaves the
 // session unanchored, so a later Enter still anchors on the start page.
 TEST_CASE("SearchSession: next with no hits stays unanchored",

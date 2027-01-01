@@ -446,10 +446,8 @@ Start-Sleep -Milliseconds 500
 
 # Phase 6 Task 10: in-doc find bar smoke. Launch search.pdf, post WM_COMMAND
 # IDM_FIND (40042) to show the find bar, then confirm a child window with the
-# "LitePDFFindBar" class becomes visible. Counter polling requires per-child
-# text reads that ux-probe doesn't expose yet; the full m/n assertion is a
-# Phase 11 UX-automation follow-up. This step is liveness-only — no crash is
-# sufficient evidence that the accelerator and child-creation plumbing works.
+# "LitePDFFindBar" class becomes visible, and that its counter follows Find
+# Next, Find Previous and the wrap-around (#274).
 
 $searchFixture = Join-Path $repoRoot "tests/fixtures/search.pdf"
 if (-not (Test-Path $searchFixture)) {
@@ -532,6 +530,35 @@ if (-not $fb.visible) {
     throw "find bar present but not visible after Ctrl+F"
 }
 Write-Host "[OK] find bar child visible after Ctrl+F"
+
+# Waits for the find bar's counter to read $Expected, or throws after 5 s.
+function Wait-FindCounter {
+    param([System.Diagnostics.Process]$Process, [string]$Expected, [string]$What)
+    $raw = Wait-UxProbeState -Probe find-bar-state -Until { param($s) $s.counter -ceq $Expected }
+    if ($Process.HasExited) {
+        throw "litepdf.exe exited while waiting for the find counter $What (exit code $($Process.ExitCode))"
+    }
+    $s = $null
+    try { $s = $raw | ConvertFrom-Json -ErrorAction Stop } catch { }
+    if ($null -eq $s -or $s.counter -cne $Expected) {
+        Stop-Process -Id $Process.Id -Force -ErrorAction SilentlyContinue
+        throw "find counter $What is not '$Expected' within 5 s: $raw"
+    }
+}
+
+# search.pdf has 15 "Lorem". 40043 is IDM_FIND_NEXT, 40044 IDM_FIND_PREV.
+& $uxProbe find-text Lorem | Out-Null
+Wait-FindCounter -Process $proc4 -Expected "15 hits" -What "after typing the query"
+& $uxProbe send-cmd 40043 | Out-Null
+Wait-FindCounter -Process $proc4 -Expected "1 / 15" -What "after the first Find Next"
+& $uxProbe send-cmd 40043 | Out-Null
+Wait-FindCounter -Process $proc4 -Expected "2 / 15" -What "after the second Find Next"
+& $uxProbe send-cmd 40044 | Out-Null
+& $uxProbe send-cmd 40044 | Out-Null
+Wait-FindCounter -Process $proc4 -Expected "15 / 15" -What "after Find Previous wraps past the first hit"
+& $uxProbe send-cmd 40043 | Out-Null
+Wait-FindCounter -Process $proc4 -Expected "1 / 15" -What "after Find Next wraps past the last hit"
+Write-Host "[OK] find counter follows Find Next, Find Previous and the wrap-around"
 
 Stop-LitePDF -Process $proc4 -Step "find-bar"
 Start-Sleep -Milliseconds 500
@@ -684,6 +711,15 @@ $null = Wait-ResultsRows -Until { param($s) $s.visible } -What "the results pane
 & $uxProbe results-query Lorem | Out-Null
 $rows = Wait-ResultsRows -Until { param($s) $s.rows -gt 0 } -What "rows for 'Lorem' after the tab close"
 Write-Host "[OK] results panel lists $rows rows after the tab close"
+
+# #274: a click on a row moves the find position there, and Find Next goes on
+# from it. The counter is kept up to date while the find bar is hidden.
+$null = Wait-ResultsRows -Until { param($s) $s.rows -eq 15 } -What "all 15 rows for 'Lorem'"
+& $uxProbe results-click 2 | Out-Null
+Wait-FindCounter -Process $proc5 -Expected "3 / 15" -What "after a click on the third row"
+& $uxProbe send-cmd 40043 | Out-Null
+Wait-FindCounter -Process $proc5 -Expected "4 / 15" -What "after Find Next from the clicked row"
+Write-Host "[OK] find counter follows a results-panel row click"
 
 Stop-LitePDF -Process $proc5 -Step "cross-tab find"
 Start-Sleep -Milliseconds 500

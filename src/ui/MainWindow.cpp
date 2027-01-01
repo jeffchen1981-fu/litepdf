@@ -20,6 +20,7 @@
 #include "ui/ThumbnailPane.hpp"  // Phase 7 Task 8: F4 toggle uses ThumbnailPane methods.
 #include "ui/detail/ApplyLayout.hpp"  // #167: the layout switch and the two-page kick
 #include "ui/detail/ExtractionDrain.hpp"  // #258: the completion step and begin_copy
+#include "ui/detail/FindBarMath.hpp"  // #274: the find bar's counter text
 #include "ui/detail/FullScreenMath.hpp"  // #54: session placement in full screen
 #include "ui/detail/MakeDocumentView.hpp"  // #229: one render worker for FB2
 #include "ui/detail/OpenErrorMessage.hpp"  // #184: unconvertible-path text
@@ -1092,11 +1093,15 @@ void MainWindow::on_tab_switch(int new_index, int old_index) {
     // Phase 6 Task 10: refresh canvas hits-source + counter for the new
     // active view. The HitsFn callback itself just closes over `this`
     // and looks up active_view() each paint, so the binding is stable
-    // across tab switches — but we still need to clear the
-    // current-hit highlight carried over from the outgoing tab, and
-    // refresh the find bar counter.
+    // across tab switches — but we still need to replace the
+    // current-hit highlight carried over from the outgoing tab with the
+    // incoming tab's own, which the counter shows (#274), and refresh the
+    // find bar counter.
     update_canvas_hits_source();
-    if (canvas_) canvas_->set_current_hit(std::nullopt);
+    if (canvas_) {
+        const auto* v = active_view();
+        canvas_->set_current_hit(v ? v->search().current() : std::nullopt);
+    }
     update_find_counter();
 
     schedule_session_save();  // Phase 12: active tab / open set changed
@@ -2750,26 +2755,8 @@ void MainWindow::on_find_close() {
 void MainWindow::update_find_counter() {
     if (!find_bar_) return;
     auto* v = active_view();
-    if (!v) {
-        find_bar_->set_counter(L"");
-        return;
-    }
-    const std::size_t n   = v->search().hit_count();
-    const bool        eof = v->search().scan_complete();
-    if (n == 0) {
-        find_bar_->set_counter(eof ? std::wstring(L"") : std::wstring(L"…"));
-        return;
-    }
-    wchar_t buf[48];
-    // TODO(phase-6.x): surface "m / n" current/total once SearchSession
-    // exposes a cursor_index() accessor. Showing totals only for v1.
-    if (eof) {
-        _snwprintf_s(buf, _countof(buf), _TRUNCATE, L"%zu hits", n);
-    } else {
-        _snwprintf_s(buf, _countof(buf), _TRUNCATE,
-                     L"%zu hits (scanning)", n);
-    }
-    find_bar_->set_counter(buf);
+    find_bar_->set_counter(v ? find_counter_text(v->search().progress())
+                             : std::wstring());
 }
 
 litepdf::core::SearchSession::OnUpdate MainWindow::make_search_update_poster() {
@@ -3110,7 +3097,11 @@ void MainWindow::on_results_row_click(std::size_t idx) {
     // the only installer.
     canvas_->set_current_hit(sh);
     canvas_->scroll_into_view(sh);
+    // (#274) The tab's cursor goes to the row too, so the find bar counts from
+    // it and Find Next continues from it.
+    v->search().select_hit(sh, h.index_on_page);
     kick_render(v->current_page(), litepdf::ui::KickReason::Navigate);
+    update_find_counter();
 }
 
 void MainWindow::on_results_close() {

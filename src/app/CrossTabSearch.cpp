@@ -60,8 +60,9 @@ struct CrossTabSearch::Impl {
     // In dispatch order, which is the order of the rows.
     std::vector<TabRec>                 tabs;
 
-    Hit make_hit(const TabRec& tab, const litepdf::core::SearchSession::Hit& h) const {
-        return Hit{tab.label, h.page, h.geom, sentinel, tab.view};
+    Hit make_hit(const TabRec& tab, const std::vector<litepdf::core::SearchSession::Hit>& page,
+                 std::size_t i) const {
+        return Hit{tab.label, page[i].page, i, page[i].geom, sentinel, tab.view};
     }
     std::size_t total() const {
         std::size_t n = 0;
@@ -238,7 +239,9 @@ std::vector<CrossTabSearch::Hit> CrossTabSearch::hits() const {
     out.reserve(impl_->total());
     for (const auto& tab : impl_->tabs) {
         for (const auto& page : tab.pages) {
-            for (const auto& h : page) out.push_back(impl_->make_hit(tab, h));
+            for (std::size_t i = 0; i < page.size(); ++i) {
+                out.push_back(impl_->make_hit(tab, page, i));
+            }
         }
     }
     return out;
@@ -257,7 +260,7 @@ std::optional<CrossTabSearch::Hit> CrossTabSearch::hit_at(std::size_t index) con
             continue;
         }
         for (const auto& page : tab.pages) {
-            if (index < page.size()) return impl_->make_hit(tab, page[index]);
+            if (index < page.size()) return impl_->make_hit(tab, page, index);
             index -= page.size();
         }
     }

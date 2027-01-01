@@ -1,6 +1,7 @@
 #include "ui/FindBar.hpp"
 
 #include "ui/detail/ButtonColors.hpp"
+#include "ui/detail/FindBarMath.hpp"  // #274: edit width on a narrow canvas
 #include "ui/detail/HighContrast.hpp"
 #include "ui/detail/ThemeFrame.hpp"
 
@@ -30,14 +31,17 @@ namespace {
 constexpr int kBarHeightDip        = 32;
 // Widened from 380 to fit two new toggle buttons (regex ".*" + whole-word
 // "W"), each kBtnCaseWidthDip (28) wide with a kInnerPadDip (4) gap:
-// 380 + 2 * (28 + 4) = 444.
-constexpr int kBarWidthDip         = 444;
+// 380 + 2 * (28 + 4) = 444. Then by 60 for the "current / total" counter (#274).
+constexpr int kBarWidthDip         = 504;
 constexpr int kRightMarginDip      = 16;
 constexpr int kTopMarginDip        = 8;
 constexpr int kInnerPadDip         = 4;
 
 constexpr int kEditWidthDip        = 180;
-constexpr int kCounterWidthDip     = 60;
+constexpr int kEditMinWidthDip     = 120;  // on a narrow canvas (find_edit_width)
+// Holds "8888888 / 8888888" with the scan's ellipsis at every DPI from 96 to 480,
+// custom scales included: hinting makes it widest at 108 DPI, 120 DIP (#274).
+constexpr int kCounterWidthDip     = 120;
 constexpr int kBtnNavWidthDip      = 24;
 constexpr int kBtnCaseWidthDip     = 28;
 constexpr int kBtnRegexWidthDip    = 28;
@@ -909,7 +913,12 @@ bool FindBar::visible() const {
 void FindBar::reposition(const RECT& canvas_rect) {
     if (!impl_ || !impl_->hwnd) return;
     const UINT dpi = impl_->dpi;
-    const int bar_w = dp(kBarWidthDip,  dpi);
+    const int full_w = dp(kBarWidthDip, dpi);
+    const int w_full_edit = dp(kEditWidthDip, dpi);
+    const int w_edit = find_edit_width(w_full_edit, dp(kEditMinWidthDip, dpi), full_w,
+                                       dp(kRightMarginDip, dpi),
+                                       canvas_rect.right - canvas_rect.left);
+    const int bar_w = full_w - (w_full_edit - w_edit);
     const int bar_h = dp(kBarHeightDip, dpi);
     const int x = canvas_rect.right - bar_w - dp(kRightMarginDip, dpi);
     const int y = canvas_rect.top   + dp(kTopMarginDip, dpi);
@@ -922,7 +931,6 @@ void FindBar::reposition(const RECT& canvas_rect) {
     const int ctrl_h  = bar_h - pad * 2;
     int cx = pad;
 
-    const int w_edit    = dp(kEditWidthDip,    dpi);
     const int w_counter = dp(kCounterWidthDip, dpi);
     const int w_nav     = dp(kBtnNavWidthDip,  dpi);
     const int w_case    = dp(kBtnCaseWidthDip, dpi);

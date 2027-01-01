@@ -121,7 +121,8 @@ public:
     void set_reference_page(std::size_t page);
 
     // The cursor is unanchored after set_query() and stays so until the
-    // first next()/prev() that finds a hit (or set_reference_page()):
+    // first next()/prev() that finds a hit (or set_reference_page(), or a
+    // select_hit() that finds its hit):
     //   - current() is empty while unanchored (no match is selected).
     //   - The first next() returns the first hit on or after `from_page`
     //     (default: set_query's start page; wraps to the first hit); the
@@ -134,8 +135,24 @@ public:
     std::optional<Hit> next(std::optional<std::size_t> from_page = std::nullopt);
     std::optional<Hit> prev(std::optional<std::size_t> from_page = std::nullopt);
 
+    // Puts the cursor on hit number `index_on_page` (0-based) of page h.page,
+    // for a caller that holds a copy of this session's hit (#274). The rect must
+    // match too: when it does not, the copy is from an older query, and the
+    // cursor is left unanchored rather than on some other hit. Returns whether
+    // the hit was found.
+    bool select_hit(const Hit& h, std::size_t index_on_page);
+
     std::size_t hit_count() const;
     bool        scan_complete() const;
+
+    // What the find bar shows, read under one lock: separate calls could pair
+    // a position with the total of a later moment (#274).
+    struct Progress {
+        std::optional<std::size_t> current;   // 0-based; empty while unanchored
+        std::size_t                total    = 0;
+        bool                       complete = false;
+    };
+    Progress progress() const;
 
     std::vector<Hit> hits_for_page(std::size_t page) const;
 
