@@ -568,8 +568,22 @@ if ($hwnd5 -eq [IntPtr]::Zero) {
     Stop-Process -Id $proc5.Id -Force -ErrorAction SilentlyContinue
     throw "litepdf.exe did not create a main window for cross-tab smoke"
 }
-# Let the first tab finish opening before we forward the second.
-Start-Sleep -Seconds 1
+# Files open asynchronously and a tab is added when its open completes, so wait
+# for the first tab before forwarding the second: the order matters below.
+function Wait-CrossTabLabels {
+    param([string]$Labels)
+    $raw = Wait-UxProbeState -Probe tab-enum -Until { param($s) ($s.labels -join "|") -eq $Labels }
+    if ($proc5.HasExited) {
+        throw "litepdf.exe exited while opening tabs for the cross-tab search (exit code $($proc5.ExitCode))"
+    }
+    $s = $null
+    try { $s = $raw | ConvertFrom-Json -ErrorAction Stop } catch { }
+    if ($null -eq $s -or ($s.labels -join "|") -ne $Labels -or $s.active -ne $s.count - 1) {
+        Stop-Process -Id $proc5.Id -Force -ErrorAction SilentlyContinue
+        throw "expected tabs $Labels with the last one active before the cross-tab search: $raw"
+    }
+}
+Wait-CrossTabLabels "search.pdf"
 
 # Forward bookmarks.pdf to the first instance so the tab count is 2.
 Write-Host "Forwarding second fixture: $exe $bookmarksFixture"
@@ -580,15 +594,9 @@ if ($fwd5.ExitCode -ne 0) {
     Stop-Process -Id $proc5.Id -Force -ErrorAction SilentlyContinue
     throw "cross-tab forwarder exited with code $($fwd5.ExitCode), expected 0"
 }
-# The tab close below must close bookmarks.pdf, so wait until it is open and
-# active: search.pdf is the tab with the matches for the second search.
-$tabs5 = Wait-UxProbeState -Probe tab-enum -Until { param($s) $s.count -eq 2 -and $s.active -eq 1 }
-$te5 = $null
-try { $te5 = $tabs5 | ConvertFrom-Json -ErrorAction Stop } catch { }
-if ($null -eq $te5 -or $te5.count -ne 2 -or $te5.active -ne 1) {
-    Stop-Process -Id $proc5.Id -Force -ErrorAction SilentlyContinue
-    throw "expected 2 tabs with the second active before the cross-tab search: $tabs5"
-}
+# The tab close below must close bookmarks.pdf, the active tab: search.pdf has the
+# matches for the second search.
+Wait-CrossTabLabels "search.pdf|bookmarks.pdf"
 
 # Post IDM_CROSS_TAB_FIND (40045) via ux-probe.
 & $uxProbe send-cmd 40045 | Out-Null
