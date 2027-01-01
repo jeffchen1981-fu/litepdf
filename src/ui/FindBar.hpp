@@ -48,7 +48,7 @@ public:
     // on_find_open() lays it out.
     void update_dpi(UINT dpi);
 
-    // Counter Static text (e.g., "3 / 12" or "3 / 12+" for scanning, "" for idle).
+    // Counter Static text; find_counter_text (detail/FindBarMath.hpp) has the forms.
     void set_counter(const std::wstring& txt);
 
     // Mark the query field as holding an invalid pattern (e.g. a malformed

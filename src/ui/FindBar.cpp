@@ -31,17 +31,17 @@ namespace {
 constexpr int kBarHeightDip        = 32;
 // Widened from 380 to fit two new toggle buttons (regex ".*" + whole-word
 // "W"), each kBtnCaseWidthDip (28) wide with a kInnerPadDip (4) gap:
-// 380 + 2 * (28 + 4) = 444. Then by 56 for the "current / total" counter (#274).
-constexpr int kBarWidthDip         = 500;
+// 380 + 2 * (28 + 4) = 444. Then by 60 for the "current / total" counter (#274).
+constexpr int kBarWidthDip         = 504;
 constexpr int kRightMarginDip      = 16;
 constexpr int kTopMarginDip        = 8;
 constexpr int kInnerPadDip         = 4;
 
 constexpr int kEditWidthDip        = 180;
 constexpr int kEditMinWidthDip     = 120;  // on a narrow canvas (find_edit_width)
-// Holds "8888888 / 8888888" with the scan's ellipsis: at most 113.3 DIP in the
-// bar's font, measured from 96 to 288 DPI (#274).
-constexpr int kCounterWidthDip     = 116;
+// Holds "8888888 / 8888888" with the scan's ellipsis at every DPI from 96 to 480,
+// custom scales included: hinting makes it widest at 108 DPI, 120 DIP (#274).
+constexpr int kCounterWidthDip     = 120;
 constexpr int kBtnNavWidthDip      = 24;
 constexpr int kBtnCaseWidthDip     = 28;
 constexpr int kBtnRegexWidthDip    = 28;
