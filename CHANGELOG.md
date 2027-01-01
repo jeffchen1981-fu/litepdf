@@ -15,6 +15,11 @@ release has a matching `vX.Y.Z` git tag. Releases before 1.0.0 were tagged
   with about 15 characters of the page's text on each side, instead of repeating
   what you typed, so matches on the same page can be told apart. For a regular
   expression the row shows the text it matched (#272).
+- Searching all open tabs (Ctrl+Shift+F) is much faster when there are many
+  matches: it now takes about as long as searching one document, instead of
+  several times longer. The results also stay in tab order while the search runs;
+  before, a tab's results could move to the end of the list each time one of its
+  pages was searched.
 
 ### Fixed
 

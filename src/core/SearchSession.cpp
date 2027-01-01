@@ -94,6 +94,8 @@ struct SearchSession::Impl {
         // Document's when shared) or scan mutex when the dtor drops them.
         std::atomic<int>         pending_tasks{0};
         std::vector<Hit>         hits;
+        // The pages in `hits`, in the order they landed. Cleared with it.
+        std::vector<std::size_t> landed;
         std::size_t              cursor = 0;
         // This generation's (reduced) start page; the first next()/prev()
         // places the cursor relative to it (#140).
@@ -486,6 +488,7 @@ void SearchSession::set_query(std::wstring q, Flags f, std::size_t start_page) {
         st.query           = std::move(q);
         st.flags           = f;
         st.hits.clear();
+        st.landed.clear();
         st.cursor          = 0;
         st.origin_page     = start;
         st.anchored        = false;
@@ -648,6 +651,7 @@ void SearchSession::set_query(std::wstring q, Flags f, std::size_t start_page) {
                 const auto added = page_hits.size();
                 hits.insert(at, std::make_move_iterator(page_hits.begin()),
                             std::make_move_iterator(page_hits.end()));
+                if (added > 0) state_strong->landed.push_back(i);
                 if (state_strong->anchored && index <= state_strong->cursor) {
                     state_strong->cursor += added;
                 }
@@ -1004,16 +1008,40 @@ bool SearchSession::scan_complete() const {
     return impl_->state->pages_remaining == 0;
 }
 
+namespace {
+
+// `hits` is sorted by page: the page's hits are one contiguous range.
+std::vector<SearchSession::Hit> copy_page(
+    const std::vector<SearchSession::Hit>& hits, std::size_t page) {
+    const auto first = std::lower_bound(hits.begin(), hits.end(), page,
+        [](const SearchSession::Hit& h, std::size_t p) { return h.page < p; });
+    const auto last = std::upper_bound(first, hits.end(), page,
+        [](std::size_t p, const SearchSession::Hit& h) { return p < h.page; });
+    return std::vector<SearchSession::Hit>(first, last);
+}
+
+}  // namespace
+
 std::vector<SearchSession::Hit>
 SearchSession::hits_for_page(std::size_t page) const {
     std::lock_guard<std::mutex> g(impl_->state->m);
-    // Hits are sorted by page: the page's hits are one contiguous range.
-    const auto& hits = impl_->state->hits;
-    const auto first = std::lower_bound(hits.begin(), hits.end(), page,
-        [](const Hit& h, std::size_t p) { return h.page < p; });
-    const auto last = std::upper_bound(first, hits.end(), page,
-        [](std::size_t p, const Hit& h) { return p < h.page; });
-    return std::vector<Hit>(first, last);
+    return copy_page(impl_->state->hits, page);
+}
+
+SearchSession::Landed SearchSession::landed_since(LandedCursor from) const {
+    const auto& st = *impl_->state;
+    Landed out;
+    std::lock_guard<std::mutex> g(st.m);
+    // set_query bumps the epoch in the critical section that clears the hits,
+    // so under the mutex the epoch names the query `landed` belongs to.
+    out.next.generation = st.epoch.load(std::memory_order_acquire);
+    out.next.pages      = st.landed.size();
+    const std::size_t begin =
+        from.generation == out.next.generation ? from.pages : 0;
+    for (std::size_t k = begin; k < st.landed.size(); ++k) {
+        out.pages.push_back(copy_page(st.hits, st.landed[k]));
+    }
+    return out;
 }
 
 }  // namespace litepdf::core

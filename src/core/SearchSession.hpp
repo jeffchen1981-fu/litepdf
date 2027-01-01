@@ -139,6 +139,23 @@ public:
 
     std::vector<Hit> hits_for_page(std::size_t page) const;
 
+    // Where a reader of landed_since() is: how many pages of which query it has
+    // taken. A default one has taken nothing.
+    struct LandedCursor {
+        std::uint64_t generation = 0;
+        std::size_t   pages      = 0;
+    };
+    struct Landed {
+        // One entry per page that landed with a hit, in landing order.
+        std::vector<std::vector<Hit>> pages;
+        LandedCursor                  next;
+    };
+    // The pages that landed after `from`, and the cursor to pass next time, so
+    // an observer pays for the new pages only. When the query has changed since
+    // `from` (next.generation differs), all of the new query's pages so far: the
+    // reader must drop what it took before. Safe on any thread.
+    Landed landed_since(LandedCursor from) const;
+
     // (#229) fz_open_document calls this session made: 1 with
     // DocumentShare::Own, 0 with Shared. Test observability only.
     [[nodiscard]] std::size_t documents_opened() const noexcept;
