@@ -1138,15 +1138,18 @@ void MainWindow::on_tab_close_request(int index) {
         t && pending_copy_.identity().view == t->view.get()) {
         cancel_pending_copy();
     }
-    // Defense-in-depth against C2: if a cross-tab scan is in flight
-    // (results panel visible == dispatch active), drop its sentinel and
-    // restore per-session observers BEFORE destroying the tab. The
-    // chained observer lambda held by each SearchSession captures
+    // CrossTabSearch holds every searched tab's DocumentView by raw pointer
+    // until clear(), so drop its sentinel and restore the per-session
+    // observers BEFORE destroying the tab. Do it whether or not the results
+    // panel is visible: F6 hides the panel and keeps the results, and a view
+    // left in there is written to by the next dispatch() or clear(). Also
+    // defense-in-depth against C2 while a scan is in flight: the chained
+    // observer lambda held by each SearchSession captures
     // `view` / `sess` by raw pointer; clearing now means any task that
     // finishes during ~SearchSession's drain (C1) will see an expired
     // weak_sentinel and return early without touching the dying view.
-    if (cross_tab_ && results_panel_ && results_panel_->visible()) {
-        cross_tab_->clear();
+    if (cross_tab_) cross_tab_->clear();
+    if (results_panel_) {
         // Push the now-empty hit count down to the virtual ListView so it
         // invalidates any stale row display. Without this the list keeps
         // SetItemCountEx(N) from the prior dispatch; subsequent paint or

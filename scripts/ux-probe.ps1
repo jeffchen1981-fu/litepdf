@@ -12,7 +12,8 @@
 #   ux-probe.ps1 find-bar-state                           - JSON dump of find-bar child state (present/visible/rect)
 #   ux-probe.ps1 find-open                                - Post WM_COMMAND IDM_FIND (40042) — convenience wrapper
 #   ux-probe.ps1 cross-tab-find                           - Post WM_COMMAND IDM_CROSS_TAB_FIND (40045) — show ResultsPanel
-#   ux-probe.ps1 results-panel-state                      - JSON dump of ResultsPanel child state (present/visible/rect)
+#   ux-probe.ps1 results-panel-state                      - JSON dump of ResultsPanel child state (present/visible/rows/rect)
+#   ux-probe.ps1 results-query <text>                     - Type <text> into the results panel's query box and post VK_RETURN to it
 #   ux-probe.ps1 send-cmd <id> [count]                    - Post WM_COMMAND <id> to the main window <count> times (default 1), back to back
 #   ux-probe.ps1 canvas-scroll                            - JSON dump of the canvas scrollbar: present/vscroll/min/max/page/pos/client_w/client_h/dpi/wheel_lines
 #   ux-probe.ps1 page-box                                 - JSON dump of the status-bar page box: present/text
@@ -1034,12 +1035,34 @@ public static INPUT[] Chord(ushort[] vks) {
     $vis = [W.U32]::IsWindowVisible($rp)
     $r = New-Object W.U32+RECT
     [void][W.U32]::GetWindowRect($rp, [ref]$r)
+    # LVM_GETITEMCOUNT (0x1004) passes no pointer, so it is safe across processes.
+    $rows = -1
+    $list = Find-ChildByClass $rp 'SysListView32'
+    if ($list -ne [IntPtr]::Zero) {
+      $rows = [W.U32]::SendMessage($list, 0x1004, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+    }
     $obj = [ordered]@{
       present = $true
       visible = [bool]$vis
+      rows    = $rows
       rect    = @{ left = $r.Left; top = $r.Top; right = $r.Right; bottom = $r.Bottom }
     }
     $obj | ConvertTo-Json -Compress
+  }
+  'results-query' {
+    # Type <text> into the results panel's query box and press Enter in it, as page-box-go
+    # does for the page box. The box's subclass submits on VK_RETURN (ResultsPanel.cpp).
+    if (-not $Arg1) { Write-Error "Usage: results-query <text>"; exit 1 }
+    $h = Get-LitePdfHwnd
+    if ($h -eq [IntPtr]::Zero) { Write-Error "litepdf window not found"; exit 1 }
+    $rp = Find-ChildByClass $h 'LitePDFResultsPanel'
+    if ($rp -eq [IntPtr]::Zero) { Write-Error "results panel not found"; exit 1 }
+    $edit = Find-ChildByClass $rp 'Edit'
+    if ($edit -eq [IntPtr]::Zero) { Write-Error "results panel edit not found"; exit 1 }
+    $WM_SETTEXT = 0x000C
+    [void][W.U32]::SendMessage($edit, $WM_SETTEXT, [IntPtr]::Zero, [string]$Arg1)
+    Post-Key $edit 0x0D
+    Write-Host "Posted results-query '$Arg1' to HWND 0x$($edit.ToInt64().ToString('X8'))"
   }
   'tab-enum' {
     # Unlike sibling actions (capture, sendkey, ...), this action must

@@ -543,8 +543,8 @@ Start-Sleep -Milliseconds 500
 # LitePDFResultsPanel child becomes visible. As with the find-bar smoke
 # above, this is liveness-only: no crash + correct child-window class is
 # evidence that WM_CREATE wiring + accelerator + on_cross_tab_find reach
-# the panel. Row-click navigation and per-hit highlighting are manual-QA
-# territory until ux-probe grows ListView row enumeration.
+# the panel. The row count is checked around a tab close with the panel hidden;
+# row-click navigation and per-hit highlighting are manual-QA territory.
 
 Write-Host "Launching first instance for cross-tab find: $exe $searchFixture"
 $proc5 = Start-Process -FilePath $exe `
@@ -606,6 +606,28 @@ if (-not $rp.visible) {
 }
 Write-Host "[OK] results panel visible after Ctrl+Shift+F"
 
+# Returns the results list's row count once $Until accepts the panel state, or
+# throws with $What when it does not within 5 s. Checks the process first: a
+# gone window reads rows = $null, which must not pass for 0.
+function Wait-ResultsRows {
+    param([scriptblock]$Until, [string]$What)
+    $raw = Wait-UxProbeState -Probe results-panel-state -Until $Until
+    if ($proc5.HasExited) {
+        throw "litepdf.exe exited while waiting for $What (exit code $($proc5.ExitCode))"
+    }
+    $s = $null
+    try { $s = $raw | ConvertFrom-Json -ErrorAction Stop } catch { }
+    if ($null -eq $s -or -not $s.present -or -not (& $Until $s)) {
+        Stop-Process -Id $proc5.Id -Force -ErrorAction SilentlyContinue
+        throw "$What not seen within 5 s: $raw"
+    }
+    return [int]$s.rows
+}
+
+& $uxProbe results-query Lorem | Out-Null
+$rows = Wait-ResultsRows -Until { param($s) $s.rows -gt 0 } -What "rows for 'Lorem'"
+Write-Host "[OK] results panel lists $rows rows for 'Lorem'"
+
 # F6 toggles the panel off. on_toggle_results only hides the panel, so it must
 # still be present: a gone main window also reads {"present":false,"visible":false},
 # and checking only visible would pass when litepdf has crashed (#150).
@@ -631,6 +653,21 @@ if ($rp2.visible) {
     throw "results panel still visible after F6 toggle"
 }
 Write-Host "[OK] results panel hidden after F6"
+
+# Closing a searched tab with the panel hidden must drop the cross-tab results:
+# they hold the closed tab's DocumentView by raw pointer, and the next search
+# would write to it. Rows still listed here mean the pointer is still held.
+& $uxProbe send-cmd 40030 | Out-Null
+$null = Wait-ResultsRows -Until { param($s) $s.rows -eq 0 } `
+    -What "an empty results list after closing a tab with the panel hidden"
+Write-Host "[OK] closing a tab with the results panel hidden cleared its rows"
+
+# The next search runs on the tab that is left.
+& $uxProbe send-cmd 40046 | Out-Null
+$null = Wait-ResultsRows -Until { param($s) $s.visible } -What "the results panel after a second F6"
+& $uxProbe results-query Lorem | Out-Null
+$rows = Wait-ResultsRows -Until { param($s) $s.rows -gt 0 } -What "rows for 'Lorem' after the tab close"
+Write-Host "[OK] results panel lists $rows rows after the tab close"
 
 Stop-LitePDF -Process $proc5 -Step "cross-tab find"
 Start-Sleep -Milliseconds 500
