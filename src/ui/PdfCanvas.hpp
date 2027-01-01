@@ -234,8 +234,9 @@ public:
     // carried page becomes current (a spread's left page), the viewport refits
     // for the new layout, and the offset and pan are scaled by the zoom ratio
     // (after / before) and applied -- into the strip by building its layout
-    // here. One <-> two columns, and two columns -> a single page, keep the carried
-    // page's left edge at its screen x instead of scaling the pan (#167 spec 4.8).
+    // here. One <-> two columns, two columns -> a single page, and a single page ->
+    // two columns read right to left (#276) keep the carried page's left edge at
+    // its screen x instead of scaling the pan (#167 spec 4.8).
     // False (a tab switch) skips both: the incoming tab restores its own
     // position with its TabSwitch kick (spec 7.4).
     // `columns` (#167 spec 4.1): 2 lays a Strip out in two columns; anything

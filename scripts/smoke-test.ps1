@@ -2058,12 +2058,18 @@ try {
         if ($pref -ne $Expected) { throw "row 22 ${What}: the registry's $Name is '$pref', expected $Expected" }
     }
     # Right to Left (40073, #276): greyed outside two-page view, and the tab's own.
+    # Polled: reading the menu is a sent message, which runs before a posted command.
     function Assert-RightToLeftItem {
         param([string]$What, [bool]$Enabled, [bool]$Checked)
-        $ms = Read-MenuState -Ids @("40073")
-        if ($null -eq $ms -or -not $ms.items.'40073'.found -or
-            [bool]$ms.items.'40073'.grayed -eq $Enabled -or
-            [bool]$ms.items.'40073'.checked -ne $Checked) {
+        $deadline = (Get-Date).AddSeconds(5)
+        do {
+            Start-Sleep -Milliseconds 100
+            $ms = Read-MenuState -Ids @("40073")
+            $seen = $null -ne $ms -and $ms.items.'40073'.found -and
+                [bool]$ms.items.'40073'.grayed -ne $Enabled -and
+                [bool]$ms.items.'40073'.checked -eq $Checked
+        } while (-not $seen -and (Get-Date) -lt $deadline)
+        if (-not $seen) {
             throw "row 22 ${What}: expected Right to Left enabled=$Enabled, checked=${Checked}: $($ms | ConvertTo-Json -Compress -Depth 5)"
         }
     }

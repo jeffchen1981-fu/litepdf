@@ -453,7 +453,8 @@ void PdfCanvas::rotate(bool cw) {
     } else {
         // The Top anchor resets pan_y only and apply_anchor keeps a clamped
         // pan_x, so pan_x = 0 is what returns a horizontally panned reader to
-        // the page's left edge. The anchor clears held_place and held_page, and
+        // the edge reading starts from: the left, or the right in a spread read
+        // right to left (#276). The anchor clears held_place and held_page, and
         // re-places the page after a fit-mode re-render at the new scale.
         impl_->pan_x = 0.0f;
         impl_->pan_y = 0.0f;

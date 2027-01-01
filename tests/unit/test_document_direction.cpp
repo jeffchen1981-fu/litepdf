@@ -13,6 +13,7 @@
 #include <mupdf/fitz.h>
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -115,6 +116,39 @@ std::string damaged(const std::string& kids, const std::string& later_kids) {
         7);
 }
 
+// The RC4 fixture (password "test", one page) plus an incremental update of
+// `objects`, which hold no strings or streams. `bad_object` as in build_pdf;
+// `unnamed` is written after them and the xref does not name it.
+std::string encrypted_update(const Objects& objects, int bad_object = 0,
+                             const std::string& unnamed = "") {
+    std::ifstream in("tests/fixtures/encrypted-text.pdf", std::ios::binary);
+    REQUIRE(in);
+    std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const auto between = [&bytes](const std::string& from, const std::string& to) {
+        const auto a = bytes.rfind(from);
+        REQUIRE(a != std::string::npos);
+        const auto b = bytes.find(to, a);
+        REQUIRE(b != std::string::npos);
+        return bytes.substr(a, b - a);
+    };
+    const std::string id = between("[<", "]") + "]";
+    const std::string prev = between("startxref", "%%EOF").substr(10);
+    REQUIRE(bytes.find("/Root 5 0 R") != std::string::npos);
+    if (bytes.back() != '\n') bytes += '\n';
+    std::string table = "xref\n";
+    int size = 10;
+    for (const auto& [num, body] : objects) {
+        table += std::to_string(num) + " 1\n" + xref_line(bytes.size() + (num == bad_object ? 5 : 0));
+        bytes += std::to_string(num) + " 0 obj\n" + body + "\nendobj\n";
+        size = (std::max)(size, num + 1);
+    }
+    bytes += unnamed;
+    const std::size_t xref = bytes.size();
+    return bytes + table + "trailer\n<</Size " + std::to_string(size) +
+           "/Root 5 0 R/Encrypt 7 0 R/ID" + id + "/Prev " + prev + ">>\nstartxref\n" +
+           std::to_string(xref) + "\n%%EOF\n";
+}
+
 }  // namespace
 
 TEST_CASE("Document direction: only the name R2L reads right to left", "[document][direction]") {
@@ -154,28 +188,8 @@ TEST_CASE("Document direction: reset by close and by the next open", "[document]
 
 TEST_CASE("Document direction: an encrypted file answers once the password is accepted",
           "[document][direction][password]") {
-    // The RC4 fixture plus an incremental update that gives its catalog the key.
-    std::ifstream in("tests/fixtures/encrypted-text.pdf", std::ios::binary);
-    REQUIRE(in);
-    std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    const auto between = [&bytes](const std::string& from, const std::string& to) {
-        const auto a = bytes.rfind(from);
-        REQUIRE(a != std::string::npos);
-        const auto b = bytes.find(to, a);
-        REQUIRE(b != std::string::npos);
-        return bytes.substr(a, b - a);
-    };
-    const std::string id = between("[<", "]") + "]";
-    const std::string prev = between("startxref", "%%EOF").substr(10);
-    REQUIRE(bytes.find("/Root 5 0 R") != std::string::npos);
-    if (bytes.back() != '\n') bytes += '\n';
-    const std::size_t object = bytes.size();
-    bytes += "5 0 obj\n<</Type/Catalog/Pages 8 0 R/ViewerPreferences<</Direction/R2L>>>>\nendobj\n";
-    const std::size_t xref = bytes.size();
-    bytes += "xref\n5 1\n" + xref_line(object) +
-             "trailer\n<</Size 10/Root 5 0 R/Encrypt 7 0 R/ID" + id + "/Prev " + prev +
-             ">>\nstartxref\n" + std::to_string(xref) + "\n%%EOF\n";
-    const TempPdf file(bytes);
+    const TempPdf file(encrypted_update(
+        {{5, "<</Type/Catalog/Pages 8 0 R/ViewerPreferences<</Direction/R2L>>>>"}}));
 
     Document doc;
     const auto err = doc.open(file.path);
@@ -188,6 +202,25 @@ TEST_CASE("Document direction: an encrypted file answers once the password is ac
     REQUIRE(doc.is_open());
     CHECK(doc.reads_right_to_left());
     CHECK(doc.page_count() == 1);
+}
+
+TEST_CASE("Document direction: an encrypted file the read repairs is counted after the repair",
+          "[document][direction][password]") {
+    // The viewer preferences sit behind a wrong offset, and a later copy of the
+    // page tree, which the xref does not name, has a second page.
+    const TempPdf file(encrypted_update(
+        {{5, "<</Type/Catalog/Pages 8 0 R/ViewerPreferences 10 0 R>>"},
+         {10, "<</Direction/R2L>>"},
+         {11, "<</Type/Page/Parent 8 0 R/MediaBox[0 0 200 300]>>"}},
+        10, "8 0 obj\n<</Type/Pages/Kids[4 0 R 11 0 R]/Count 2>>\nendobj\n"));
+    Document doc;
+    const auto err = doc.open(file.path);
+    REQUIRE(err.has_value());
+    REQUIRE(*err == Document::OpenError::NeedsPassword);
+    REQUIRE(doc.authenticate("test"));
+    REQUIRE(doc.is_open());
+    CHECK(doc.reads_right_to_left());
+    CHECK(doc.page_count() == 2);
 }
 
 TEST_CASE("Document direction: a file the read repairs is counted after the repair",

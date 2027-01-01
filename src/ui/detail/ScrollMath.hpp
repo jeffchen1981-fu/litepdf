@@ -14,6 +14,8 @@
 // LEFT edge. rightward_delta turns either horizontal input into a delta where
 // > 0 reveals the content to the RIGHT; the canvas then SUBTRACTS the step
 // from pan_x. This matches the arrow keys: VK_RIGHT calls pan_by(-100, 0).
+// Two pages read right to left (#276) are drawn mirrored: 0 is their RIGHT edge,
+// and the canvas negates the delta, so the keys and the wheel keep their directions.
 
 #include "ui/detail/ViewportMath.hpp"
 
