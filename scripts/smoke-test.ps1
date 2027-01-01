@@ -541,10 +541,10 @@ Start-Sleep -Milliseconds 500
 # paths because single-instance IPC dedups by path if we passed the same
 # file twice). Post WM_COMMAND IDM_CROSS_TAB_FIND (40045) and confirm a
 # LitePDFResultsPanel child becomes visible. As with the find-bar smoke
-# above, this is liveness-only: no crash + correct child-window class is
-# evidence that WM_CREATE wiring + accelerator + on_cross_tab_find reach
-# the panel. The row count is checked around a tab close with the panel hidden;
-# row-click navigation and per-hit highlighting are manual-QA territory.
+# above, no crash + correct child-window class is evidence that WM_CREATE
+# wiring + accelerator + on_cross_tab_find reach the panel. The step then
+# searches and checks the row count around a tab close with the panel hidden.
+# Row-click navigation and per-hit highlighting are manual-QA territory.
 
 Write-Host "Launching first instance for cross-tab find: $exe $searchFixture"
 $proc5 = Start-Process -FilePath $exe `
@@ -580,7 +580,15 @@ if ($fwd5.ExitCode -ne 0) {
     Stop-Process -Id $proc5.Id -Force -ErrorAction SilentlyContinue
     throw "cross-tab forwarder exited with code $($fwd5.ExitCode), expected 0"
 }
-Start-Sleep -Seconds 1
+# The tab close below must close bookmarks.pdf, so wait until it is open and
+# active: search.pdf is the tab with the matches for the second search.
+$tabs5 = Wait-UxProbeState -Probe tab-enum -Until { param($s) $s.count -eq 2 -and $s.active -eq 1 }
+$te5 = $null
+try { $te5 = $tabs5 | ConvertFrom-Json -ErrorAction Stop } catch { }
+if ($null -eq $te5 -or $te5.count -ne 2 -or $te5.active -ne 1) {
+    Stop-Process -Id $proc5.Id -Force -ErrorAction SilentlyContinue
+    throw "expected 2 tabs with the second active before the cross-tab search: $tabs5"
+}
 
 # Post IDM_CROSS_TAB_FIND (40045) via ux-probe.
 & $uxProbe send-cmd 40045 | Out-Null
