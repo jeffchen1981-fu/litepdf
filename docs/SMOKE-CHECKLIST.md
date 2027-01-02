@@ -26,6 +26,8 @@ Build: `cmake --build build --target litepdf --config Release` → `build\Releas
 - [ ] In two columns, drag a selection from a left page to the right page of the next row, Ctrl+C: the text of every page in between is copied (#167)
 - [ ] In two columns, Two-Page Spread off and on again keeps the page (#167)
 - [ ] Relaunch: Two-Page Spread is off, and turning it on goes straight to two columns (#167)
+- [ ] Two-Page Spread on, View → Right to Left: page 2 is on the right of page 3 and the cover is on the right, with Continuous Scroll on and off; the page stays (#276)
+- [ ] Right to Left in two columns, zoomed until wider than the window: it starts at the right edge, and the Left and Right arrows move the view the way they point (#276)
 - [ ] Find highlights the hits on every page on screen; F3 moves through hits on later pages
 - [ ] A drag selection that runs into the next page selects across both; Ctrl+C copies them in page order (#168)
 - [ ] Thumbnail and outline clicks jump to the top of the page

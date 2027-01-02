@@ -1919,6 +1919,15 @@ LRESULT MainWindow::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                 CheckMenuItem(popup, IDM_VIEW_CONTINUOUS,
                               MF_BYCOMMAND
                               | (cont.checked ? MF_CHECKED : MF_UNCHECKED));
+                // #276: a pair of pages is what has a direction, so the item is
+                // greyed outside two-page view, the handler's own test. The check
+                // mark is the tab's, greyed or not.
+                EnableMenuItem(popup, IDM_VIEW_RIGHT_TO_LEFT,
+                               MF_BYCOMMAND
+                               | (dual_on ? MF_ENABLED : MF_GRAYED));
+                CheckMenuItem(popup, IDM_VIEW_RIGHT_TO_LEFT,
+                              MF_BYCOMMAND
+                              | (v && v->right_to_left() ? MF_CHECKED : MF_UNCHECKED));
                 // #53: the rotate commands need a document, the same test as
                 // the handler's early return; a grayed item also swallows its
                 // accelerator.
@@ -2093,6 +2102,14 @@ LRESULT MainWindow::handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                     // paint lands cleanly; a strip keeps the page it is on.
                     kick_render(litepdf::ui::two_page_kick_page(*canvas_, *v),
                                 litepdf::ui::KickReason::Spread);
+                    return 0;
+                }
+                case IDM_VIEW_RIGHT_TO_LEFT: {
+                    // #276: refuses exactly when the item is greyed (the #48 rule).
+                    // The canvas repaints; there is nothing to render again.
+                    auto* v = active_view();
+                    if (!v || !v->dual_page() || !canvas_) return 0;
+                    canvas_->set_right_to_left(!v->right_to_left());
                     return 0;
                 }
                 case IDM_VIEW_ROTATE_CW:

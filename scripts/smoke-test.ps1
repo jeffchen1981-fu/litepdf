@@ -2057,6 +2057,22 @@ try {
         $pref = Wait-ContinuousPref -Name $Name -Expected $Expected
         if ($pref -ne $Expected) { throw "row 22 ${What}: the registry's $Name is '$pref', expected $Expected" }
     }
+    # Right to Left (40073, #276): greyed outside two-page view, and the tab's own.
+    # Polled: reading the menu is a sent message, which runs before a posted command.
+    function Assert-RightToLeftItem {
+        param([string]$What, [bool]$Enabled, [bool]$Checked)
+        $deadline = (Get-Date).AddSeconds(5)
+        do {
+            Start-Sleep -Milliseconds 100
+            $ms = Read-MenuState -Ids @("40073")
+            $seen = $null -ne $ms -and $ms.items.'40073'.found -and
+                [bool]$ms.items.'40073'.grayed -ne $Enabled -and
+                [bool]$ms.items.'40073'.checked -eq $Checked
+        } while (-not $seen -and (Get-Date) -lt $deadline)
+        if (-not $seen) {
+            throw "row 22 ${What}: expected Right to Left enabled=$Enabled, checked=${Checked}: $($ms | ConvertTo-Json -Compress -Depth 5)"
+        }
+    }
     function Assert-ActiveTab {
         param([string]$What, [int]$Count, [int]$Active)
         $raw = Wait-UxProbeState -Probe tab-enum -Until { param($s) $s.count -eq $Count -and $s.active -eq $Active }
@@ -2079,14 +2095,27 @@ try {
     $colCopy = Join-Path $colDir "large-columns.pdf"
     New-Item -ItemType Directory -Path $colDir | Out-Null
     try {
-        # a. The two-page preference starts off, so the paged spread shows.
+        # a. The two-page preference starts off, so the paged spread shows. Right to
+        # Left does nothing in the single-page view before it, a posted command included.
+        Assert-RightToLeftItem -What "a, one page" -Enabled $false -Checked $false
+        & $uxProbe send-cmd 40073 | Out-Null
+        Assert-RightToLeftItem -What "a, one page, after the command" -Enabled $false -Checked $false
         & $uxProbe send-cmd 40062 | Out-Null
         Assert-LayoutState -What "a, two-page on" -Max -1 -Page "30"
         Assert-LayoutChecks -What "a, two-page on" -TwoPage $true -Continuous $false
+        Assert-RightToLeftItem -What "a, two-page on" -Enabled $true -Checked $false
+        & $uxProbe send-cmd 40073 | Out-Null
+        Assert-RightToLeftItem -What "a, right to left on" -Enabled $true -Checked $true
+        Assert-LayoutState -What "a, right to left on" -Max -1 -Page "30"
 
         # b. The item turns on two columns, and only the two-page preference.
         & $uxProbe send-cmd 40066 | Out-Null
         Assert-LayoutState -What "b, continuous on in two-page view" -Max $twoMax -Page "30"
+        # Two columns keep the direction; turning it off moves neither page nor scroll.
+        Assert-RightToLeftItem -What "b, two columns" -Enabled $true -Checked $true
+        & $uxProbe send-cmd 40073 | Out-Null
+        Assert-RightToLeftItem -What "b, right to left off" -Enabled $true -Checked $false
+        Assert-LayoutState -What "b, right to left off" -Max $twoMax -Page "30"
         Assert-LayoutPref -What "b" -Name TwoPageContinuous -Expected 1
         Assert-LayoutPref -What "b" -Name ContinuousScroll -Expected 1
         Assert-LayoutChecks -What "b, continuous on in two-page view" -TwoPage $true -Continuous $true

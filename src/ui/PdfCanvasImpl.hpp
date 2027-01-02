@@ -86,6 +86,9 @@ struct PdfCanvas::Impl {
     ComPtr<ID2D1Bitmap>           current_bitmap;  // Task 6 populates
     D2D1_SIZE_U                   last_size = { 0, 0 };
     litepdf::core::DocumentView*  view = nullptr;  // non-owning
+    // (#276) view->right_to_left(), kept for set_view, which may not ask an outgoing
+    // view that is already destroyed. Everything else reads the view.
+    bool                          view_right_to_left = false;
     // Monotonic render epoch, bumped on every set_view. Renders carry the
     // epoch they were submitted under; a completion whose epoch != this is
     // from a superseded view and is dropped, not painted (issue #35).
@@ -159,7 +162,9 @@ struct PdfCanvas::Impl {
     // centered and its pan is 0; an axis that overflows uses a TOP-LEFT
     // origin with the pan clamped to [viewport - content, 0]. Re-anchored and
     // re-clamped by apply_anchor when a completion lands -- never zeroed
-    // unconditionally; see ui/detail/PageAnchor.hpp.
+    // unconditionally; see ui/detail/PageAnchor.hpp. In a spread read right to left
+    // (#276) pan_x is measured from the RIGHT edge: 0 shows it, and a smaller pan
+    // moves the content right.
     float                         pan_x = 0.0f;
     float                         pan_y = 0.0f;
 

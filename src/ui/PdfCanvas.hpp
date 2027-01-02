@@ -234,8 +234,9 @@ public:
     // carried page becomes current (a spread's left page), the viewport refits
     // for the new layout, and the offset and pan are scaled by the zoom ratio
     // (after / before) and applied -- into the strip by building its layout
-    // here. One <-> two columns, and two columns -> a single page, keep the carried
-    // page's left edge at its screen x instead of scaling the pan (#167 spec 4.8).
+    // here. One <-> two columns, two columns -> a single page, and a single page ->
+    // two columns read right to left (#276) keep the carried page's left edge at
+    // its screen x instead of scaling the pan (#167 spec 4.8).
     // False (a tab switch) skips both: the incoming tab restores its own
     // position with its TabSwitch kick (spec 7.4).
     // `columns` (#167 spec 4.1): 2 lays a Strip out in two columns; anything
@@ -360,6 +361,13 @@ public:
     // that order: a kick before this call would lay out the old sizes. No-op
     // without a view.
     void rotate(bool cw);
+
+    // (#276) Put the lower-numbered page of a pair on the right (`on`) or the left
+    // in the active view's two-page layouts, both the paged spread and the
+    // two-column strip. Ends a live gesture, then repaints. Renders nothing, so no
+    // kick has to follow, and the same pages stay on screen. No-op without a view
+    // or when the view already reads that way.
+    void set_right_to_left(bool on);
 
     // Scroll / page-change such that `h`'s quad is visible with a 24 DIP
     // margin. If already visible, no scroll — only the invalidate. If
@@ -592,6 +600,10 @@ private:
     // (#53) The view's rotation, read at paint and press time; 0 without a
     // view. The canvas keeps no copy of it (spec 3.4).
     litepdf::core::Rotation view_rotation() const noexcept;
+
+    // (#276) The canvas shows a paged spread read right to left: on_paint reflects
+    // the pair, and pan_x is measured from the right edge.
+    bool spread_mirrored() const noexcept;
 
     // The search hits on_paint draws over the page right now: empty over another
     // view's or page's bitmap, before the render target exists, or with no hits

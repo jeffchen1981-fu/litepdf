@@ -5,6 +5,7 @@
 #include "core/detail/OpenFailure.hpp"
 #include "core/detail/PageLoad.hpp"
 #include "core/detail/PriorityGate.hpp"
+#include "core/detail/ReadingDirection.hpp"
 #include "core/detail/ReflowLayout.hpp"
 #include "core/detail/SharedDocumentAccess.hpp"
 #include "core/detail/TextPageAccess.hpp"
@@ -304,6 +305,10 @@ struct RenderEngine::Impl {
                             " rejected the document's password", reason));
                     }
                 }
+                // (#276) The Document made this read before it counted its pages.
+                // It can repair a damaged file, so this copy makes it too; the
+                // answer itself is the Document's business.
+                (void)detail::read_right_to_left(ctx, wdoc);
                 // (#232) After the open and authenticate, on this worker's own
                 // context. noexcept, and the reserve above makes the store
                 // non-throwing.

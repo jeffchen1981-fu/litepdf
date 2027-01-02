@@ -89,6 +89,9 @@
 #define IDM_EDIT_COPY        40071   // Ctrl+C
 #define IDM_EDIT_SELECT_ALL  40072   // Ctrl+A
 
+// #276: right-to-left two-page view. The next id after that block.
+#define IDM_VIEW_RIGHT_TO_LEFT 40073 // View > Right to Left (no accelerator)
+
 // Phase 9: app and document icon resource IDs.
 // IDM_* (menu commands) live in 40000+; IDI_* (icons) live in 100+.
 // Numeric IDs match the reservation in litepdf.rc.in since Phase 0 bootstrap;

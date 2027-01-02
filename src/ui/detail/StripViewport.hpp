@@ -33,6 +33,15 @@
 // when the pinned page leaves on_screen(). Navigation, Home and End pan their
 // page on screen; relayout and set_viewport pan a pinned page back on screen,
 // and end the pin when no pan can.
+//
+// RIGHT TO LEFT (#276). Two columns can be mirrored: page_rect() reflects every
+// page about the viewport's centre, so the lower-numbered page of a row, the
+// cover and an odd tail sit in the right column, and a strip wider than the
+// viewport starts at its right edge. The pan keeps its meaning: 0 where reading
+// starts, vp_w - W at the far end. So only the deltas measured on screen change
+// sign (pan_delta); the layout, the clamp, the zoom and the saved state do not
+// know the direction, and setting it is a flag flip that leaves the same pages
+// on screen. One column ignores the flag.
 
 #include <algorithm>
 #include <cstddef>
@@ -89,6 +98,10 @@ public:
         travel_ = StripTravel::Down;
     }
 
+    // #276: mirrors two columns (see RIGHT TO LEFT above). Kept by reset() and
+    // build(); the caller sets it for each view it builds.
+    void set_right_to_left(bool on) noexcept { right_to_left_ = on; }
+
     bool has_layout() const noexcept { return layout_.page_count() > 0; }
     const StripLayout& layout() const noexcept { return layout_; }
     int columns() const noexcept { return columns_; }
@@ -130,9 +143,11 @@ public:
                clamp_strip_scroll(scroll_y_ + dy, layout_.total_height(), vp_h_) != scroll_y_;
     }
 
+    // Moves the content `dx` to the right on screen.
     bool pan_x_by(double dx) {
         const double before = pan_x_eff();
-        desired_pan_x_ = apply_pan_x_delta(desired_pan_x_, dx, content_width(), vp_w_);
+        desired_pan_x_ =
+            apply_pan_x_delta(desired_pan_x_, pan_delta(dx), content_width(), vp_w_);
         if (columns_ == 2 && tracker_.pinned() && !is_on_screen(tracker_.current()))
             tracker_.scroll_input();
         return pan_x_eff() != before;
@@ -176,7 +191,8 @@ public:
 
     // #167 spec 4.7: with the vertical position set, pans the smallest amount
     // that puts the page wholly inside [0, vp_w); a page wider than the viewport
-    // gets its left edge at x = 0. The clamped pan becomes the desired pan. A
+    // gets its left edge at x = 0, or its right edge at vp_w when mirrored, where
+    // its reading starts (#276). The clamped pan becomes the desired pan. A
     // no-op unless two columns with a layout. True when the pan moved.
     bool bring_page_on_screen_x(int page) {
         if (columns_ != 2 || !has_layout() || page < 0 || page >= layout_.page_count())
@@ -187,9 +203,9 @@ public:
         if (r.w <= vp_w_)
             delta = r.x < 0 ? -r.x : vp_w_ - (r.x + r.w);
         else
-            delta = -r.x;
+            delta = mirrored() ? vp_w_ - (r.x + r.w) : -r.x;
         const double before = pan_x_eff();
-        desired_pan_x_ = effective_pan_x(before + delta, content_width(), vp_w_);
+        desired_pan_x_ = effective_pan_x(before + pan_delta(delta), content_width(), vp_w_);
         return pan_x_eff() != before;
     }
 
@@ -227,7 +243,8 @@ public:
         if (x0 >= kStripHitMarginDip && x1 <= vp_w_ - kStripHitMarginDip) return scrolled;
         const double before = pan_x_eff();
         desired_pan_x_ =
-            effective_pan_x(before + (vp_w_ / 2.0 - (x0 + x1) / 2.0), content_width(), vp_w_);
+            effective_pan_x(before + pan_delta(vp_w_ / 2.0 - (x0 + x1) / 2.0),
+                            content_width(), vp_w_);
         return scrolled || pan_x_eff() != before;
     }
 
@@ -344,7 +361,8 @@ public:
     }
 
     // spec 4.2, relative to the viewport. Two columns: against the spine
-    // (#167 spec 4.3).
+    // (#167 spec 4.3), then reflected about the viewport's centre when mirrored
+    // (#276).
     StripPageRect page_rect(int page) const {
         StripPageRect r;
         r.w = layout_.width(page);
@@ -352,6 +370,7 @@ public:
         if (columns_ == 2) {
             r.x = two_column_page_x(layout_.column_of(page), r.w,
                                     two_column_spine_x(content_width(), pan_x_eff(), vp_w_));
+            if (mirrored()) r.x = vp_w_ - (r.x + r.w);
         } else {
             r.x = page_x(r.w, layout_.widest(visible()), pan_x_eff(), vp_w_);
         }
@@ -486,7 +505,7 @@ public:
             desired_pan_x_ = 0.0;
             return;
         }
-        desired_pan_x_ = effective_pan_x(pan_x_eff() + x - page_rect(page).x,
+        desired_pan_x_ = effective_pan_x(pan_x_eff() + pan_delta(x - page_rect(page).x),
                                          content_width(), vp_w_);
         keep_pin_on_screen();
     }
@@ -516,6 +535,11 @@ public:
     }
 
 private:
+    bool mirrored() const noexcept { return columns_ == 2 && right_to_left_; }
+
+    // The pan change that moves the content `dx` to the right on screen.
+    double pan_delta(double dx) const noexcept { return mirrored() ? -dx : dx; }
+
     // A page's on-screen area: its rect's overlap with the viewport on both axes.
     double visible_area(int page) const {
         const StripPageRect r = page_rect(page);
@@ -594,6 +618,7 @@ private:
     CurrentPageTracker tracker_;
     StripTravel travel_ = StripTravel::Down;
     int columns_ = 1;
+    bool right_to_left_ = false;
 };
 
 }  // namespace litepdf::ui

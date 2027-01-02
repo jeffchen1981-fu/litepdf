@@ -146,6 +146,9 @@ target_sources(litepdf_unit_tests PRIVATE
     unit/test_apply_layout.cpp             # #167 PR 4
     unit/test_canvas_zero_size.cpp     # minimise and restore
     unit/test_canvas_whole_select_all.cpp       # #258 PR 2
+    unit/test_document_direction.cpp   # #276
+    unit/test_strip_right_to_left.cpp  # #276
+    unit/test_canvas_right_to_left.cpp # #276
     unit/test_view_rotation.cpp        # #53 Task 2
     unit/test_priority_gate.cpp        # #229 priority gate
     unit/test_document_gate.cpp        # #229 Document gate

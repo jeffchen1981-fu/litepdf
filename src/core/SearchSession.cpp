@@ -8,6 +8,7 @@
 #include "core/detail/OpenFailure.hpp"
 #include "core/detail/PageHitsAccess.hpp"
 #include "core/detail/PriorityGate.hpp"
+#include "core/detail/ReadingDirection.hpp"
 #include "core/detail/ReflowLayout.hpp"
 #include "core/detail/SharedDocumentAccess.hpp"
 #include "core/detail/TextPageAccess.hpp"
@@ -302,6 +303,9 @@ fz_document* open_scan_document(fz_context* ctx, const char* path, const char* p
             return nullptr;
         }
     }
+    // (#276) As the Document did before it counted its pages: the read can repair
+    // a damaged file, and this copy must end up with the same pages.
+    (void)detail::read_right_to_left(ctx, sdoc);
     return sdoc;
 }
 

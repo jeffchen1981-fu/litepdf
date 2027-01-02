@@ -10,6 +10,7 @@
 #include "core/detail/PageHitsAccess.hpp"
 #include "core/detail/PageLoad.hpp"
 #include "core/detail/PriorityGate.hpp"
+#include "core/detail/ReadingDirection.hpp"
 #include "core/detail/ReflowLayout.hpp"
 #include "core/detail/SharedDocumentAccess.hpp"
 #include "core/detail/TextPageAccess.hpp"
@@ -131,6 +132,10 @@ struct Document::Impl {
     // (#229) MuPDF opened `doc` as FictionBook2; see Document::is_fb2. Set at a
     // successful open, reset by close.
     bool is_fb2 = false;
+
+    // (#276) See Document::reads_right_to_left. Set when the document becomes
+    // open (open() or authenticate()), reset by close.
+    bool right_to_left = false;
 
     // (#229) Test seam: detail::SharedDocumentAccess::set_after_release_hook.
     // Written under a Foreground hold, read by each borrower under its own.
@@ -404,6 +409,7 @@ std::optional<Document::OpenError> Document::open(const std::filesystem::path& p
     impl_->reset_sizers();
     impl_->chapters.reset();
     impl_->is_fb2 = false;
+    impl_->right_to_left = false;
 
     // UTF-8 conversion — fz_open_document takes UTF-8 char*. On Windows,
     // path.string() returns ACP (CP950/936/etc); path.u8string() returns
@@ -458,6 +464,9 @@ std::optional<Document::OpenError> Document::open(const std::filesystem::path& p
         return OpenError::NeedsPassword;
     }
 
+    // Before the count: the read can repair a damaged file and change its page
+    // tree (detail/ReadingDirection.hpp).
+    impl_->right_to_left = detail::read_right_to_left(impl_->ctx, impl_->doc);
     if (!read_page_count(impl_->ctx, impl_->doc, impl_->page_count)) {
         close();
         return OpenError::Corrupted;
@@ -469,6 +478,10 @@ std::optional<Document::OpenError> Document::open(const std::filesystem::path& p
 
 bool Document::is_fb2() const noexcept {
     return is_open() && impl_->is_fb2;
+}
+
+bool Document::reads_right_to_left() const noexcept {
+    return is_open() && impl_->right_to_left;
 }
 
 bool Document::is_open() const noexcept {
@@ -487,6 +500,7 @@ void Document::close() noexcept {
     impl_->needs_password = false;
     impl_->authenticated = false;
     impl_->is_fb2 = false;
+    impl_->right_to_left = false;
     impl_->path.clear();
     impl_->page_count = 0;
 }
@@ -654,6 +668,8 @@ bool Document::authenticate(std::string_view password) {
         // report it accepted and close the document: a false here would read
         // as a wrong password and burn the user's retries. Callers check
         // is_open() (DocumentView refuses a closed document).
+        // The direction before the count, as in open().
+        impl_->right_to_left = detail::read_right_to_left(impl_->ctx, impl_->doc);
         if (read_page_count(impl_->ctx, impl_->doc, impl_->page_count)) {
             // Only ePub has chapters in MuPDF 1.28.7 and an ePub never asks
             // for a password, so this builds no table today; it keeps the
